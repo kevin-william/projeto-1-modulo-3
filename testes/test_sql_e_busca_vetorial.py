@@ -1,0 +1,251 @@
+"""Testes de Text-to-Query seguro, busca FAISS (amostra e integral) e transformacao de consulta."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import faiss
+import numpy as np
+import pytest
+
+from fonte.adaptadores import AdaptadorModeloSimulado, VetorizadorCompativelComBulas
+from fonte.configuracao import EstadoDaConsulta, OrigemDaEvidencia, ResultadoDeConsultaDeFonte
+from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
+from fonte.configuracao.protocolos_de_dominio import BuscadorVetorialDeBulas, ConsultorSqlSeguro
+from fonte.ferramentas import (
+    BuscadorVetorialFaiss,
+    ConsultorSqlSeguroEmSqlite,
+    ErroDeConsultaSqlNaoAutorizada,
+    ErroDeIndiceVetorial,
+    buscar_com_transformacao_de_consulta,
+    construir_ferramenta_busca_vetorial,
+    construir_ferramenta_consulta_sql,
+    transformar_consulta_clinica,
+)
+from scripts.gerar_amostra_portatil_faiss import gerar_indice_amostra_portatil
+from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
+from testes.dubles.dubles_de_dominio import (
+    DubleDeBuscadorVetorialDeBulas,
+    DubleDeConsultorSqlSeguro,
+)
+
+
+@pytest.mark.integracao_local
+def test_consultor_sql_executa_select_autorizado_em_tabelas_permitidas(tmp_path: Path) -> None:
+    banco = inicializar_banco_de_dados(tmp_path / "banco_sql.sqlite3")
+    consultor = ConsultorSqlSeguroEmSqlite(
+        caminho_do_banco=banco,
+        modelo_de_linguagem=AdaptadorModeloSimulado(),
+    )
+    assert isinstance(consultor, ConsultorSqlSeguro)
+
+    resultado = consultor.consultar_dados_estruturados(
+        "Qual a interacao entre varfarina e ibuprofeno?"
+    )
+    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert resultado.origem == OrigemDaEvidencia.CATALOGO_SQLITE
+    assert "sangramento" in resultado.evidencias[0].trecho_ou_dado.lower()
+
+
+@pytest.mark.integracao_local
+@pytest.mark.parametrize(
+    "consulta_proibida",
+    [
+        "SELECT * FROM perfis_de_pacientes",
+        "SELECT * FROM medicamentos_do_paciente",
+        "SELECT * FROM historico_de_conversas",
+        "SELECT name FROM sqlite_master",
+        "DELETE FROM medicamentos",
+        "DROP TABLE medicamentos",
+        "INSERT INTO medicamentos (nome_padronizado) VALUES ('x')",
+        "SELECT * FROM medicamentos; DROP TABLE medicamentos",
+    ],
+)
+def test_consultor_sql_bloqueia_tabelas_privadas_e_escrita(
+    tmp_path: Path, consulta_proibida: str
+) -> None:
+    banco = inicializar_banco_de_dados(tmp_path / "banco_seguro.sqlite3")
+    consultor = ConsultorSqlSeguroEmSqlite(caminho_do_banco=banco)
+
+    with pytest.raises(ErroDeConsultaSqlNaoAutorizada):
+        consultor.executar_consulta_sql_autorizada(consulta_proibida)
+
+
+@pytest.mark.integracao_local
+def test_consultor_sql_interrompe_consulta_que_excede_orcamento(tmp_path: Path) -> None:
+    banco = inicializar_banco_de_dados(tmp_path / "banco_lento.sqlite3")
+    consultor = ConsultorSqlSeguroEmSqlite(
+        caminho_do_banco=banco,
+        tempo_limite_em_segundos=0.001,
+        passos_por_verificacao=1,
+    )
+    consulta_pesada = (
+        "SELECT COUNT(*) AS total FROM medicamentos a, medicamentos b, medicamentos c, "
+        "medicamentos d, medicamentos e, medicamentos f"
+    )
+    resultado = consultor.executar_consulta_sql_autorizada(consulta_pesada)
+    assert resultado.estado == EstadoDaConsulta.INDISPONIVEL
+    assert "interrompida" in resultado.mensagem_de_diagnostico.lower()
+
+
+@pytest.mark.integracao_local
+def test_buscador_faiss_amostra_portatil_identifica_origem_e_funciona_em_copia_limpa(
+    tmp_path: Path,
+) -> None:
+    trechos_origem = Path("dados/amostra_bulas/trechos_amostra.json")
+    copia_trechos = tmp_path / "trechos_amostra.json"
+    copia_trechos.write_text(trechos_origem.read_text(encoding="utf-8"), encoding="utf-8")
+
+    diretorio_indice = gerar_indice_amostra_portatil(
+        caminho_trechos_json=copia_trechos,
+        diretorio_destino=tmp_path / "indice_limpo",
+        caminho_chunks_integral=None,
+    )
+    assert (diretorio_indice / "manifesto_amostra.json").is_file()
+
+    buscador = BuscadorVetorialFaiss(
+        diretorio_do_indice=diretorio_indice,
+        modo_do_indice="amostra",
+        vetorizador=VetorizadorCompativelComBulas(),
+    )
+    assert isinstance(buscador, BuscadorVetorialDeBulas)
+    assert buscador.total_de_vetores >= 10
+
+    resultado = buscador.buscar_trechos("omeprazol clopidogrel CYP2C19", 3)
+    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert resultado.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL
+    assert all(ev.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL for ev in resultado.evidencias)
+    assert all("amostra portatil" in ev.referencia for ev in resultado.evidencias)
+
+
+@pytest.mark.integracao_local
+def test_buscador_faiss_falha_sem_fallback_silencioso_e_rejeita_indice_incompativel(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ErroDeIndiceVetorial, match="Nenhum fallback silencioso"):
+        BuscadorVetorialFaiss(
+            diretorio_do_indice=tmp_path / "inexistente",
+            modo_do_indice="integral",
+        )
+
+    diretorio_invalido = tmp_path / "invalido"
+    diretorio_invalido.mkdir()
+    indice_errado = faiss.IndexFlatIP(64)
+    indice_errado.add(np.zeros((1, 64), dtype=np.float32))
+    faiss.write_index(indice_errado, str(diretorio_invalido / "amostra_bulas.faiss"))
+    (diretorio_invalido / "amostra_bulas_chunks.json").write_text(
+        json.dumps([{"texto": "x", "nome_arquivo": "a.txt", "medicamento_normalizado": "a"}]),
+        encoding="utf-8",
+    )
+    with pytest.raises(ErroDeIndiceVetorial, match="Dimensao FAISS incompativel"):
+        BuscadorVetorialFaiss(diretorio_do_indice=diretorio_invalido, modo_do_indice="amostra")
+
+
+@pytest.mark.integracao_local
+def test_transformacao_de_consulta_preserva_original_e_melhora_recuperacao() -> None:
+    consulta_leiga = "remedio para afinar o sangue e dor no joelho"
+    transformacao = transformar_consulta_clinica(consulta_leiga)
+
+    assert transformacao.consulta_original == consulta_leiga
+    assert "anticoagulante" in transformacao.hipoteses_de_busca
+    assert "varfarina" in transformacao.hipoteses_de_busca
+    assert len(transformacao.consultas_multi_query) >= 2
+
+    buscador = BuscadorVetorialFaiss(
+        diretorio_do_indice=Path("dados/indice_vetorial_amostra"),
+        modo_do_indice="amostra",
+        vetorizador=VetorizadorCompativelComBulas(),
+    )
+    antes = buscador.buscar_trechos(consulta_leiga, 5)
+    depois, _ = buscar_com_transformacao_de_consulta(buscador, consulta_leiga, 5)
+
+    def contar_acertos(resultado: ResultadoDeConsultaDeFonte) -> int:
+        return sum(
+            1
+            for ev in resultado.evidencias
+            if any(k in ev.trecho_ou_dado.lower() or k in ev.referencia.lower() for k in ("varfarina", "etoricoxibe", "hemorrag"))
+        )
+
+    assert contar_acertos(depois) > contar_acertos(antes)
+
+
+@pytest.mark.unitario
+def test_ferramentas_sql_e_busca_vetorial_aceitam_dubles_tipados() -> None:
+    duble_sql = DubleDeConsultorSqlSeguro()
+    duble_busca = DubleDeBuscadorVetorialDeBulas()
+
+    ferramenta_sql = construir_ferramenta_consulta_sql(duble_sql)
+    ferramenta_busca = construir_ferramenta_busca_vetorial(duble_busca)
+
+    saida_sql = ResultadoDeConsultaDeFonte.model_validate_json(
+        ferramenta_sql.invoke({"pergunta": "varfarina"})
+    )
+    saida_busca = ResultadoDeConsultaDeFonte.model_validate_json(
+        ferramenta_busca.invoke({"consulta": "varfarina", "quantidade_de_resultados": 2})
+    )
+
+    assert saida_sql.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert saida_busca.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert duble_busca.consultas_recebidas == [("varfarina", 2)]
+
+
+@pytest.mark.integracao_real
+@pytest.mark.faiss_integral
+def test_buscador_faiss_consulta_acervo_integral_existente() -> None:
+    configuracao = carregar_configuracao_do_sistema()
+    caminho_integral = configuracao.caminho_do_indice_vetorial_integral or Path(
+        r"C:\workspace\python\projeto-1-modulo-3-pos\data\validacao_v4\lote_integral_v43\754dbc7fbde6ad2c0407\indice"
+    )
+    if not (caminho_integral / "piloto_jev.faiss").is_file():
+        pytest.skip("Indice FAISS integral nao encontrado neste ambiente.")
+
+    buscador = BuscadorVetorialFaiss(
+        diretorio_do_indice=caminho_integral,
+        modo_do_indice="integral",
+        vetorizador=VetorizadorCompativelComBulas(),
+    )
+    assert buscador.total_de_vetores == 4174
+    resultado = buscador.buscar_trechos("omeprazol clopidogrel CYP2C19", 3)
+    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert resultado.origem == OrigemDaEvidencia.ACERVO_INTEGRAL
+
+
+@pytest.mark.integracao_local
+def test_pytest_exclui_faiss_integral_por_padrao_e_seleciona_por_marcador() -> None:
+    raiz = Path(__file__).resolve().parent.parent
+    coleta_padrao = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "testes/test_sql_e_busca_vetorial.py",
+        ],
+        cwd=raiz,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    coleta_marcador = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "testes/test_sql_e_busca_vetorial.py",
+            "-m",
+            "faiss_integral",
+        ],
+        cwd=raiz,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+
+    assert "test_buscador_faiss_consulta_acervo_integral_existente" not in coleta_padrao
+    assert "test_buscador_faiss_consulta_acervo_integral_existente" in coleta_marcador
