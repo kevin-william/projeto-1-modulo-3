@@ -53,7 +53,7 @@ MODO_DE_VERIFICACAO_FACTUAL=simulado
 LANGSMITH_TRACING=false
 ```
 
-### 1.2 Executar a suíte completa de testes automatizados (153 testes)
+### 1.2 Executar a suíte local de testes automatizados
 
 Por padrão (`pytest.ini`), testes marcados como `integracao_real` são excluídos automaticamente:
 
@@ -76,6 +76,8 @@ Gera o relatório estruturado em `saida/relatorio_avaliacao_langsmith.json` com 
 ```
 
 No navegador (`http://localhost:8501`), mantenha **Modo de execução = `Simulado (offline e determinístico)`** na barra lateral.
+
+Cada combinação de perfil, sessão e modo tem seu próprio histórico e painel de inspeção. Os fatos declarados continuam vinculados ao perfil. As sessões antigas gravadas antes da separação ficam preservadas no SQLite e deixam de aparecer no histórico por modo.
 
 ### 1.5 Executar os cinco cadernos em modo simulado
 
@@ -244,7 +246,7 @@ $env:HF_HOME="saida/cache_huggingface"
 - `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com troca de perfil/sessão/modo, botão de nova conversa, painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
 - `avaliacao/`: conjunto Ground Truth versionado (`1.0.0`), avaliadores compatíveis com LangSmith (`intermediate_step_correctness`, `corretude_semantica` e `verificacao_factual`) e executor CLI local/remoto.
 - `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`) e geração da amostra portátil FAISS (`gerar_amostra_portatil_faiss.py`).
-- `testes/`: suíte automatizada (`pytest`) com 153 testes offline + 5 marcadores de integração real e dublês tipados em `testes/dubles/`.
+- `testes/`: suíte automatizada (`pytest`) com testes offline, 5 marcadores de integração real e dublês tipados em `testes/dubles/`.
 
 ---
 
@@ -274,5 +276,6 @@ Em conformidade com a Aula 08, o agente é construído com `create_agent` e midd
 - **Roteiro do vídeo de demonstração (local, fora do Git):** `docs/roteiro_video_demonstracao.md`.
 - **Relatórios de avaliação exportados (locais, fora do Git):**
   - `saida/relatorio_avaliacao_langsmith.json` (modo `simulado_local` + juiz `deterministico_simulado`);
-  - `saida/relatorio_avaliacao_nli_real_openfda.json` (modo local com **NLI real `mDeBERTa` + `openFDA` real**).
-- **Vídeo de demonstração (Google Drive institucional):** _[Inserir link validado após a gravação e publicação no Google Drive pelo aluno]_.
+  - `saida/relatorio_avaliacao_nli_real_openfda.json` (modo `hibrido_local`, com **NLI real `mDeBERTa` + openFDA real**, agente e juiz simulados).
+- **Experimento remoto no LangSmith:** pendente. A leitura de datasets retornou HTTP 403. O identificador e o relatório remoto ficam pendentes até a execução com uma credencial autorizada.
+- **Vídeo de demonstração (Google Drive institucional):** pendente de gravação e publicação pelo aluno. O link será incluído após validação do acesso.
