@@ -53,6 +53,40 @@ class IntencaoDaConsulta(str, Enum):
     CONSULTA_GERAL = "consulta_geral"
 
 
+class PapelDaMensagem(str, Enum):
+    """Papeis possiveis de uma mensagem trocada na conversa."""
+
+    USUARIO = "usuario"
+    ASSISTENTE = "assistente"
+    SISTEMA = "sistema"
+    FERRAMENTA = "ferramenta"
+
+
+class MensagemDaConversa(BaseModel):
+    """Mensagem neutra de conversa, independente de bibliotecas de orquestracao."""
+
+    papel: PapelDaMensagem
+    conteudo: str
+
+
+class TipoDeMemoria(str, Enum):
+    """Tipos de memoria de longo prazo segundo a taxonomia CoALA."""
+
+    SEMANTICA = "semantica"
+    EPISODICA = "episodica"
+    PROCEDURAL = "procedural"
+
+
+class RegistroDeMemoria(BaseModel):
+    """Fato ou episodio guardado na memoria de longo prazo de um perfil."""
+
+    identificador: str = Field(..., min_length=1)
+    identificador_do_perfil: str = Field(..., min_length=1)
+    tipo: TipoDeMemoria
+    conteudo: str = Field(..., min_length=1)
+    origem: str = ""
+
+
 class EvidenciaDocumental(BaseModel):
     """Unidade rastreavel de evidencia retornada por uma fonte do sistema."""
 

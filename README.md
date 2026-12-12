@@ -38,6 +38,21 @@ Copy-Item .env.example .env
 
 ## Estrutura Atual do Projeto
 
-- `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`) e contratos Pydantic de domínio (`contratos_de_dominio.py`).
+- `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`), contratos Pydantic de domínio (`contratos_de_dominio.py`) e os nove protocolos neutros entre blocos (`protocolos_de_dominio.py`).
+- `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI, via `httpx`), `AdaptadorModeloSimulado` (determinístico, offline), `FabricaDeModelos` (escolha explícita, sem troca silenciosa) e `VetorizadorCompativelComBulas`.
 - `scripts/inicializar_banco_de_dados.py`: criação idempotente das tabelas `medicamentos`, `interacoes_registradas`, `perfis_de_pacientes`, `medicamentos_do_paciente` e `historico_de_conversas` com proveniência explícita.
-- `testes/`: suíte automatizada com `pytest`.
+- `testes/`: suíte automatizada com `pytest`; `testes/dubles/` reúne dublês tipados em memória dos protocolos.
+
+### Notas dos adaptadores
+
+- **Streaming do OpenCode Go:** o adaptador real não entrega tokens de forma incremental; `stream` devolve um único bloco com a resposta completa. O modelo simulado entrega blocos incrementais.
+- **Vetorizador:** reproduz o `feature-hashing-bulas-1024d-v1` do índice `piloto_jev.faiss`. Conferido contra os 4.174 vetores do índice integral, com diferença máxima abaixo de `1e-5`. O projeto anterior escolhia o radical farmacológico por iteração de um conjunto sem ordem definida; aqui a ordem é fixa e calibrada contra o índice.
+
+## Categorias de teste
+
+`pytest.ini` registra os marcadores `unitario`, `integracao_local`, `integracao_real`, `opencode_go`, `openfda`, `faiss_integral`, `nli_real` e `langsmith`. A coleta padrão usa `-m "not integracao_real"` e não exige rede nem credenciais.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest                    # suíte padrão, offline
+.\.venv\Scripts\python.exe -m pytest -m opencode_go     # teste autenticado (exige OPENCODE_GO_API_KEY)
+```

@@ -24,6 +24,7 @@ from scripts.inicializar_banco_de_dados import (
 )
 
 
+@pytest.mark.unitario
 def test_carregar_configuracao_com_valores_padrao() -> None:
     configuracao = carregar_configuracao_do_sistema(ambiente={}, carregar_arquivo_env=False)
 
@@ -34,6 +35,7 @@ def test_carregar_configuracao_com_valores_padrao() -> None:
     assert configuracao.chave_de_api_opencode_go is None
 
 
+@pytest.mark.unitario
 def test_carregar_configuracao_aceita_variaveis_e_aliases_langsmith() -> None:
     ambiente_customizado = {
         "MODO_DE_EXECUCAO_DO_MODELO": "opencode_go",
@@ -63,6 +65,7 @@ def test_carregar_configuracao_aceita_variaveis_e_aliases_langsmith() -> None:
     assert configuracao.nome_do_projeto_langsmith == "projeto-avaliacao"
 
 
+@pytest.mark.unitario
 def test_contratos_de_dominio_validam_evidencia_e_analise_estruturada() -> None:
     evidencia = EvidenciaDocumental(
         identificador="ev-01",
@@ -88,6 +91,7 @@ def test_contratos_de_dominio_validam_evidencia_e_analise_estruturada() -> None:
     assert analise.nivel_de_gravidade == NivelDeGravidade.GRAVE
 
 
+@pytest.mark.unitario
 def test_contratos_rejeitam_gravidade_invalida_e_lista_vazia() -> None:
     with pytest.raises(ValidationError):
         AnaliseDeInteracaoEstruturada(
@@ -106,6 +110,7 @@ def test_contratos_rejeitam_gravidade_invalida_e_lista_vazia() -> None:
         )
 
 
+@pytest.mark.integracao_local
 def test_inicializar_banco_de_dados_cria_tabelas_e_preserva_idempotencia(
     tmp_path: Path,
 ) -> None:
