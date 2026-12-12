@@ -29,6 +29,17 @@ Copy-Item .env.example .env
 
 # 5. Executar a suite de testes automatizados
 .\.venv\Scripts\python.exe -m pytest -v
+
+# 6. Iniciar a interface conversacional Streamlit
+.\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
+```
+
+## Interface Streamlit
+
+A aplicação [aplicacao_streamlit.py](aplicacao_streamlit.py) conecta-se exclusivamente ao `OrquestradorDeConversa`, permitindo seleção de perfil sintético, identificador de sessão, modo (`simulado` ou `opencode_go`), início de nova conversa, visualização das memórias de longo prazo isoladas por perfil, inspeção sanitizada das ferramentas acionadas e exibição do selo de verificação factual e lógica.
+
+```powershell
+.\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
 ```
 
 ## Modos de Execução

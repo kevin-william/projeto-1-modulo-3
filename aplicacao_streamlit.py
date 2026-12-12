@@ -1,0 +1,708 @@
+"""Interface Streamlit conectada exclusivamente ao OrquestradorDeConversa."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import streamlit as st
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+
+from fonte.adaptadores.adaptador_modelo_simulado import (
+    AdaptadorModeloSimulado,
+    identificar_medicamentos_no_texto,
+    normalizar_para_comparacao,
+)
+from fonte.adaptadores.fabrica_de_modelos import FabricaDeModelos
+from fonte.agente.construtor_do_agente import (
+    construir_agente_react,
+    construir_conjunto_de_ferramentas_do_agente,
+)
+from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
+from fonte.configuracao.configuracao_do_sistema import (
+    ConfiguracaoDoSistema,
+    carregar_configuracao_do_sistema,
+)
+from fonte.configuracao.contratos_de_dominio import (
+    EstadoDaConsulta,
+    EvidenciaDocumental,
+    OrigemDaEvidencia,
+    PapelDaMensagem,
+    RegistroDeMemoria,
+    ResultadoDeCoerenciaLogica,
+    ResultadoDeConsultaDeFonte,
+    ResultadoDeVerificacaoFactual,
+)
+from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
+from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
+from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
+from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
+from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
+from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
+from fonte.observabilidade.registrador_de_execucao import sanitizar_texto_de_evento
+from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
+from fonte.verificacao.verificador_factual import construir_verificador_factual
+from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
+
+PERFIS_DISPONIVEIS: tuple[tuple[str, str], ...] = (
+    ("perfil_sintetico_ana", "Ana Sintética (uso contínuo de varfarina; alergia a dipirona)"),
+    ("perfil_sintetico_carlos", "Carlos Sintético (uso contínuo de losartana; hipertensão)"),
+)
+
+MODOS_DISPONIVEIS: tuple[tuple[str, str], ...] = (
+    ("simulado", "Simulado (offline e determinístico)"),
+    ("opencode_go", "Real (OpenCode Go)"),
+)
+
+ROTULOS_DE_ORIGEM: dict[str, str] = {
+    OrigemDaEvidencia.ACERVO_INTEGRAL.value: "Acervo integral de bulas (FAISS)",
+    OrigemDaEvidencia.AMOSTRA_PORTATIL.value: "Amostra portátil de bulas (FAISS)",
+    OrigemDaEvidencia.CATALOGO_SQLITE.value: "Catálogo estruturado (SQLite)",
+    OrigemDaEvidencia.API_EXTERNA_OPENFDA.value: "API pública openFDA Drug Label",
+    OrigemDaEvidencia.REGRA_INTERNA.value: "Protocolo clínico interno",
+}
+
+
+@dataclass
+class RegistroDeChamadaDeFerramenta:
+    """Evento observável e sanitizado de uma chamada de ferramenta no turno."""
+
+    nome: str
+    argumentos_sanitizados: str
+    retorno_sanitizado: str
+    estado_da_consulta: str = ""
+    origem_da_evidencia: str = ""
+    referencias: list[str] = field(default_factory=list)
+    justificativa_curta: str = ""
+
+
+@dataclass
+class RegistroDeInspecaoDoTurno:
+    """Resumo observável de ferramentas, evidências e verificação de um turno."""
+
+    chamadas_de_ferramentas: list[RegistroDeChamadaDeFerramenta] = field(default_factory=list)
+    origens_das_evidencias: list[str] = field(default_factory=list)
+    referencias_citadas: list[str] = field(default_factory=list)
+    verificacao_factual: ResultadoDeVerificacaoFactual | None = None
+    coerencia_logica: ResultadoDeCoerenciaLogica | None = None
+    aprovado: bool = False
+    resumo_da_verificacao: str = ""
+
+
+class ObservadorDeTurnoDaInterface:
+    """Captura eventos observáveis do agente e dos verificadores durante um turno."""
+
+    def __init__(self, segredos_a_ocultar: tuple[str, ...] = ()) -> None:
+        self._segredos_a_ocultar = segredos_a_ocultar
+        self.mensagens_do_ultimo_turno: list[BaseMessage] = []
+        self.verificacao_factual_atual: ResultadoDeVerificacaoFactual | None = None
+        self.coerencia_logica_atual: ResultadoDeCoerenciaLogica | None = None
+
+    def reiniciar_turno(self) -> None:
+        """Limpa o estado temporário antes de executar uma nova consulta."""
+        self.mensagens_do_ultimo_turno = []
+        self.verificacao_factual_atual = None
+        self.coerencia_logica_atual = None
+
+    def registrar_mensagens(self, mensagens: Sequence[BaseMessage]) -> None:
+        """Registra as mensagens produzidas pela invocação do agente."""
+        self.mensagens_do_ultimo_turno = list(mensagens)
+
+    def registrar_verificacao_factual(self, resultado: ResultadoDeVerificacaoFactual) -> None:
+        """Registra o resultado emitido pelo verificador factual."""
+        self.verificacao_factual_atual = resultado
+
+    def registrar_coerencia_logica(self, resultado: ResultadoDeCoerenciaLogica) -> None:
+        """Registra o resultado emitido pelo validador de coerência lógica."""
+        self.coerencia_logica_atual = resultado
+
+    def consolidar_inspecao(self, resposta_exibida: str) -> RegistroDeInspecaoDoTurno:
+        """Monta o registro de inspeção sanitizado a partir dos eventos do turno."""
+        argumentos_por_identificador: dict[str, tuple[str, str]] = {}
+        chamadas: list[RegistroDeChamadaDeFerramenta] = []
+        origens: list[str] = []
+        referencias: list[str] = []
+
+        for mensagem in self.mensagens_do_ultimo_turno:
+            if mensagem.type == "ai":
+                for chamada in getattr(mensagem, "tool_calls", []) or []:
+                    identificador = str(chamada.get("id") or "")
+                    nome = str(chamada.get("name") or "ferramenta")
+                    argumentos_brutos = json.dumps(
+                        chamada.get("args", {}), ensure_ascii=False, sort_keys=True
+                    )
+                    argumentos_limpos = sanitizar_texto_de_evento(
+                        argumentos_brutos, self._segredos_a_ocultar, limite_de_caracteres=260
+                    )
+                    argumentos_por_identificador[identificador] = (nome, argumentos_limpos)
+            elif mensagem.type == "tool":
+                identificador = str(getattr(mensagem, "tool_call_id", "") or "")
+                nome_registrado, argumentos_limpos = argumentos_por_identificador.get(
+                    identificador,
+                    (str(getattr(mensagem, "name", "") or "ferramenta"), "{}"),
+                )
+                conteudo_bruto = (
+                    mensagem.content if isinstance(mensagem.content, str) else str(mensagem.content)
+                )
+                registro = self._construir_registro_de_ferramenta(
+                    nome=nome_registrado,
+                    argumentos_sanitizados=argumentos_limpos,
+                    conteudo_bruto=conteudo_bruto,
+                )
+                chamadas.append(registro)
+                if registro.origem_da_evidencia and registro.origem_da_evidencia not in origens:
+                    origens.append(registro.origem_da_evidencia)
+                for referencia in registro.referencias:
+                    if referencia not in referencias:
+                        referencias.append(referencia)
+
+        resposta_limitada = resposta_exibida.startswith("Limitação:")
+        aprovado = (
+            not resposta_limitada
+            and self.verificacao_factual_atual is not None
+            and self.verificacao_factual_atual.aprovado
+            and self.coerencia_logica_atual is not None
+            and self.coerencia_logica_atual.coerente
+        )
+        resumo = self._descrever_estado_de_verificacao(resposta_exibida, aprovado)
+        return RegistroDeInspecaoDoTurno(
+            chamadas_de_ferramentas=chamadas,
+            origens_das_evidencias=origens,
+            referencias_citadas=referencias,
+            verificacao_factual=self.verificacao_factual_atual,
+            coerencia_logica=self.coerencia_logica_atual,
+            aprovado=aprovado,
+            resumo_da_verificacao=resumo,
+        )
+
+    def _construir_registro_de_ferramenta(
+        self, nome: str, argumentos_sanitizados: str, conteudo_bruto: str
+    ) -> RegistroDeChamadaDeFerramenta:
+        retorno_limpo = sanitizar_texto_de_evento(
+            conteudo_bruto, self._segredos_a_ocultar, limite_de_caracteres=320
+        )
+        try:
+            consulta = ResultadoDeConsultaDeFonte.model_validate_json(conteudo_bruto)
+        except (ValueError, TypeError):
+            return RegistroDeChamadaDeFerramenta(
+                nome=nome,
+                argumentos_sanitizados=argumentos_sanitizados,
+                retorno_sanitizado=retorno_limpo,
+                justificativa_curta=f"Ferramenta `{nome}` executada com retorno auxiliar.",
+            )
+
+        referencias = [evidencia.referencia for evidencia in consulta.evidencias]
+        origem = consulta.origem.value
+        rotulo_origem = ROTULOS_DE_ORIGEM.get(origem, origem)
+        justificativa = (
+            f"Consulta em {rotulo_origem} retornou estado `{consulta.estado.value}` "
+            f"com {len(consulta.evidencias)} evidência(s)."
+        )
+        return RegistroDeChamadaDeFerramenta(
+            nome=nome,
+            argumentos_sanitizados=argumentos_sanitizados,
+            retorno_sanitizado=retorno_limpo,
+            estado_da_consulta=consulta.estado.value,
+            origem_da_evidencia=origem,
+            referencias=referencias,
+            justificativa_curta=justificativa,
+        )
+
+    def _descrever_estado_de_verificacao(self, resposta_exibida: str, aprovado: bool) -> str:
+        if aprovado and self.verificacao_factual_atual is not None:
+            return (
+                f"Verificada e aprovada (factual: {self.verificacao_factual_atual.classificacao_geral.value}; "
+                f"coerência: aprovada; modelo: {self.verificacao_factual_atual.modelo_utilizado})"
+            )
+        if resposta_exibida.startswith("Limitação:"):
+            return f"Bloqueada por verificação — {resposta_exibida}"
+        return "Verificação não confirmada para este turno."
+
+
+class AgenteObservavel:
+    """`Proxy` leve para capturar mensagens de ferramentas sem alterar o agente."""
+
+    def __init__(self, agente: Any, observador: ObservadorDeTurnoDaInterface) -> None:
+        self._agente = agente
+        self._observador = observador
+
+    def invoke(self, entrada: Any, config: Any = None) -> Any:
+        resultado = self._agente.invoke(entrada, config=config)
+        mensagens = resultado.get("messages", []) if isinstance(resultado, dict) else []
+        self._observador.registrar_mensagens(mensagens)
+        return resultado
+
+
+class VerificadorFactualObservavel:
+    """`Proxy` leve para capturar o veredito factual sem alterar o orquestrador."""
+
+    def __init__(self, verificador: Any, observador: ObservadorDeTurnoDaInterface) -> None:
+        self._verificador = verificador
+        self._observador = observador
+
+    def verificar(
+        self, resposta: str, evidencias: Sequence[EvidenciaDocumental]
+    ) -> ResultadoDeVerificacaoFactual:
+        resultado = self._verificador.verificar(resposta, evidencias)
+        self._observador.registrar_verificacao_factual(resultado)
+        return resultado
+
+
+class ValidadorDeCoerenciaObservavel:
+    """`Proxy` leve para capturar o veredito lógico sem alterar o orquestrador."""
+
+    def __init__(self, validador: Any, observador: ObservadorDeTurnoDaInterface) -> None:
+        self._validador = validador
+        self._observador = observador
+
+    def validar(
+        self, resposta: str, evidencias: Sequence[EvidenciaDocumental]
+    ) -> ResultadoDeCoerenciaLogica:
+        resultado = self._validador.validar(resposta, evidencias)
+        self._observador.registrar_coerencia_logica(resultado)
+        return resultado
+
+
+class ClienteOpenFdaSimuladoLocal:
+    """Cliente offline determinístico para demonstração da interface em modo simulado."""
+
+    def consultar_bula(self, nome_do_medicamento: str) -> ResultadoDeConsultaDeFonte:
+        nome_limpo = normalizar_para_comparacao(nome_do_medicamento).strip()
+        if "varfarina" in nome_limpo or "warfarin" in nome_limpo:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[
+                    EvidenciaDocumental(
+                        identificador="openfda-simulado-varfarina",
+                        referencia="openFDA Drug Label (modo simulado offline) - Warfarin",
+                        trecho_ou_dado=(
+                            "A varfarina apresenta advertência de risco aumentado de sangramento "
+                            "quando associada a anti-inflamatórios não esteroidais."
+                        ),
+                        origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                    )
+                ],
+                mensagem_de_diagnostico="Resposta simulada offline da API openFDA.",
+            )
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+            origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+            mensagem_de_diagnostico="Nenhum registro simulado encontrado para o medicamento informado.",
+        )
+
+
+class ClienteProtocoloInternoSimuladoLocal:
+    """Cliente offline determinístico de severidade clínica para o modo simulado."""
+
+    def consultar_severidade(
+        self, medicamento_origem: str, medicamento_destino: str
+    ) -> ResultadoDeConsultaDeFonte:
+        par = {
+            normalizar_para_comparacao(medicamento_origem).strip(),
+            normalizar_para_comparacao(medicamento_destino).strip(),
+        }
+        if {"varfarina", "ibuprofeno"} <= par:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+                origem=OrigemDaEvidencia.REGRA_INTERNA,
+                evidencias=[
+                    EvidenciaDocumental(
+                        identificador="protocolo-interno-varfarina-ibuprofeno",
+                        referencia="Protocolo clínico interno - Interação grave",
+                        trecho_ou_dado=(
+                            "A associação entre varfarina e ibuprofeno possui severidade grave "
+                            "devido ao risco de sangramento gastrointestinal."
+                        ),
+                        origem=OrigemDaEvidencia.REGRA_INTERNA,
+                    )
+                ],
+                mensagem_de_diagnostico="Regra interna aplicada em modo simulado.",
+            )
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+            origem=OrigemDaEvidencia.REGRA_INTERNA,
+            mensagem_de_diagnostico="Par sem regra interna específica cadastrada.",
+        )
+
+
+class ModeloSimuladoParaInterface(AdaptadorModeloSimulado):
+    """Modelo simulado que ancora a resposta final diretamente na evidência retornada."""
+
+    def _responder_com_chamada_de_ferramenta(
+        self, ferramentas: list[dict[str, Any]], pergunta: str
+    ) -> AIMessage:
+        pergunta_normalizada = normalizar_para_comparacao(pergunta)
+        if "sem evidencia" in pergunta_normalizada or "medicamento inexistente" in pergunta_normalizada:
+            return AIMessage(
+                content="Não encontrei evidência documental para o medicamento inexistente informado."
+            )
+        return super()._responder_com_chamada_de_ferramenta(ferramentas, pergunta)
+
+    def _responder_apos_ferramenta(self, mensagens: Sequence[BaseMessage]) -> AIMessage:
+        ultima = mensagens[-1]
+        conteudo = ultima.content if isinstance(ultima.content, str) else str(ultima.content)
+        try:
+            consulta = ResultadoDeConsultaDeFonte.model_validate_json(conteudo)
+        except (ValueError, TypeError):
+            return super()._responder_apos_ferramenta(mensagens)
+
+        if consulta.estado == EstadoDaConsulta.DADOS_ENCONTRADOS and consulta.evidencias:
+            return AIMessage(content=consulta.evidencias[0].trecho_ou_dado)
+        medicamentos = identificar_medicamentos_no_texto(conteudo)
+        referencia = ", ".join(medicamentos) if medicamentos else "a consulta solicitada"
+        return AIMessage(
+            content=f"Não foram encontradas evidências suficientes para {referencia}."
+        )
+
+
+@dataclass
+class ContextoDaInterface:
+    """Agrupa o orquestrador montado explicitamente e os metadados de exibição."""
+
+    orquestrador: OrquestradorDeConversa
+    observador: ObservadorDeTurnoDaInterface
+    nomes_das_ferramentas: list[str]
+    modo_ativo: str
+    origem_do_indice_vetorial: str
+
+
+def extrair_segredos_da_configuracao(configuracao: ConfiguracaoDoSistema) -> tuple[str, ...]:
+    """Coleta segredos configurados para ocultação em eventos exibidos na interface."""
+    segredos: list[str] = []
+    if configuracao.chave_de_api_opencode_go is not None:
+        segredos.append(configuracao.chave_de_api_opencode_go.get_secret_value())
+    if configuracao.chave_de_api_langsmith is not None:
+        segredos.append(configuracao.chave_de_api_langsmith.get_secret_value())
+    return tuple(segredos)
+
+
+def montar_contexto_da_interface(
+    configuracao: ConfiguracaoDoSistema,
+    modo_selecionado: str,
+) -> ContextoDaInterface:
+    """Monta explicitamente todas as dependências do `OrquestradorDeConversa`."""
+    caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
+    configuracao_efetiva = configuracao.model_copy(
+        update={
+            "modo_de_execucao_do_modelo": modo_selecionado,
+            "caminho_do_banco_de_dados_sqlite": caminho_banco,
+        }
+    )
+
+    if modo_selecionado == "simulado":
+        modelo_de_linguagem = ModeloSimuladoParaInterface()
+        cliente_openfda = ClienteOpenFdaSimuladoLocal()
+        verificador_base = construir_verificador_factual(
+            configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"})
+        )
+    else:
+        modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao_efetiva)
+        cliente_openfda = (
+            ClienteOpenFdaDrugLabel(endereco_base=configuracao_efetiva.endereco_base_openfda)
+            if configuracao_efetiva.modo_da_api_externa == "real"
+            else ClienteOpenFdaSimuladoLocal()
+        )
+        verificador_base = construir_verificador_factual(configuracao_efetiva)
+
+    cliente_protocolo = ClienteProtocoloInternoSimuladoLocal()
+    modo_do_indice = configuracao_efetiva.modo_do_indice_vetorial
+    if modo_do_indice == "integral":
+        if configuracao_efetiva.caminho_do_indice_vetorial_integral is None:
+            raise ValueError(
+                "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar definido quando "
+                "MODO_DO_INDICE_VETORIAL=integral."
+            )
+        diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_integral
+        origem_do_indice = OrigemDaEvidencia.ACERVO_INTEGRAL.value
+    else:
+        diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_amostra
+        origem_do_indice = OrigemDaEvidencia.AMOSTRA_PORTATIL.value
+
+    buscador_vetorial = BuscadorVetorialFaiss(
+        diretorio_do_indice=diretorio_do_indice,
+        modo_do_indice=modo_do_indice,
+    )
+    consultor_sql = ConsultorSqlSeguroEmSqlite(caminho_banco)
+    gerenciador_de_janela = GerenciadorDeJanelaComPoda()
+    repositorio_de_sessoes = RepositorioDeSessoesSqlite(caminho_banco)
+    repositorio_de_memoria = MemoriaDeLongoPrazoSqlite(caminho_banco)
+
+    ferramentas = construir_conjunto_de_ferramentas_do_agente(
+        modelo_de_linguagem=modelo_de_linguagem,
+        cliente_api_externa=cliente_openfda,
+        cliente_protocolo_interno=cliente_protocolo,
+        buscador_vetorial=buscador_vetorial,
+        consultor_sql=consultor_sql,
+    )
+    agente_react = construir_agente_react(
+        modelo_de_linguagem=modelo_de_linguagem,
+        ferramentas=ferramentas,
+        gerenciador_de_janela=gerenciador_de_janela,
+    )
+
+    observador = ObservadorDeTurnoDaInterface(
+        segredos_a_ocultar=extrair_segredos_da_configuracao(configuracao_efetiva)
+    )
+    orquestrador = OrquestradorDeConversa(
+        repositorio_de_sessoes=repositorio_de_sessoes,
+        repositorio_de_memoria=repositorio_de_memoria,
+        gerenciador_de_janela=gerenciador_de_janela,
+        agente=AgenteObservavel(agente_react, observador),
+        verificador_factual=VerificadorFactualObservavel(verificador_base, observador),
+        validador_de_coerencia=ValidadorDeCoerenciaObservavel(
+            ValidadorDeCoerenciaLogica(), observador
+        ),
+    )
+
+    return ContextoDaInterface(
+        orquestrador=orquestrador,
+        observador=observador,
+        nomes_das_ferramentas=[ferramenta.name for ferramenta in ferramentas],
+        modo_ativo=modo_selecionado,
+        origem_do_indice_vetorial=origem_do_indice,
+    )
+
+
+def obter_ou_criar_contexto_da_interface(modo_selecionado: str) -> ContextoDaInterface:
+    """Obtém o contexto em cache por modo, respeitando fábrica injetada em testes."""
+    cache_de_contextos: dict[str, ContextoDaInterface] = st.session_state.setdefault(
+        "contextos_por_modo", {}
+    )
+    if modo_selecionado in cache_de_contextos:
+        return cache_de_contextos[modo_selecionado]
+
+    fabrica_customizada: Callable[[str], ContextoDaInterface] | None = st.session_state.get(
+        "fabrica_de_contexto_da_interface"
+    )
+    if fabrica_customizada is not None:
+        contexto = fabrica_customizada(modo_selecionado)
+    else:
+        configuracao = carregar_configuracao_do_sistema()
+        contexto = montar_contexto_da_interface(configuracao, modo_selecionado)
+    cache_de_contextos[modo_selecionado] = contexto
+    return contexto
+
+
+def inicializar_estado_da_sessao() -> None:
+    """Garante chaves iniciais de estado em `st.session_state`."""
+    st.session_state.setdefault("perfil_selecionado", PERFIS_DISPONIVEIS[0][0])
+    st.session_state.setdefault("modo_selecionado", "simulado")
+    st.session_state.setdefault("identificador_da_sessao", "sessao_principal")
+    st.session_state.setdefault("inspecoes_da_visualizacao", {})
+    st.session_state.setdefault(
+        "chave_de_contexto_ativo",
+        (
+            st.session_state["perfil_selecionado"],
+            st.session_state["identificador_da_sessao"],
+            st.session_state["modo_selecionado"],
+        ),
+    )
+
+
+def descartar_visualizacao_se_contexto_mudou(
+    perfil: str, sessao: str, modo: str
+) -> None:
+    """Descarta eventos visuais anteriores quando perfil, sessão ou modo mudam."""
+    chave_atual = (perfil, sessao, modo)
+    if st.session_state.get("chave_de_contexto_ativo") != chave_atual:
+        st.session_state["inspecoes_da_visualizacao"] = {}
+        st.session_state["chave_de_contexto_ativo"] = chave_atual
+
+
+def formatar_origens_de_evidencia(origens: Sequence[str]) -> str:
+    """Formata lista legível das origens de evidência consultadas no turno."""
+    if not origens:
+        return "Nenhuma evidência documental recuperada"
+    return ", ".join(ROTULOS_DE_ORIGEM.get(origem, origem) for origem in origens)
+
+
+def renderizar_memorias_na_barra_lateral(memorias: Sequence[RegistroDeMemoria]) -> None:
+    """Exibe as memórias de longo prazo recuperadas para o perfil selecionado."""
+    st.subheader("Memórias de longo prazo")
+    if not memorias:
+        st.caption("Nenhuma memória de longo prazo registrada para este perfil.")
+        return
+    for memoria in memorias:
+        rotulo_tipo = "Fato declarado" if memoria.tipo.value == "semantica" else "Episódio verificado"
+        st.markdown(f"- **[{rotulo_tipo}]** {memoria.conteudo}")
+
+
+def renderizar_inspecao_do_turno(
+    resposta: str, inspecao: RegistroDeInspecaoDoTurno | None
+) -> None:
+    """Renderiza o selo de verificação, origens e painel de ferramentas do turno."""
+    if inspecao is None:
+        if resposta.startswith("Limitação:"):
+            st.warning("Selo de verificação: Limitada / Não confirmada (histórico persistido)")
+        else:
+            st.info("Selo de verificação: Turno carregado do histórico persistido")
+        return
+
+    if inspecao.aprovado:
+        st.success(f"Selo de verificação: {inspecao.resumo_da_verificacao}")
+    else:
+        st.warning(f"Selo de verificação: {inspecao.resumo_da_verificacao}")
+
+    st.caption(
+        f"Origem das evidências: {formatar_origens_de_evidencia(inspecao.origens_das_evidencias)}"
+    )
+
+    with st.expander("Inspeção de ferramentas, fontes e verificação", expanded=False):
+        if not inspecao.chamadas_de_ferramentas:
+            st.write("Nenhuma ferramenta foi acionada neste turno.")
+        else:
+            for indice, chamada in enumerate(inspecao.chamadas_de_ferramentas, start=1):
+                st.markdown(f"**{indice}. Ferramenta `{chamada.nome}`**")
+                st.write(f"Justificativa: {chamada.justificativa_curta}")
+                st.code(f"Argumentos: {chamada.argumentos_sanitizados}", language="text")
+                st.code(f"Retorno sanitizado: {chamada.retorno_sanitizado}", language="text")
+                if chamada.referencias:
+                    st.write("Referências: " + " | ".join(chamada.referencias))
+
+        if inspecao.verificacao_factual is not None:
+            st.write(
+                f"Verificação factual: {inspecao.verificacao_factual.classificacao_geral.value} "
+                f"(modelo: {inspecao.verificacao_factual.modelo_utilizado})"
+            )
+        if inspecao.coerencia_logica is not None:
+            estado_coerencia = "aprovada" if inspecao.coerencia_logica.coerente else "reprovada"
+            st.write(f"Coerência lógica: {estado_coerencia}")
+
+
+def iniciar_nova_conversa() -> None:
+    """Atribui um novo identificador de sessão e limpa a visualização anterior."""
+    novo_identificador = f"sessao_{uuid.uuid4().hex[:8]}"
+    st.session_state["identificador_da_sessao"] = novo_identificador
+    st.session_state["inspecoes_da_visualizacao"] = {}
+    st.session_state["chave_de_contexto_ativo"] = (
+        st.session_state.get("perfil_selecionado", PERFIS_DISPONIVEIS[0][0]),
+        novo_identificador,
+        st.session_state.get("modo_selecionado", "simulado"),
+    )
+
+
+def executar_aplicacao_streamlit() -> None:
+    """Ponto de entrada principal da aplicação Streamlit."""
+    st.set_page_config(
+        page_title="Agente Cognitivo de Bulas Médicas",
+        layout="wide",
+    )
+    inicializar_estado_da_sessao()
+
+    st.title("Agente Cognitivo de Bulas Médicas e Interações Medicamentosas")
+    st.caption(
+        "Assistente informativo conectado ao OrquestradorDeConversa com memória CoALA e "
+        "verificação factual e lógica. Não substitui orientação médica ou farmacêutica."
+    )
+
+    with st.sidebar:
+        st.header("Controles da conversa")
+        ids_perfis = [item[0] for item in PERFIS_DISPONIVEIS]
+        rotulos_perfis = dict(PERFIS_DISPONIVEIS)
+        perfil_selecionado = st.selectbox(
+            "Perfil sintético",
+            options=ids_perfis,
+            format_func=lambda identificador: rotulos_perfis[identificador],
+            key="perfil_selecionado",
+        )
+
+        ids_modos = [item[0] for item in MODOS_DISPONIVEIS]
+        rotulos_modos = dict(MODOS_DISPONIVEIS)
+        modo_selecionado = st.selectbox(
+            "Modo de execução",
+            options=ids_modos,
+            format_func=lambda identificador: rotulos_modos[identificador],
+            key="modo_selecionado",
+        )
+
+        identificador_da_sessao = st.text_input(
+            "Identificador da sessão",
+            key="identificador_da_sessao",
+        ).strip() or "sessao_principal"
+
+        st.button(
+            "Nova conversa",
+            use_container_width=True,
+            on_click=iniciar_nova_conversa,
+        )
+
+    descartar_visualizacao_se_contexto_mudou(
+        perfil_selecionado, identificador_da_sessao, modo_selecionado
+    )
+
+    try:
+        contexto = obter_ou_criar_contexto_da_interface(modo_selecionado)
+    except Exception as erro:
+        st.error(f"Não foi possível inicializar o modo `{modo_selecionado}`: {erro}")
+        return
+
+    consulta_do_usuario = st.chat_input(
+        "Pergunte sobre bulas, interações medicamentosas, alertas openFDA ou informe uma alergia..."
+    )
+
+    if consulta_do_usuario and consulta_do_usuario.strip():
+        historico_atual = contexto.orquestrador.sessoes.listar_mensagens(
+            perfil_selecionado, identificador_da_sessao
+        )
+        indice_do_turno = len(historico_atual) // 2 + 1
+        identificador_do_turno = f"turno_{indice_do_turno}_{uuid.uuid4().hex[:6]}"
+        contexto.observador.reiniciar_turno()
+        resposta_do_agente = contexto.orquestrador.conversar(
+            identificador_do_perfil=perfil_selecionado,
+            identificador_da_sessao=identificador_da_sessao,
+            identificador_do_turno=identificador_do_turno,
+            consulta=consulta_do_usuario.strip(),
+        )
+        inspecao_do_turno = contexto.observador.consolidar_inspecao(resposta_do_agente)
+        historico_atualizado = contexto.orquestrador.sessoes.listar_mensagens(
+            perfil_selecionado, identificador_da_sessao
+        )
+        indice_da_resposta = len(historico_atualizado) - 1
+        st.session_state["inspecoes_da_visualizacao"][indice_da_resposta] = inspecao_do_turno
+
+    historico = contexto.orquestrador.sessoes.listar_mensagens(
+        perfil_selecionado, identificador_da_sessao
+    )
+    consulta_para_memoria = (
+        historico[-2].conteudo
+        if len(historico) >= 2 and historico[-2].papel == PapelDaMensagem.USUARIO
+        else "alergia medicamento interacao bula"
+    )
+    memorias_recuperadas = contexto.orquestrador.memoria.recuperar_memorias(
+        perfil_selecionado, consulta_para_memoria, 5
+    )
+
+    with st.sidebar:
+        st.divider()
+        st.caption(f"Modo ativo: **{contexto.modo_ativo}**")
+        st.caption(
+            f"Índice vetorial: **{ROTULOS_DE_ORIGEM.get(contexto.origem_do_indice_vetorial, contexto.origem_do_indice_vetorial)}**"
+        )
+        st.subheader("Ferramentas ativas")
+        for nome_da_ferramenta in contexto.nomes_das_ferramentas:
+            st.markdown(f"- `{nome_da_ferramenta}`")
+        st.divider()
+        renderizar_memorias_na_barra_lateral(memorias_recuperadas)
+
+    if not historico:
+        st.info(
+            "Inicie uma conversa abaixo. O histórico é lido diretamente do "
+            "OrquestradorDeConversa e permanece isolado por perfil e sessão."
+        )
+    else:
+        inspecoes = st.session_state.get("inspecoes_da_visualizacao", {})
+        for indice, mensagem in enumerate(historico):
+            papel_chat = "user" if mensagem.papel == PapelDaMensagem.USUARIO else "assistant"
+            with st.chat_message(papel_chat):
+                st.write(mensagem.conteudo)
+                if mensagem.papel == PapelDaMensagem.ASSISTENTE:
+                    renderizar_inspecao_do_turno(mensagem.conteudo, inspecoes.get(indice))
+
+
+if __name__ == "__main__":
+    executar_aplicacao_streamlit()
