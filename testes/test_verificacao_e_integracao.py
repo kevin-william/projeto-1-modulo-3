@@ -1,0 +1,122 @@
+import pytest
+from langchain_core.messages import AIMessage, ToolMessage
+from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
+from fonte.configuracao.contratos_de_dominio import (ClassificacaoFactual, EstadoDaConsulta, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte, TipoDeMemoria)
+from fonte.configuracao.configuracao_do_sistema import MODELO_PADRAO_DE_INFERENCIA_NATURAL, REVISAO_PADRAO_DE_INFERENCIA_NATURAL
+from fonte.verificacao.verificador_factual import InferenciaDeterministica, InferenciaPorModelo, VerificadorFactualPorInferencia
+from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
+from testes.dubles.dubles_de_dominio import DubleDeRepositorioDeSessoes, DubleDeRepositorioDeMemoriaDeLongoPrazo, DubleDeGerenciadorDeJanelaDeContexto, DubleDeVerificadorFactual, DubleDeValidadorDeCoerencia
+
+
+def evidencia(texto):
+    return EvidenciaDocumental(identificador="fonte-1", referencia="bula", trecho_ou_dado=texto, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL)
+
+
+def test_inferencia_deterministica_e_conflito():
+    verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())
+    assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento causa sangramento.")]).aprovado
+    assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento não causa sangramento.")]).classificacao_geral == ClassificacaoFactual.CONTRADICAO
+    assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento é oral.")]).classificacao_geral == ClassificacaoFactual.NEUTRALIDADE
+    assert not verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento causa sangramento."), evidencia("O medicamento não causa sangramento.")]).aprovado
+
+
+def test_coerencia_detecta_negacao_e_risco():
+    resultado = ValidadorDeCoerenciaLogica().validar("Não há interação. Existe risco grave de sangramento.", [])
+    assert not resultado.coerente
+
+
+class AgenteComEvidencia:
+    def __init__(self, incluir=True):
+        self.incluir = incluir
+
+    def invoke(self, entrada, config):
+        resultado = ResultadoDeConsultaDeFonte(estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL, evidencias=[evidencia("O medicamento causa sangramento.")])
+        mensagens = [ToolMessage(content=resultado.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="1")] if self.incluir else []
+        return {"messages": [*mensagens, AIMessage(content="O medicamento causa sangramento.")]}
+
+
+@pytest.mark.parametrize("classificacao, incluir, aprovado", [
+    (ClassificacaoFactual.SUSTENTACAO, True, True),
+    (ClassificacaoFactual.CONTRADICAO, True, False),
+    (ClassificacaoFactual.NEUTRALIDADE, True, False),
+    (ClassificacaoFactual.INDISPONIVEL, True, False),
+    (ClassificacaoFactual.SUSTENTACAO, False, False),
+])
+def test_exibicao_e_promocao(classificacao, incluir, aprovado):
+    sessoes, memoria = DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo()
+    fluxo = OrquestradorDeConversa(sessoes, memoria, DubleDeGerenciadorDeJanelaDeContexto(), AgenteComEvidencia(incluir), verificador_factual=DubleDeVerificadorFactual(classificacao), validador_de_coerencia=DubleDeValidadorDeCoerencia())
+    resposta = fluxo.conversar("perfil", "sessao", "1", "Pergunta")
+    assert (resposta == "O medicamento causa sangramento.") == aprovado
+    assert any(r.tipo == TipoDeMemoria.EPISODICA for r in memoria.registros) == aprovado
+    assert sessoes.listar_mensagens("perfil", "sessao")[-1].conteudo == resposta
+
+
+@pytest.mark.integracao_real
+@pytest.mark.nli_real
+def test_modelo_nli_real_em_portugues():
+    estrategia = InferenciaPorModelo(MODELO_PADRAO_DE_INFERENCIA_NATURAL, REVISAO_PADRAO_DE_INFERENCIA_NATURAL)
+    pares = [("A varfarina aumenta o risco de sangramento.", "A varfarina aumenta o risco de sangramento.", ClassificacaoFactual.SUSTENTACAO), ("A varfarina aumenta o risco de sangramento.", "A varfarina não aumenta o risco de sangramento.", ClassificacaoFactual.CONTRADICAO), ("A varfarina aumenta o risco de sangramento.", "A varfarina é fabricada no Brasil.", ClassificacaoFactual.NEUTRALIDADE)]
+    for premissa, hipotese, esperado in pares:
+        recebido, confianca = estrategia.classificar(premissa, hipotese)
+        assert recebido == esperado, (premissa, hipotese, recebido, confianca)
+
+
+def test_falha_no_verificador_e_coerencia_reprovada_bloqueiam():
+    class VerificadorComFalha:
+        def verificar(self, resposta, evidencias):
+            raise RuntimeError("falha")
+    class CoerenciaReprovada:
+        def validar(self, resposta, evidencias):
+            from fonte.configuracao.contratos_de_dominio import ResultadoDeCoerenciaLogica
+            return ResultadoDeCoerenciaLogica(coerente=False)
+    for verificador, coerencia in [(VerificadorComFalha(), DubleDeValidadorDeCoerencia()), (DubleDeVerificadorFactual(), CoerenciaReprovada())]:
+        memoria = DubleDeRepositorioDeMemoriaDeLongoPrazo()
+        fluxo = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), memoria, DubleDeGerenciadorDeJanelaDeContexto(), AgenteComEvidencia(), verificador_factual=verificador, validador_de_coerencia=coerencia)
+        assert "Limitação" in fluxo.conversar("perfil", "sessao", "1", "Pergunta")
+        assert not memoria.registros
+
+
+def test_agente_unico_executa_tres_fontes_no_mesmo_turno():
+    from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
+    from fonte.agente.construtor_do_agente import construir_agente_react, construir_conjunto_de_ferramentas_do_agente
+    from testes.dubles.dubles_de_dominio import DubleDeBuscadorVetorialDeBulas, DubleDeClienteApiExternaDeBulas, DubleDeClienteProtocoloInterno, DubleDeConsultorSqlSeguro
+    class ModeloMultiplasFontes(AdaptadorModeloSimulado):
+        def _gerar_mensagem(self, mensagens, **opcoes):
+            if mensagens and mensagens[-1].type == "tool":
+                return AIMessage(content="Trecho sintetico de bula.")
+            return AIMessage(content="", tool_calls=[
+                {"name": "buscar_trechos_de_bulas", "args": {"consulta": "varfarina"}, "id": "busca"},
+                {"name": "consultar_dados_estruturados_de_medicamentos", "args": {"pergunta": "varfarina"}, "id": "sql"},
+                {"name": "consultar_bula_openfda", "args": {"nome_do_medicamento": "varfarina"}, "id": "api"},
+            ])
+    modelo = ModeloMultiplasFontes()
+    busca, api = DubleDeBuscadorVetorialDeBulas(), DubleDeClienteApiExternaDeBulas()
+    ferramentas = construir_conjunto_de_ferramentas_do_agente(modelo, api, DubleDeClienteProtocoloInterno(), busca, DubleDeConsultorSqlSeguro())
+    agente = construir_agente_react(modelo, ferramentas)
+    memoria = DubleDeRepositorioDeMemoriaDeLongoPrazo()
+    fluxo = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), memoria, DubleDeGerenciadorDeJanelaDeContexto(), agente, verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia())
+    assert fluxo.conversar("perfil", "sessao", "1", "Consulte varfarina") == "Trecho sintetico de bula."
+    assert busca.consultas_recebidas and api.medicamentos_consultados == ["varfarina"]
+    assert any(item.tipo == TipoDeMemoria.EPISODICA for item in memoria.registros)
+
+
+def test_afirmacoes_mistas_e_ausencia_de_verificador():
+    verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())
+    resultado = verificador.verificar("O medicamento causa sangramento. O medicamento não causa tontura.", [evidencia("O medicamento causa sangramento."), evidencia("O medicamento causa tontura.")])
+    assert len(resultado.afirmacoes) == 2
+    assert resultado.classificacao_geral == ClassificacaoFactual.CONTRADICAO
+    fluxo = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(), DubleDeGerenciadorDeJanelaDeContexto(), AgenteComEvidencia())
+    assert "indisponível" in fluxo.conversar("perfil", "sessao", "1", "Pergunta")
+
+
+def test_fonte_indisponivel_impede_aprovacao_mesmo_com_outra_fonte():
+    class AgenteComFalhaDeFonte(AgenteComEvidencia):
+        def invoke(self, entrada, config):
+            resultado = super().invoke(entrada, config)
+            indisponivel = ResultadoDeConsultaDeFonte(estado=EstadoDaConsulta.INDISPONIVEL, origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA)
+            resultado["messages"].insert(1, ToolMessage(content=indisponivel.model_dump_json(), name="consultar_bula_openfda", tool_call_id="2"))
+            return resultado
+    memoria = DubleDeRepositorioDeMemoriaDeLongoPrazo()
+    fluxo = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), memoria, DubleDeGerenciadorDeJanelaDeContexto(), AgenteComFalhaDeFonte(), verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia())
+    assert "indisponível" in fluxo.conversar("perfil", "sessao", "1", "Pergunta")
+    assert not memoria.registros

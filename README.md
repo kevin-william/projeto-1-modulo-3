@@ -72,3 +72,11 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -m pytest -m openfda         # teste ao vivo da API openFDA Drug Label
 .\.venv\Scripts\python.exe -m pytest -m faiss_integral  # validação do índice FAISS integral (4.174 trechos)
 ```
+
+## Verificação factual e coerência
+
+O verificador usa a revisão `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c` do [mDeBERTa multilíngue para NLI](https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-mnli-xnli). Configure `MODO_DE_VERIFICACAO_FACTUAL=real` e injete `construir_verificador_factual(configuracao)` e `ValidadorDeCoerenciaLogica()` no orquestrador. A primeira execução baixa os pesos; o modo simulado usa um substituto determinístico conservador. Respostas sem evidências de ferramentas, com conflito, com avaliação neutra ou com verificação indisponível são bloqueadas. A checagem lógica cobre padrões explícitos e não garante detectar toda contradição.
+
+O agente é construído com `create_agent` e ferramentas injetadas; o checkpoint e o histórico SQLite cumprem os papéis de executor e histórico associados às interfaces legadas `AgentExecutor` e `RunnableWithMessageHistory`. A persistência de episódios exige aprovação das duas verificações.
+
+A revisão fixada foi testada localmente com três pares em português (sustentação, contradição e neutralidade); o arquivo de pesos teve o SHA-256 conferido. Esses exemplos não constituem validação clínica do modelo. Para repetir com o cache usado nesta verificação, defina `HF_HOME=saida/cache_huggingface` e execute `python -m pytest -m nli_real`.
