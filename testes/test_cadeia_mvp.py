@@ -88,5 +88,21 @@ def test_cadeia_imperativa_e_declarativa_executam_invoke_batch_e_stream() -> Non
 
     blocos_imperativo = list(cadeia_imperativa.stream(entrada))
     blocos_declarativo = list(cadeia_declarativa.stream(entrada))
-    assert blocos_imperativo[-1] == resultado_imperativo
-    assert blocos_declarativo[-1] == resultado_declarativo
+    assert blocos_imperativo == [resultado_imperativo]
+    assert blocos_declarativo == [resultado_declarativo]
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize(
+    "construir_cadeia",
+    [construir_cadeia_imperativa_de_analise, construir_cadeia_declarativa_de_analise],
+)
+def test_cadeias_propagam_erro_de_validacao_no_stream(construir_cadeia) -> None:
+    modelo = AdaptadorModeloSimulado(
+        respostas_roteirizadas=['{"medicamentos_analisados": []}']
+    )
+    cadeia = construir_cadeia(modelo)
+    entrada = {"contexto_clinico": "", "consulta_do_usuario": "Consultar bula"}
+
+    with pytest.raises(OutputParserException):
+        list(cadeia.stream(entrada))
