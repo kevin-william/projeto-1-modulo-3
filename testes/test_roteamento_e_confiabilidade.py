@@ -79,6 +79,23 @@ def test_analisador_com_recuperacao_falha_com_erro_tipado_quando_irrecuperavel()
 
 
 @pytest.mark.unitario
+def test_analisador_retorna_erro_tipado_quando_chamada_de_recuperacao_falha() -> None:
+    class ModeloDeCorrecaoIndisponivel(AdaptadorModeloSimulado):
+        def invoke(self, *args, **kwargs):
+            raise RuntimeError("Detalhe interno do provedor.")
+
+    analisador = AnalisadorDeSaidaComRecuperacao(
+        modelo_de_correcao=ModeloDeCorrecaoIndisponivel()
+    )
+
+    with pytest.raises(ErroDeAnaliseIndisponivel, match="chamada de recuperacao falhou") as erro:
+        analisador.analisar("saida corrompida")
+
+    assert "Detalhe interno" not in str(erro.value)
+    assert erro.value.__suppress_context__
+
+
+@pytest.mark.unitario
 def test_cadeias_sequencial_e_paralela_executam_e_disparam_callbacks() -> None:
     modelo = AdaptadorModeloSimulado()
     registrador = RegistradorDeExecucaoDoAgente(identificador_da_sessao="sessao_teste_04")
@@ -172,3 +189,26 @@ def test_registrador_sanitiza_segredos_em_eventos_e_erros() -> None:
     assert registrador.eventos[1].tipo_de_falha == "RuntimeError"
     for evento in registrador.eventos:
         assert segredo_explicitado not in evento.detalhe_sanitizado
+
+
+@pytest.mark.unitario
+def test_registrador_oculta_valores_em_entradas_e_saidas_json(caplog: pytest.LogCaptureFixture) -> None:
+    segredos = ("valor sintetico de entrada", 'valor sintetico "de saida"')
+    registrador = RegistradorDeExecucaoDoAgente()
+    identificador = uuid4()
+
+    with caplog.at_level("INFO", logger="agente_bulas.observabilidade"):
+        registrador.on_tool_start(
+            {"name": "ferramenta_teste"},
+            json.dumps({"token": segredos[0]}),
+            run_id=identificador,
+        )
+        registrador.on_tool_end(
+            json.dumps({"opencode_go_api_key": segredos[1]}),
+            run_id=identificador,
+        )
+
+    for evento in registrador.eventos:
+        assert evento.detalhe_sanitizado == "{[SEGREDO_OCULTADO]}"
+    assert len(caplog.records) == 2
+    assert "valor sintetico" not in caplog.text

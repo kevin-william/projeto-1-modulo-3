@@ -91,7 +91,12 @@ class AnalisadorDeSaidaComRecuperacao:
                 )
             ),
         ]
-        resposta = self._modelo_de_correcao.invoke(mensagens)
+        try:
+            resposta = self._modelo_de_correcao.invoke(mensagens)
+        except Exception:
+            raise ErroDeAnaliseIndisponivel(
+                "Analise estruturada indisponivel: a chamada de recuperacao falhou."
+            ) from None
         conteudo = resposta.content if isinstance(resposta.content, str) else str(resposta.content)
         return self._tentar_recuperar_localmente(conteudo)
 

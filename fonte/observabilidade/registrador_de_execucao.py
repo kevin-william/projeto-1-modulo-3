@@ -13,6 +13,11 @@ from langchain_core.outputs import LLMResult
 from pydantic import BaseModel, Field
 
 PADROES_DE_SEGREDOS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"""["'](?:[\w-]+[_-])?(?:api[_-]?key|token|secret|senha|authorization)["']\s*:\s*"""
+        r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]]+)""",
+        flags=re.IGNORECASE,
+    ),
     re.compile(r"Bearer\s+[A-Za-z0-9._\-]+", flags=re.IGNORECASE),
     re.compile(r"\b(?:sk|lsv2_pt|lsv2_sk|ls__)_[A-Za-z0-9_\-]{6,}\b"),
     re.compile(
