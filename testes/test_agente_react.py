@@ -24,6 +24,7 @@ from testes.dubles.dubles_de_dominio import (
     DubleDeClienteApiExternaDeBulas,
     DubleDeClienteProtocoloInterno,
     DubleDeConsultorSqlSeguro,
+    DubleDeGerenciadorDeJanelaDeContexto,
 )
 
 
@@ -56,7 +57,7 @@ def test_agente_react_aciona_ferramentas_registra_callbacks_e_isola_threads() ->
         registradores=[registrador],
     )
     assert "consultar_bula_openfda" in resultado_a1.ferramentas_acionadas
-    assert duble_api.medicamentos_consultados
+    assert duble_api.medicamentos_consultados == ["varfarina"]
     assert any(ev.tipo_do_evento == "ferramenta_inicio" for ev in registrador.eventos)
     assert any(ev.tipo_do_evento == "ferramenta_fim" for ev in registrador.eventos)
 
@@ -142,6 +143,43 @@ def test_poda_de_janela_preserva_sistema_e_pares_de_ferramenta() -> None:
 
 
 @pytest.mark.unitario
+def test_poda_remove_grupo_incompleto_e_preserva_grupo_completo() -> None:
+    consulta = HumanMessage(content="Pergunta de teste.")
+    chamada = AIMessage(content="", tool_calls=[
+        {"id": "primeira", "name": "teste", "args": {}},
+        {"id": "segunda", "name": "teste", "args": {}},
+    ])
+    primeiro_retorno = ToolMessage(content="a", tool_call_id="primeira")
+    segundo_retorno = ToolMessage(content="b", tool_call_id="segunda")
+
+    assert preservar_integridade_de_pares_de_ferramenta(
+        [consulta, chamada, primeiro_retorno]
+    ) == [consulta]
+    completas = [consulta, chamada, primeiro_retorno, segundo_retorno]
+    assert preservar_integridade_de_pares_de_ferramenta(completas) == completas
+
+
+@pytest.mark.unitario
+def test_agente_admite_duble_de_janela_pelo_protocolo_neutro() -> None:
+    @tool
+    def consultar_teste(consulta: str) -> str:
+        """Retorna o resultado sintetico do teste."""
+        return "retorno sintetico"
+
+    agente = construir_agente_react(
+        AdaptadorModeloSimulado(),
+        [consultar_teste],
+        gerenciador_de_janela=DubleDeGerenciadorDeJanelaDeContexto(limite_de_mensagens=3),
+    )
+
+    resultado = executar_consulta_no_agente(agente, "consulta de teste")
+
+    assert resultado.ferramentas_acionadas == ["consultar_teste"]
+    assert resultado.retornos_de_ferramentas == ["retorno sintetico"]
+    assert "retorno sintetico" in resultado.resposta_final
+
+
+@pytest.mark.unitario
 def test_agente_encerra_de_forma_controlada_ao_atingir_limite_de_passos() -> None:
     @tool
     def ferramenta_recursiva(consulta: str) -> str:
@@ -166,3 +204,18 @@ def test_agente_encerra_de_forma_controlada_ao_atingir_limite_de_passos() -> Non
     )
     assert resultado.limite_de_passos_atingido is True
     assert resultado.resposta_final
+
+
+@pytest.mark.unitario
+def test_limite_de_recursao_retorna_contagem_do_checkpoint_parcial() -> None:
+    agente = construir_agente_react(AdaptadorModeloSimulado(), [])
+    identificador = "sessao_interrompida"
+
+    resultado = executar_consulta_no_agente(
+        agente, "Pergunta de teste.", identificador_da_thread=identificador, limite_de_passos=1
+    )
+    estado = agente.get_state({"configurable": {"thread_id": identificador}})
+
+    assert resultado.limite_de_passos_atingido
+    assert resultado.mensagens_totais_no_estado == len(estado.values["messages"]) > 0
+    assert estado.values["messages"][0].content == "Pergunta de teste."

@@ -56,37 +56,37 @@ def preservar_integridade_de_pares_de_ferramenta(
     mensagens: Sequence[BaseMessage],
 ) -> list[BaseMessage]:
     """Remove da borda mensagens ToolMessage orfas ou AIMessage com tool_calls sem retorno."""
-    lista = list(mensagens)
-    system_msgs = [m for m in lista if m.type == "system"]
-    nao_system = [m for m in lista if m.type != "system"]
+    sistemas = [mensagem for mensagem in mensagens if mensagem.type == "system"]
+    conversa = [mensagem for mensagem in mensagens if mensagem.type != "system"]
+    preservadas: list[BaseMessage] = list(sistemas)
 
-    # Remove ToolMessages orfas no inicio da janela podada
-    while nao_system and nao_system[0].type == "tool":
-        nao_system.pop(0)
-
-    ids_de_resultados = {
-        getattr(m, "tool_call_id", None)
-        for m in nao_system
-        if m.type == "tool"
-    }
-    ids_de_chamadas = {
-        chamada.get("id")
-        for m in nao_system
-        if m.type == "ai"
-        for chamada in (getattr(m, "tool_calls", None) or [])
-    }
-
-    filtradas: list[BaseMessage] = []
-    for msg in nao_system:
-        if msg.type == "tool" and getattr(msg, "tool_call_id", None) not in ids_de_chamadas:
+    posicao = 0
+    while posicao < len(conversa):
+        mensagem = conversa[posicao]
+        posicao += 1
+        if mensagem.type == "tool":
             continue
-        if msg.type == "ai" and getattr(msg, "tool_calls", None):
-            chamadas = getattr(msg, "tool_calls") or []
-            if not all(c.get("id") in ids_de_resultados for c in chamadas):
-                continue
-        filtradas.append(msg)
 
-    return [*system_msgs, *filtradas]
+        chamadas = getattr(mensagem, "tool_calls", [])
+        if not chamadas:
+            preservadas.append(mensagem)
+            continue
+
+        retornos = []
+        while posicao < len(conversa) and conversa[posicao].type == "tool":
+            retornos.append(conversa[posicao])
+            posicao += 1
+
+        identificadores_das_chamadas = {chamada["id"] for chamada in chamadas}
+        identificadores_dos_retornos = {retorno.tool_call_id for retorno in retornos}
+        if (
+            None not in identificadores_das_chamadas
+            and identificadores_das_chamadas == identificadores_dos_retornos
+            and len(identificadores_das_chamadas) == len(chamadas) == len(retornos)
+        ):
+            preservadas.extend([mensagem, *retornos])
+
+    return preservadas
 
 
 class GerenciadorDeJanelaComPoda:
@@ -105,9 +105,12 @@ class GerenciadorDeJanelaComPoda:
         self, mensagens: Sequence[BaseMessage]
     ) -> list[BaseMessage]:
         """Poda mensagens LangChain mantendo `system` e pares completos de ferramenta."""
+        return preservar_integridade_de_pares_de_ferramenta(self._limitar_mensagens(mensagens))
+
+    def _limitar_mensagens(self, mensagens: Sequence[BaseMessage]) -> list[BaseMessage]:
         if not mensagens:
             return []
-        podadas = trim_messages(
+        return trim_messages(
             list(mensagens),
             max_tokens=self._limite_de_tokens,
             token_counter="approximate",
@@ -115,12 +118,51 @@ class GerenciadorDeJanelaComPoda:
             include_system=True,
             allow_partial=False,
         )
-        return preservar_integridade_de_pares_de_ferramenta(podadas)
+
 
     def reduzir_historico(
         self, mensagens: Sequence[MensagemDaConversa]
     ) -> list[MensagemDaConversa]:
         """Implementa `GerenciadorDeJanelaDeContexto` sobre mensagens neutras de dominio."""
         mensagens_langchain = converter_para_mensagens_langchain(mensagens)
-        podadas = self.podar_mensagens_langchain(mensagens_langchain)
-        return converter_para_mensagens_de_dominio(podadas)
+        selecionadas = {id(mensagem) for mensagem in self._limitar_mensagens(mensagens_langchain)}
+        return [
+            neutra for neutra, original in zip(mensagens, mensagens_langchain)
+            if id(original) in selecionadas
+        ]
+
+
+    def reduzir_com_resumo_incremental(
+        self, mensagens: Sequence[MensagemDaConversa], resumo_anterior: str = "",
+        quantidade_resumida: int = 0,
+    ) -> tuple[list[MensagemDaConversa], str, int]:
+        """Atualiza o resumo apenas com mensagens confirmadas que sairam da janela.
+
+        O resumo extrativo preserva frases inteiras, na ordem original. Quando nao
+        cabem, as frases mais antigas sao descartadas explicitamente.
+        """
+        if not 0 <= quantidade_resumida <= len(mensagens):
+            raise ValueError("Posicao do resumo fora do historico confirmado.")
+        from langchain_core.messages.utils import count_tokens_approximately
+
+        restantes = list(mensagens[quantidade_resumida:])
+        orcamento_da_janela = max(1, self._limite_de_tokens * 2 // 3)
+        janela = GerenciadorDeJanelaComPoda(orcamento_da_janela).reduzir_historico(restantes)
+        selecionadas = {id(mensagem) for mensagem in janela}
+        antigas = [mensagem for mensagem in restantes if id(mensagem) not in selecionadas]
+        # Historicos persistidos contem apenas pares usuario/assistente em ordem.
+        quantidade_nova = quantidade_resumida + len(antigas)
+        frases = [frase for frase in resumo_anterior.split(" | ") if frase]
+        frases.extend(f"{mensagem.papel.value}: {mensagem.conteudo}" for mensagem in antigas)
+        limite_resumo = max(0, self._limite_de_tokens - count_tokens_approximately(converter_para_mensagens_langchain(janela)) - 8)
+        while frases and count_tokens_approximately([SystemMessage(content=" | ".join(frases))]) > limite_resumo:
+            frases.pop(0)
+        resumo = " | ".join(frases)
+        contexto = list(janela)
+        if resumo:
+            contexto.insert(0, MensagemDaConversa(papel=PapelDaMensagem.SISTEMA, conteudo="Resumo: " + resumo))
+        return contexto, resumo, quantidade_nova
+
+    def reduzir_com_resumo(self, mensagens: Sequence[MensagemDaConversa]) -> list[MensagemDaConversa]:
+        """Reduz uma sequencia sem exigir persistencia externa do resumo."""
+        return self.reduzir_com_resumo_incremental(mensagens)[0]

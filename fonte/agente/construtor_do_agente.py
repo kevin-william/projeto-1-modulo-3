@@ -28,6 +28,7 @@ from fonte.configuracao.protocolos_de_dominio import (
     ClienteApiExternaDeBulas,
     ClienteProtocoloInterno,
     ConsultorSqlSeguro,
+    GerenciadorDeJanelaDeContexto,
 )
 from fonte.ferramentas import (
     construir_ferramenta_busca_vetorial,
@@ -37,7 +38,10 @@ from fonte.ferramentas import (
     construir_ferramentas_semanticas,
     obter_ferramentas_fixas,
 )
-from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
+from fonte.memoria.gerenciador_de_janela import (
+    converter_para_mensagens_de_dominio,
+    preservar_integridade_de_pares_de_ferramenta,
+)
 
 
 class ResultadoDeExecucaoDoAgente(BaseModel):
@@ -52,19 +56,36 @@ class ResultadoDeExecucaoDoAgente(BaseModel):
 
 
 def construir_middleware_de_poda(
-    gerenciador_de_janela: GerenciadorDeJanelaComPoda,
+    gerenciador_de_janela: GerenciadorDeJanelaDeContexto,
 ) -> AgentMiddleware[Any, Any]:
     """Cria middleware que poda `request.messages` antes de cada chamada ao modelo."""
 
     @wrap_model_call
     def podar_janela_antes_do_modelo(request: ModelRequest, handler: Any) -> Any:
-        mensagens_originais = list(request.messages)
+        originais = list(request.messages)
         if request.system_message is not None:
-            mensagens_com_sistema = [request.system_message, *mensagens_originais]
-            podadas = gerenciador_de_janela.podar_mensagens_langchain(mensagens_com_sistema)
-            novas_mensagens = [m for m in podadas if m is not request.system_message]
-        else:
-            novas_mensagens = gerenciador_de_janela.podar_mensagens_langchain(mensagens_originais)
+            originais.insert(0, request.system_message)
+        mensagens_neutras = converter_para_mensagens_de_dominio(originais)
+        selecionadas = gerenciador_de_janela.reduzir_historico(mensagens_neutras)
+
+        # Preserva a identidade das mensagens selecionadas. Para copias do contrato,
+        # associa pelo conteudo a partir do fim da conversa.
+        identidades_originais = {id(mensagem) for mensagem in mensagens_neutras}
+        restantes = list(selecionadas)
+        preservadas: list[BaseMessage] = []
+        for original, neutra in reversed(list(zip(originais, mensagens_neutras))):
+            if not restantes:
+                break
+            selecionada = restantes[-1]
+            if neutra is selecionada or (
+                id(selecionada) not in identidades_originais and neutra == selecionada
+            ):
+                restantes.pop()
+                if original is not request.system_message:
+                    preservadas.append(original)
+        novas_mensagens = preservar_integridade_de_pares_de_ferramenta(
+            list(reversed(preservadas))
+        )
         requisicao_podada = request.override(messages=novas_mensagens)
         return handler(requisicao_podada)
 
@@ -102,7 +123,7 @@ def construir_agente_react(
     ferramentas: Sequence[BaseTool],
     prompt_de_sistema: str | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
-    gerenciador_de_janela: GerenciadorDeJanelaComPoda | None = None,
+    gerenciador_de_janela: GerenciadorDeJanelaDeContexto | None = None,
     limite_de_chamadas_ao_modelo: int = 6,
 ) -> Any:
     """Constroi o agente ReAct moderno (`create_agent` + `MemorySaver` + middlewares).
@@ -171,13 +192,20 @@ def executar_consulta_no_agente(
             config=configuracao_execucao,
         )
     except GraphRecursionError:
+        estado_interrompido = agente.get_state(configuracao_execucao)
+        mensagens = estado_interrompido.values.get("messages", [])
+        ferramentas, retornos = extrair_ferramentas_e_retornos_do_turno(
+            mensagens[quantidade_anterior:]
+        )
         return ResultadoDeExecucaoDoAgente(
             identificador_da_thread=identificador_da_thread,
             resposta_final=(
                 "Execucao encerrada de forma controlada ao atingir o limite de passos do agente."
             ),
+            ferramentas_acionadas=ferramentas,
+            retornos_de_ferramentas=retornos,
             limite_de_passos_atingido=True,
-            mensagens_totais_no_estado=quantidade_anterior,
+            mensagens_totais_no_estado=len(mensagens),
         )
 
     mensagens = list(estado_resultante.get("messages", []))
