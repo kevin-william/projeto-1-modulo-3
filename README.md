@@ -40,6 +40,8 @@ Copy-Item .env.example .env
 
 - `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`), contratos Pydantic de domínio (`contratos_de_dominio.py`) e os nove protocolos neutros entre blocos (`protocolos_de_dominio.py`).
 - `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI, via `httpx`), `AdaptadorModeloSimulado` (determinístico, offline), `FabricaDeModelos` (escolha explícita, sem troca silenciosa) e `VetorizadorCompativelComBulas`.
+- `fonte/cadeias/`: templates reutilizáveis (`PromptTemplate`, `ChatPromptTemplate`), parser estruturado JSON (`PydanticOutputParser`), composição imperativa (`@chain`) e declarativa (`LCEL |`).
+- `cadernos/01_cadeia_executavel_mvp.ipynb`: caderno executável da Competência 1 (anatomia, maturidade, planejamento hierárquico, templates, JSON e LCEL vs `@chain`).
 - `scripts/inicializar_banco_de_dados.py`: criação idempotente das tabelas `medicamentos`, `interacoes_registradas`, `perfis_de_pacientes`, `medicamentos_do_paciente` e `historico_de_conversas` com proveniência explícita.
 - `testes/`: suíte automatizada com `pytest`; `testes/dubles/` reúne dublês tipados em memória dos protocolos.
 
