@@ -4,14 +4,61 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from aplicacao_streamlit import ContextoDaInterface, montar_contexto_da_interface
+from aplicacao_streamlit import (
+    ContextoDaInterface,
+    ModeloSimuladoParaInterface,
+    montar_contexto_da_interface,
+)
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+from fonte.ferramentas import ClienteOpenFdaDrugLabel
 
 
 CAMINHO_DA_APLICACAO = Path(__file__).resolve().parent.parent / "aplicacao_streamlit.py"
+
+
+@pytest.mark.integracao_local
+def test_montagem_streamlit_usa_http_quando_openfda_esta_em_modo_real(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requisicoes: list[httpx.Request] = []
+
+    def responder(requisicao: httpx.Request) -> httpx.Response:
+        requisicoes.append(requisicao)
+        return httpx.Response(200, json={
+            "results": [{"id": "bula-http", "warnings": ["Advertência sintética."]}]
+        })
+
+    monkeypatch.setattr(
+        "aplicacao_streamlit.FabricaDeModelos.criar_modelo_de_linguagem",
+        lambda fabrica, configuracao: ModeloSimuladoParaInterface(),
+    )
+    with httpx.Client(transport=httpx.MockTransport(responder)) as cliente_http:
+        def criar_cliente(**opcoes):
+            return ClienteOpenFdaDrugLabel(cliente_http=cliente_http, **opcoes)
+
+        monkeypatch.setattr("aplicacao_streamlit.ClienteOpenFdaDrugLabel", criar_cliente)
+        contexto = montar_contexto_da_interface(
+            ConfiguracaoDoSistema(
+                caminho_do_banco_de_dados_sqlite=tmp_path / "interface.sqlite3",
+                modo_da_api_externa="real",
+            ),
+            "opencode_go",
+        )
+        resposta = contexto.orquestrador.conversar(
+            identificador_do_perfil="perfil_sintetico_ana",
+            identificador_da_sessao="sessao_http",
+            identificador_do_turno="turno_http",
+            consulta="Verifique na openFDA as advertências de sangramento da varfarina.",
+        )
+
+    assert len(requisicoes) == 1
+    assert requisicoes[0].url.host == "api.fda.gov"
+    inspecao = contexto.observador.consolidar_inspecao(resposta)
+    assert any("id=bula-http" in referencia for referencia in inspecao.referencias_citadas)
 
 
 def criar_fabrica_simulada_para_teste(caminho_do_banco: Path):
@@ -136,10 +183,27 @@ def test_interface_streamlit_isola_perfil_modo_nova_conversa_e_exibe_limitacao(
     assert "Limitação:" in textos_apos_limitacao
     assert "Bloqueada por verificação" in textos_apos_limitacao
 
-    # Troca de modo descarta eventos visuais do contexto anterior
+    # O modo real começa com seu próprio histórico e suas próprias inspeções
     aplicacao.sidebar.selectbox[1].select("opencode_go").run()
     assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 0
     assert aplicacao.session_state["inspecoes_da_visualizacao"] == {}
+    aplicacao.chat_input[0].set_value("Verifique na openFDA as advertências da varfarina.").run()
+    assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 2
+    assert "Limitação:" not in extrair_textos_da_aplicacao(aplicacao)
+
+    aplicacao.sidebar.selectbox[1].select("simulado").run()
+    assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 2
+    assert "Bloqueada por verificação" in extrair_textos_da_aplicacao(aplicacao)
+
+    aplicacao.sidebar.selectbox[1].select("opencode_go").run()
+    aplicacao.sidebar.selectbox[0].select("perfil_sintetico_ana").run()
+    assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 0
+    textos_da_ana = "\n".join(str(item.value) for item in aplicacao.sidebar.markdown)
+    assert "alergia declarada: paracetamol" in textos_da_ana.lower()
 
     # Botão "Nova conversa" atribui novo identificador de sessão e limpa visualização
     sessao_antes = aplicacao.session_state["identificador_da_sessao"]

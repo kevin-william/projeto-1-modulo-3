@@ -403,7 +403,9 @@ def montar_contexto_da_interface(
     else:
         modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao_efetiva)
         cliente_openfda = (
-            ClienteOpenFdaDrugLabel(endereco_base=configuracao_efetiva.endereco_base_openfda)
+            ClienteOpenFdaDrugLabel(
+                modo_de_execucao="real", endereco_base=configuracao_efetiva.endereco_base_openfda
+            )
             if configuracao_efetiva.modo_da_api_externa == "real"
             else ClienteOpenFdaSimuladoLocal()
         )
@@ -494,24 +496,15 @@ def inicializar_estado_da_sessao() -> None:
     st.session_state.setdefault("modo_selecionado", "simulado")
     st.session_state.setdefault("identificador_da_sessao", "sessao_principal")
     st.session_state.setdefault("inspecoes_da_visualizacao", {})
-    st.session_state.setdefault(
-        "chave_de_contexto_ativo",
-        (
-            st.session_state["perfil_selecionado"],
-            st.session_state["identificador_da_sessao"],
-            st.session_state["modo_selecionado"],
-        ),
+    st.session_state.setdefault("inspecoes_por_contexto", {})
+
+
+def selecionar_inspecoes_do_contexto(perfil: str, sessao: str, modo: str) -> None:
+    """Exibe apenas as inspeções do perfil, sessão e modo ativos."""
+    inspecoes = st.session_state["inspecoes_por_contexto"].setdefault(
+        (perfil, sessao, modo), {}
     )
-
-
-def descartar_visualizacao_se_contexto_mudou(
-    perfil: str, sessao: str, modo: str
-) -> None:
-    """Descarta eventos visuais anteriores quando perfil, sessão ou modo mudam."""
-    chave_atual = (perfil, sessao, modo)
-    if st.session_state.get("chave_de_contexto_ativo") != chave_atual:
-        st.session_state["inspecoes_da_visualizacao"] = {}
-        st.session_state["chave_de_contexto_ativo"] = chave_atual
+    st.session_state["inspecoes_da_visualizacao"] = inspecoes
 
 
 def formatar_origens_de_evidencia(origens: Sequence[str]) -> str:
@@ -578,12 +571,6 @@ def iniciar_nova_conversa() -> None:
     """Atribui um novo identificador de sessão e limpa a visualização anterior."""
     novo_identificador = f"sessao_{uuid.uuid4().hex[:8]}"
     st.session_state["identificador_da_sessao"] = novo_identificador
-    st.session_state["inspecoes_da_visualizacao"] = {}
-    st.session_state["chave_de_contexto_ativo"] = (
-        st.session_state.get("perfil_selecionado", PERFIS_DISPONIVEIS[0][0]),
-        novo_identificador,
-        st.session_state.get("modo_selecionado", "simulado"),
-    )
 
 
 def executar_aplicacao_streamlit() -> None:
@@ -631,9 +618,10 @@ def executar_aplicacao_streamlit() -> None:
             on_click=iniciar_nova_conversa,
         )
 
-    descartar_visualizacao_se_contexto_mudou(
+    selecionar_inspecoes_do_contexto(
         perfil_selecionado, identificador_da_sessao, modo_selecionado
     )
+    sessao_do_historico = f"streamlit:{modo_selecionado}:{identificador_da_sessao}"
 
     try:
         contexto = obter_ou_criar_contexto_da_interface(modo_selecionado)
@@ -647,26 +635,26 @@ def executar_aplicacao_streamlit() -> None:
 
     if consulta_do_usuario and consulta_do_usuario.strip():
         historico_atual = contexto.orquestrador.sessoes.listar_mensagens(
-            perfil_selecionado, identificador_da_sessao
+            perfil_selecionado, sessao_do_historico
         )
         indice_do_turno = len(historico_atual) // 2 + 1
         identificador_do_turno = f"turno_{indice_do_turno}_{uuid.uuid4().hex[:6]}"
         contexto.observador.reiniciar_turno()
         resposta_do_agente = contexto.orquestrador.conversar(
             identificador_do_perfil=perfil_selecionado,
-            identificador_da_sessao=identificador_da_sessao,
+            identificador_da_sessao=sessao_do_historico,
             identificador_do_turno=identificador_do_turno,
             consulta=consulta_do_usuario.strip(),
         )
         inspecao_do_turno = contexto.observador.consolidar_inspecao(resposta_do_agente)
         historico_atualizado = contexto.orquestrador.sessoes.listar_mensagens(
-            perfil_selecionado, identificador_da_sessao
+            perfil_selecionado, sessao_do_historico
         )
         indice_da_resposta = len(historico_atualizado) - 1
         st.session_state["inspecoes_da_visualizacao"][indice_da_resposta] = inspecao_do_turno
 
     historico = contexto.orquestrador.sessoes.listar_mensagens(
-        perfil_selecionado, identificador_da_sessao
+        perfil_selecionado, sessao_do_historico
     )
     consulta_para_memoria = (
         historico[-2].conteudo
@@ -692,7 +680,7 @@ def executar_aplicacao_streamlit() -> None:
     if not historico:
         st.info(
             "Inicie uma conversa abaixo. O histórico é lido diretamente do "
-            "OrquestradorDeConversa e permanece isolado por perfil e sessão."
+            "OrquestradorDeConversa e permanece isolado por perfil, sessão e modo."
         )
     else:
         inspecoes = st.session_state.get("inspecoes_da_visualizacao", {})
