@@ -323,7 +323,7 @@ def test_adaptador_stream_entrega_resultado_agregado_em_um_unico_bloco() -> None
 def test_adaptador_trata_erro_http_sem_vazar_a_chave(protocolo: str, status: int) -> None:
     corpo_com_eco = {
         "error": {
-            "type": "authentication_error",
+            "type": CHAVE_SECRETA_DE_TESTE,
             "message": f"chave invalida {CHAVE_SECRETA_DE_TESTE}",
         }
     }
@@ -332,7 +332,7 @@ def test_adaptador_trata_erro_http_sem_vazar_a_chave(protocolo: str, status: int
     with pytest.raises(ErroDoProvedorDeModelo) as informacao:
         adaptador.invoke([HumanMessage(content="oi")])
 
-    assert str(status) in str(informacao.value)
+    assert str(informacao.value) == f"OpenCode Go: HTTP {status}."
     assert CHAVE_SECRETA_DE_TESTE not in str(informacao.value)
     assert CHAVE_SECRETA_DE_TESTE not in repr(informacao.value)
 
@@ -366,6 +366,26 @@ def test_adaptador_rejeita_resposta_truncada() -> None:
     adaptador, _ = criar_adaptador("anthropic", lambda r: httpx.Response(200, json=resposta))
 
     with pytest.raises(ErroDoProvedorDeModelo, match="truncada"):
+        adaptador.invoke([HumanMessage(content="oi")])
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize(
+    "corpo",
+    [
+        b"null",
+        b"{}",
+        b'{"content": []}',
+        b'{"content": [null]}',
+        b'{"content": [{"type": "thinking"}]}',
+        b'{"content": [{"type": "text"}]}',
+        b'{"content": [{"type": "tool_use", "name": "consultar_bula"}]}',
+    ],
+)
+def test_adaptador_anthropic_rejeita_resposta_sem_conteudo_util_ou_malformada(corpo: bytes) -> None:
+    adaptador, _ = criar_adaptador("anthropic", lambda _: httpx.Response(200, content=corpo))
+
+    with pytest.raises(ErroDoProvedorDeModelo, match="OpenCode Go:"):
         adaptador.invoke([HumanMessage(content="oi")])
 
 

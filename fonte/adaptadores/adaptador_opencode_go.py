@@ -34,18 +34,6 @@ class ErroDoProvedorDeModelo(RuntimeError):
     """Falha ao chamar o provedor de modelo, sem dados sensiveis na mensagem."""
 
 
-def extrair_tipo_de_erro_do_provedor(resposta: httpx.Response) -> str:
-    """Extrai apenas um tipo curto de erro, descartando mensagens que possam ecoar a entrada."""
-    try:
-        corpo = resposta.json()
-        erro = corpo.get("error", {}) if isinstance(corpo, dict) else {}
-        tipo_bruto = erro.get("type", "sem_tipo") if isinstance(erro, dict) else "sem_tipo"
-    except ValueError:
-        return "resposta_nao_json"
-    tipo_limpo = "".join(c for c in str(tipo_bruto) if c.isalnum() or c in "_-")
-    return tipo_limpo[:60] or "sem_tipo"
-
-
 def converter_conteudo_em_texto(conteudo: Any) -> str:
     """Normaliza o conteudo de uma mensagem LangChain para texto."""
     if isinstance(conteudo, str):
@@ -256,25 +244,29 @@ class AdaptadorChatOpenCodeGo(BaseChatModel):
             if self.cliente_http is None:
                 cliente.close()
         if resposta.status_code != 200:
-            raise ErroDoProvedorDeModelo(
-                f"OpenCode Go: HTTP {resposta.status_code} "
-                f"({extrair_tipo_de_erro_do_provedor(resposta)})."
-            )
+            raise ErroDoProvedorDeModelo(f"OpenCode Go: HTTP {resposta.status_code}.")
         try:
-            return resposta.json()
+            dados = resposta.json()
         except ValueError:
             raise ErroDoProvedorDeModelo("OpenCode Go: resposta nao e JSON valido.") from None
+        if not isinstance(dados, dict):
+            raise ErroDoProvedorDeModelo("OpenCode Go: resposta JSON deve ser um objeto.")
+        return dados
 
     def _interpretar_resposta_anthropic(self, dados: dict[str, Any]) -> AIMessage:
         if dados.get("stop_reason") == "max_tokens":
             raise ErroDoProvedorDeModelo("OpenCode Go: resposta truncada pelo limite de saida.")
-        blocos = dados.get("content", [])
+        blocos = dados.get("content")
+        if not isinstance(blocos, list) or any(not isinstance(bloco, dict) for bloco in blocos):
+            raise ErroDoProvedorDeModelo("OpenCode Go: blocos de resposta invalidos.")
         texto = "\n".join(b["text"] for b in blocos if b.get("type") == "text")
         chamadas = [
             {"id": b["id"], "name": b["name"], "args": b["input"], "type": "tool_call"}
             for b in blocos
             if b.get("type") == "tool_use"
         ]
+        if not texto.strip() and not chamadas:
+            raise ErroDoProvedorDeModelo("OpenCode Go: resposta sem texto ou chamada de ferramenta.")
         uso = dados.get("usage", {})
         entrada, saida = int(uso.get("input_tokens", 0)), int(uso.get("output_tokens", 0))
         return AIMessage(
@@ -336,8 +328,11 @@ class AdaptadorChatOpenCodeGo(BaseChatModel):
     ) -> ChatResult:
         corpo = self._montar_corpo(messages, stop, **kwargs)
         dados = self._enviar_requisicao(corpo)
-        if self.protocolo == "anthropic":
-            mensagem = self._interpretar_resposta_anthropic(dados)
-        else:
-            mensagem = self._interpretar_resposta_openai(dados)
+        try:
+            if self.protocolo == "anthropic":
+                mensagem = self._interpretar_resposta_anthropic(dados)
+            else:
+                mensagem = self._interpretar_resposta_openai(dados)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            raise ErroDoProvedorDeModelo("OpenCode Go: estrutura de resposta invalida.") from None
         return ChatResult(generations=[ChatGeneration(message=mensagem)])
