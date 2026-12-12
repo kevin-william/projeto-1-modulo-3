@@ -247,7 +247,7 @@ class ConsultorSqlSeguroEmSqlite:
             )
 
         consulta_validada = validar_consulta_sql_somente_leitura(consulta_sql)
-        uri_somente_leitura = f"file:{self._caminho_do_banco.resolve().as_posix()}?mode=ro"
+        uri_somente_leitura = f"{self._caminho_do_banco.resolve().as_uri()}?mode=ro"
         conexao = sqlite3.connect(uri_somente_leitura, uri=True)
         try:
             conexao.row_factory = sqlite3.Row

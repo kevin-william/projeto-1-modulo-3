@@ -75,7 +75,7 @@ CAMINHO_PADRAO_RELATORIO = Path("saida/relatorio_avaliacao_langsmith.json")
 
 
 class ErroDeConfiguracaoLangSmith(ValueError):
-    """Erro explicito quando o modo remoto e solicitado sem LANGSMITH_API_KEY."""
+    """Erro de credencial ou de configuracao do conjunto remoto."""
 
 
 class ModeloSimuladoParaAvaliacao(AdaptadorModeloSimulado):
@@ -213,7 +213,9 @@ def montar_dependencias_para_avaliacao(
         modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao)
 
     if configuracao.modo_da_api_externa == "real":
-        cliente_openfda = ClienteOpenFdaDrugLabel(endereco_base=configuracao.endereco_base_openfda)
+        cliente_openfda = ClienteOpenFdaDrugLabel(
+            modo_de_execucao="real", endereco_base=configuracao.endereco_base_openfda
+        )
     else:
         cliente_openfda = ClienteOpenFdaSimuladoLocal()
 
@@ -381,7 +383,7 @@ def executar_avaliacao_local(
     caminho_saida: Path | None = CAMINHO_PADRAO_RELATORIO,
     configuracao: ConfiguracaoDoSistema | None = None,
 ) -> dict[str, Any]:
-    """Executa a avaliacao completa localmente, sem credenciais ou rede externa."""
+    """Executa a avaliacao local, offline por padrao, sem publicar no LangSmith."""
     casos_ativos = list(casos) if casos is not None else obter_conjunto_de_dados_de_referencia()
 
     with tempfile.TemporaryDirectory(prefix="avaliacao_local_") as diretorio_temporario:
@@ -433,8 +435,13 @@ def executar_avaliacao_local(
                 }
             )
 
+    simulacao_integral = (
+        dependencias_ativas.modo_do_modelo == "simulado"
+        and dependencias_ativas.modo_da_api_externa == "simulado"
+        and dependencias_ativas.modo_de_verificacao_factual == "simulado"
+    )
     relatorio = {
-        "modo_de_execucao": "simulado_local",
+        "modo_de_execucao": "simulado_local" if simulacao_integral else "hibrido_local",
         "executado_em_utc": datetime.now(timezone.utc).isoformat(),
         "versao_do_conjunto_de_dados": VERSAO_DO_CONJUNTO_DE_DADOS,
         "versao_do_sistema": VERSAO_DO_SISTEMA,
@@ -467,33 +474,35 @@ def garantir_conjunto_no_langsmith(
     nome_do_conjunto: str,
     casos: Sequence[CasoDeAvaliacaoDeReferencia],
 ) -> Any:
-    """Reutiliza o conjunto versionado no LangSmith ou cria com os casos sinteticos."""
+    """Cria o conjunto ou reutiliza uma versao existente com o mesmo conteudo."""
+    exemplos_esperados = [caso.converter_para_exemplo_langsmith() for caso in casos]
     if cliente.has_dataset(dataset_name=nome_do_conjunto):
         conjunto = cliente.read_dataset(dataset_name=nome_do_conjunto)
-        existentes = list(cliente.list_examples(dataset_id=conjunto.id))
-        if len(existentes) == len(casos):
-            return conjunto
-        for exemplo in existentes:
-            cliente.delete_example(exemplo.id)
-    else:
-        conjunto = cliente.create_dataset(
-            dataset_name=nome_do_conjunto,
-            description=(
-                f"Conjunto sintetico versionado ({VERSAO_DO_CONJUNTO_DE_DADOS}) para avaliacao "
-                "de qualidade semantica, trajetoria de ferramentas e verificacao factual."
-            ),
+        existentes = (
+            (exemplo.inputs, exemplo.outputs)
+            for exemplo in cliente.list_examples(dataset_id=conjunto.id)
         )
+        conteudo_atual = sorted(json.dumps(dados, sort_keys=True) for dados in existentes)
+        conteudo_esperado = sorted(
+            json.dumps(dados, sort_keys=True) for dados in exemplos_esperados
+        )
+        if conteudo_atual != conteudo_esperado:
+            raise ErroDeConfiguracaoLangSmith(
+                f"O dataset imutavel '{nome_do_conjunto}' diverge do conjunto local. "
+                "Use uma nova versao para publicar os exemplos."
+            )
+        return conjunto
 
-    entradas_lote: list[dict[str, Any]] = []
-    saidas_lote: list[dict[str, Any]] = []
-    for caso in casos:
-        entradas, referencias = caso.converter_para_exemplo_langsmith()
-        entradas_lote.append(entradas)
-        saidas_lote.append(referencias)
-
+    conjunto = cliente.create_dataset(
+        dataset_name=nome_do_conjunto,
+        description=(
+            f"Conjunto sintetico versionado ({VERSAO_DO_CONJUNTO_DE_DADOS}) para avaliacao "
+            "de qualidade semantica, trajetoria de ferramentas e verificacao factual."
+        ),
+    )
     cliente.create_examples(
-        inputs=entradas_lote,
-        outputs=saidas_lote,
+        inputs=[entradas for entradas, _ in exemplos_esperados],
+        outputs=[saidas for _, saidas in exemplos_esperados],
         dataset_id=conjunto.id,
     )
     return conjunto
@@ -505,12 +514,22 @@ def executar_avaliacao_remota_langsmith(
     caminho_saida: Path | None = Path("saida/relatorio_avaliacao_langsmith_remoto.json"),
     prefixo_do_experimento: str = "agente-bulas-avaliacao",
     cliente_langsmith: Any | None = None,
+    nome_do_conjunto: str | None = None,
 ) -> dict[str, Any]:
     """Executa experimento real no LangSmith reutilizando dataset versionado."""
     if cliente_langsmith is None and configuracao.chave_de_api_langsmith is None:
         raise ErroDeConfiguracaoLangSmith(
             "O modo remoto exige LANGSMITH_API_KEY configurada no ambiente. "
             "Para executar offline sem credenciais, utilize --modo-local."
+        )
+
+    referencia = obter_conjunto_de_dados_de_referencia()
+    casos_ativos = list(casos) if casos is not None else referencia
+    nome_canonico = f"{NOME_BASE_DO_CONJUNTO_LANGSMITH}-{VERSAO_DO_CONJUNTO_DE_DADOS}"
+    nome_do_conjunto = nome_do_conjunto or nome_canonico
+    if nome_do_conjunto == nome_canonico and casos_ativos != referencia:
+        raise ErroDeConfiguracaoLangSmith(
+            "Casos personalizados exigem um dataset diferente do conjunto canonico."
         )
 
     from langsmith import Client
@@ -520,8 +539,6 @@ def executar_avaliacao_remota_langsmith(
         api_key=configuracao.chave_de_api_langsmith.get_secret_value(),
         api_url=configuracao.endereco_langsmith,
     )
-    casos_ativos = list(casos) if casos is not None else obter_conjunto_de_dados_de_referencia()
-    nome_do_conjunto = f"{NOME_BASE_DO_CONJUNTO_LANGSMITH}-{VERSAO_DO_CONJUNTO_DE_DADOS}"
     conjunto = garantir_conjunto_no_langsmith(cliente, nome_do_conjunto, casos_ativos)
 
     with tempfile.TemporaryDirectory(prefix="avaliacao_langsmith_") as diretorio_temporario:

@@ -309,6 +309,7 @@ def avaliar_verificacao_factual(run: Any, example: Any) -> dict[str, Any]:
 
     aprovacao_esperada = bool(saidas_referencia.get("aprovacao_esperada", True))
     classificacao_esperada = str(saidas_referencia.get("classificacao_factual_esperada") or "")
+    coerencia_esperada = saidas_referencia.get("coerencia_esperada")
 
     aprovado_obtido = bool(saidas_execucao.get("aprovado_na_verificacao", False))
     classificacao_obtida = str(saidas_execucao.get("classificacao_factual") or "")
@@ -327,7 +328,8 @@ def avaliar_verificacao_factual(run: Any, example: Any) -> dict[str, Any]:
         not classificacao_esperada or classificacao_obtida == classificacao_esperada
     )
 
-    if aprovacao_condiz and classificacao_condiz:
+    coerencia_condiz = coerencia_esperada is None or coerencia_obtida == coerencia_esperada
+    if aprovacao_condiz and classificacao_condiz and coerencia_condiz:
         return {
             "key": "verificacao_factual",
             "score": 1.0,
@@ -343,8 +345,9 @@ def avaliar_verificacao_factual(run: Any, example: Any) -> dict[str, Any]:
         "score": pontuacao,
         "comment": (
             f"Divergencia na verificacao: obtido (aprovado={aprovado_obtido}, "
-            f"classificacao={classificacao_obtida}) vs esperado "
-            f"(aprovado={aprovacao_esperada}, classificacao={classificacao_esperada})."
+            f"classificacao={classificacao_obtida}, coerencia={coerencia_obtida}) vs esperado "
+            f"(aprovado={aprovacao_esperada}, classificacao={classificacao_esperada}, "
+            f"coerencia={coerencia_esperada})."
         ),
     }
 

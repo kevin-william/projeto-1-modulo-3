@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from langchain_core.messages import AIMessage
+from langsmith.utils import LangSmithError
 
 from avaliacao.avaliadores_langsmith import (
     JuizSemanticoComModelo,
@@ -21,8 +24,10 @@ from avaliacao.conjunto_de_dados_referencia import (
 )
 from avaliacao.executar_avaliacao_langsmith import (
     ErroDeConfiguracaoLangSmith,
+    NOME_BASE_DO_CONJUNTO_LANGSMITH,
     executar_avaliacao_local,
     executar_avaliacao_remota_langsmith,
+    garantir_conjunto_no_langsmith,
 )
 from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
 from fonte.configuracao.configuracao_do_sistema import (
@@ -130,6 +135,59 @@ def test_avaliador_semantico_e_verificacao_factual_com_juiz_deterministico_e_mod
     assert selo_ausente["score"] == 0.0
 
 
+@pytest.mark.unitario
+def test_avaliador_penaliza_coerencia_divergente_mesmo_com_classificacao_correta() -> None:
+    exemplo = {"outputs": {
+        "aprovacao_esperada": False,
+        "classificacao_factual_esperada": "contradicao",
+        "coerencia_esperada": True,
+    }}
+    execucao = {"outputs": {
+        "aprovado_na_verificacao": False,
+        "classificacao_factual": "contradicao",
+        "coerencia_logica": False,
+    }}
+
+    resultado = avaliar_verificacao_factual(execucao, exemplo)
+
+    assert resultado["score"] < 1.0
+    assert "coerencia=False" in resultado["comment"]
+
+
+@pytest.mark.integracao_local
+def test_avaliacao_aciona_transporte_http_quando_openfda_esta_em_modo_real(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fonte.ferramentas import ClienteOpenFdaDrugLabel
+
+    requisicoes = []
+
+    def responder(requisicao: httpx.Request) -> httpx.Response:
+        requisicoes.append(requisicao)
+        return httpx.Response(200, json={
+            "results": [{"id": "fonte-via-http", "warnings": ["Aviso sintetico de teste."]}]
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(responder)) as cliente_http:
+        def criar_cliente(**opcoes):
+            return ClienteOpenFdaDrugLabel(**opcoes, cliente_http=cliente_http)
+
+        monkeypatch.setattr(
+            "avaliacao.executar_avaliacao_langsmith.ClienteOpenFdaDrugLabel", criar_cliente
+        )
+        relatorio = executar_avaliacao_local(
+            configuracao=ConfiguracaoDoSistema(modo_da_api_externa="real"),
+            casos=[obter_conjunto_de_dados_de_referencia()[2]],
+            caminho_saida=None,
+        )
+
+    assert len(requisicoes) == 1
+    assert requisicoes[0].url.host == "api.fda.gov"
+    assert relatorio["modo_de_execucao"] == "hibrido_local"
+    saida = relatorio["resultados_por_caso"][0]["saidas_obtidas"]
+    assert "id=fonte-via-http" in saida["referencias_citadas"][0]
+
+
 @pytest.mark.integracao_local
 def test_executar_avaliacao_local_exporta_relatorio_json_completo(tmp_path: Path) -> None:
     """Execucao local sem rede percorre o conjunto de referencia e gera JSON estruturado."""
@@ -187,13 +245,59 @@ def test_integracao_real_langsmith_isolada_com_servicos_simulados(tmp_path: Path
         pytest.skip("LANGSMITH_API_KEY nao configurada no ambiente.")
 
     destino = tmp_path / "langsmith_isolado.json"
-    relatorio = executar_avaliacao_remota_langsmith(
-        configuracao=configuracao,
-        casos=obter_conjunto_de_dados_de_referencia()[:2],
-        caminho_saida=destino,
-        prefixo_do_experimento="validacao-isolada-langsmith",
-    )
+    try:
+        relatorio = executar_avaliacao_remota_langsmith(
+            configuracao=configuracao,
+            casos=obter_conjunto_de_dados_de_referencia()[:2],
+            caminho_saida=destino,
+            prefixo_do_experimento="validacao-isolada-langsmith",
+            nome_do_conjunto=(
+                f"{NOME_BASE_DO_CONJUNTO_LANGSMITH}-{VERSAO_DO_CONJUNTO_DE_DADOS}-teste-integracao"
+            ),
+        )
+    except LangSmithError as erro:
+        chave = configuracao.chave_de_api_langsmith.get_secret_value()
+        mensagem = str(erro).replace(chave, "[credencial oculta]")
+        raise pytest.fail.Exception(mensagem, pytrace=False) from None
     assert relatorio["modo_de_execucao"] == "remoto_langsmith"
     assert relatorio["identificador_do_experimento_langsmith"]
     assert relatorio["metricas_agregadas"]["total_de_casos"] == 2
     assert destino.is_file()
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize("divergencia", [None, "conteudo", "quantidade"])
+def test_dataset_versionado_e_reutilizado_apenas_com_conteudo_identico(
+    divergencia: str | None,
+) -> None:
+    casos = obter_conjunto_de_dados_de_referencia()[:2]
+    dataset = SimpleNamespace(id="dataset-existente")
+    exemplos = [
+        SimpleNamespace(inputs=entradas, outputs=saidas)
+        for entradas, saidas in (caso.converter_para_exemplo_langsmith() for caso in casos)
+    ]
+    if divergencia == "conteudo":
+        exemplos[0].outputs["coerencia_esperada"] = False
+    if divergencia == "quantidade":
+        exemplos.pop()
+    # O cliente de leitura não oferece métodos de criação ou exclusão.
+    cliente = SimpleNamespace(
+        has_dataset=lambda **opcoes: True,
+        read_dataset=lambda **opcoes: dataset,
+        list_examples=lambda **opcoes: reversed(exemplos),
+    )
+    if divergencia is None:
+        assert garantir_conjunto_no_langsmith(cliente, "dataset-versionado", casos) is dataset
+    else:
+        with pytest.raises(ErroDeConfiguracaoLangSmith, match="dataset imutavel"):
+            garantir_conjunto_no_langsmith(cliente, "dataset-versionado", casos)
+
+
+@pytest.mark.unitario
+def test_experimento_remoto_impede_subconjunto_no_dataset_canonico() -> None:
+    with pytest.raises(ErroDeConfiguracaoLangSmith, match="dataset diferente"):
+        executar_avaliacao_remota_langsmith(
+            configuracao=ConfiguracaoDoSistema(),
+            casos=obter_conjunto_de_dados_de_referencia()[:2],
+            cliente_langsmith=object(),
+        )
