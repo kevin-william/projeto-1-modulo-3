@@ -106,7 +106,7 @@ foreach ($nb in @(
 2. **Acesso à internet:** necessário para chamadas ao vivo à API pública **openFDA Drug Label** (`https://api.fda.gov/drug/label.json`), para o **OpenCode Go**, para o **LangSmith** e para o primeiro download dos pesos do modelo NLI (`MoritzLaurer/mDeBERTa-v3-base-mnli-xnli`).
 3. **Cache do modelo NLI (Hugging Face):** na primeira execução com `MODO_DE_VERIFICACAO_FACTUAL=real`, os pesos do `mDeBERTa` (~560 MB) são baixados automaticamente. Definir `HF_HOME=saida/cache_huggingface` mantém o cache dentro do projeto.
 4. **Índice FAISS integral (opcional):** caso possua o índice completo (`piloto_jev.faiss` + `piloto_jev_chunks.json`, 4.174 trechos), informe o diretório em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` e use `MODO_DO_INDICE_VETORIAL=integral`. Se não possuir o acervo integral nesta máquina, mantenha `MODO_DO_INDICE_VETORIAL=amostra` (amostra portátil incluída no repositório).
-5. **Chave do LangSmith (`LANGSMITH_API_KEY`):** necessária para rastreamento (`LANGSMITH_TRACING=true`) e publicação de datasets/experimentos (`--modo-remoto`). A chave precisa ter permissão de criação/leitura de datasets e experimentos no workspace configurado.
+5. **Chave e workspace do LangSmith:** `LANGSMITH_API_KEY` precisa ter permissão de leitura e criação de datasets e experimentos. Se a API exigir a seleção explícita do workspace, informe seu ID em `LANGSMITH_WORKSPACE_ID`.
 
 ### 2.2 Configurar o arquivo `.env` para o Modo Real
 
@@ -142,6 +142,7 @@ LIMIAR_DE_VERIFICACAO_FACTUAL=0.75
 LANGSMITH_TRACING=true
 LANGSMITH_ENDPOINT=https://api.smith.langchain.com
 LANGSMITH_API_KEY=sua_chave_langsmith_aqui
+LANGSMITH_WORKSPACE_ID=
 LANGSMITH_PROJECT=agente-bulas-interacoes
 ```
 
@@ -277,5 +278,5 @@ Em conformidade com a Aula 08, o agente é construído com `create_agent` e midd
 - **Relatórios de avaliação exportados (locais, fora do Git):**
   - `saida/relatorio_avaliacao_langsmith.json` (modo `simulado_local` + juiz `deterministico_simulado`);
   - `saida/relatorio_avaliacao_nli_real_openfda.json` (modo `hibrido_local`, com **NLI real `mDeBERTa` + openFDA real**, agente e juiz simulados).
-- **Experimento remoto no LangSmith:** pendente. A leitura de datasets retornou HTTP 403. O identificador e o relatório remoto ficam pendentes até a execução com uma credencial autorizada.
+- **Experimento remoto no LangSmith:** [agente-bulas-avaliacao-353d36e5](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/b214ae4c-f794-4c5e-b7a4-27d990301bb0/compare?selectedSessions=f509b45b-aef2-4437-8f68-6f9613234966). O Workspace 1 recebeu os seis casos do dataset acadêmico, com NLI e openFDA reais, agente e juiz simulados. O relatório está em `saida/relatorio_avaliacao_langsmith_remoto.json`.
 - **Vídeo de demonstração (Google Drive institucional):** pendente de gravação e publicação pelo aluno. O link será incluído após validação do acesso.
