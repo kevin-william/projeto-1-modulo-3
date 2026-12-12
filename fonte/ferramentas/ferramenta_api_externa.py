@@ -1,0 +1,247 @@
+"""Cliente para a API publica openFDA Drug Label e ferramenta `@tool` correspondente."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+import httpx
+from langchain_core.tools import BaseTool, tool
+
+from fonte.configuracao.contratos_de_dominio import (
+    EstadoDaConsulta,
+    EvidenciaDocumental,
+    OrigemDaEvidencia,
+    ResultadoDeConsultaDeFonte,
+)
+from fonte.configuracao.protocolos_de_dominio import ClienteApiExternaDeBulas
+from fonte.ferramentas.ferramentas_fixas import normalizar_texto_de_medicamento
+
+URL_PADRAO_OPENFDA_DRUG_LABEL = "https://api.fda.gov/drug/label.json"
+
+MAPEAMENTO_PARA_TERMO_OPENFDA: dict[str, str] = {
+    "varfarina": "warfarin",
+    "ibuprofeno": "ibuprofen",
+    "acido acetilsalicilico": "aspirin",
+    "omeprazol": "omeprazole",
+    "clopidogrel": "clopidogrel",
+    "dipirona": "metamizole",
+    "paracetamol": "acetaminophen",
+    "etoricoxibe": "etoricoxib",
+    "desloratadina": "desloratadine",
+    "losartana": "losartan",
+}
+
+SECOES_PRIORITARIAS_OPENFDA: tuple[str, ...] = (
+    "boxed_warning",
+    "warnings_and_cautions",
+    "warnings",
+    "contraindications",
+    "drug_interactions",
+    "adverse_reactions",
+)
+
+DADOS_SIMULADOS_OPENFDA: dict[str, tuple[str, str, str, str]] = {
+    "warfarin": (
+        "simulado-openfda-warfarin-01",
+        "2026-01-15",
+        "boxed_warning",
+        "WARNING: BLEEDING RISK. Warfarin sodium can cause major or fatal bleeding; concomitant NSAIDs increase gastrointestinal bleeding risk.",
+    ),
+    "ibuprofen": (
+        "simulado-openfda-ibuprofen-01",
+        "2026-01-10",
+        "warnings",
+        "NSAIDs may cause an increased risk of serious gastrointestinal bleeding and may interact with anticoagulants such as warfarin.",
+    ),
+    "omeprazole": (
+        "simulado-openfda-omeprazole-01",
+        "2026-01-08",
+        "drug_interactions",
+        "Avoid concomitant use of omeprazole with clopidogrel due to reduction in active metabolite formation via CYP2C19.",
+    ),
+}
+
+
+def traduzir_medicamento_para_openfda(nome_do_medicamento: str) -> str:
+    """Converte nome normalizado em portugues para termo em ingles/INN aceito pela openFDA."""
+    normalizado = normalizar_texto_de_medicamento(nome_do_medicamento)
+    return MAPEAMENTO_PARA_TERMO_OPENFDA.get(normalizado, normalizado)
+
+
+def extrair_secao_relevante_da_bula(registro: dict[str, Any]) -> tuple[str, str]:
+    """Extrai o nome da secao prioritaria e o primeiro trecho textual da resposta openFDA."""
+    for secao in SECOES_PRIORITARIAS_OPENFDA:
+        conteudo = registro.get(secao)
+        if isinstance(conteudo, list) and conteudo:
+            texto = " ".join(str(item).strip() for item in conteudo if str(item).strip())
+            if texto:
+                return secao, texto[:700]
+    return "indisponivel", ""
+
+
+class ClienteOpenFdaDrugLabel:
+    """Implementa `ClienteApiExternaDeBulas` consultando apenas openFDA Drug Label."""
+
+    def __init__(
+        self,
+        modo_de_execucao: Literal["simulado", "real"] = "simulado",
+        endereco_base: str = URL_PADRAO_OPENFDA_DRUG_LABEL,
+        tempo_limite_em_segundos: float = 15.0,
+        cliente_http: httpx.Client | None = None,
+    ) -> None:
+        self._modo_de_execucao = modo_de_execucao
+        self._endereco_base = endereco_base
+        self._tempo_limite_em_segundos = tempo_limite_em_segundos
+        self._cliente_http = cliente_http
+
+    def _consultar_simulado(self, termo_em_ingles: str) -> ResultadoDeConsultaDeFonte:
+        registro = DADOS_SIMULADOS_OPENFDA.get(termo_em_ingles)
+        if registro is None:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico=(
+                    f"Nenhum rotulo simulado da openFDA encontrado para '{termo_em_ingles}'."
+                ),
+            )
+        identificador, data_da_bula, secao, texto = registro
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+            origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+            evidencias=[
+                EvidenciaDocumental(
+                    identificador=identificador,
+                    referencia=f"openFDA Drug Label (simulado) | id={identificador} | data={data_da_bula} | secao={secao}",
+                    trecho_ou_dado=texto,
+                    origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                )
+            ],
+        )
+
+    def _interpretar_resposta_http(
+        self, resposta: httpx.Response, termo_em_ingles: str
+    ) -> ResultadoDeConsultaDeFonte:
+        if resposta.status_code == 404:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico=f"Medicamento '{termo_em_ingles}' nao encontrado na openFDA.",
+            )
+        if resposta.status_code == 429:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico="openFDA indisponivel por limitacao de taxa (HTTP 429).",
+            )
+        if resposta.status_code >= 500:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico=f"Erro do servidor openFDA (HTTP {resposta.status_code}).",
+            )
+        if resposta.status_code != 200:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico=f"Resposta inesperada da openFDA (HTTP {resposta.status_code}).",
+            )
+
+        try:
+            corpo = resposta.json()
+            resultados = corpo.get("results", []) if isinstance(corpo, dict) else []
+        except ValueError:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico="Resposta da openFDA nao e JSON valido.",
+            )
+
+        if not isinstance(resultados, list) or not resultados:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico=f"openFDA retornou lista vazia para '{termo_em_ingles}'.",
+            )
+
+        primeiro = resultados[0]
+        identificador = str(primeiro.get("id") or primeiro.get("set_id") or "sem-id")
+        data_da_bula = str(primeiro.get("effective_time") or "data-nao-informada")
+        secao, trecho = extrair_secao_relevante_da_bula(primeiro)
+        if not trecho:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                evidencias=[],
+                mensagem_de_diagnostico=(
+                    f"Registro '{identificador}' encontrado na openFDA sem secoes clinicas preenchidas."
+                ),
+            )
+
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+            origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+            evidencias=[
+                EvidenciaDocumental(
+                    identificador=identificador,
+                    referencia=f"openFDA Drug Label | id={identificador} | data={data_da_bula} | secao={secao}",
+                    trecho_ou_dado=trecho,
+                    origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                )
+            ],
+        )
+
+    def consultar_bula(self, nome_do_medicamento: str) -> ResultadoDeConsultaDeFonte:
+        """Consulta apenas o nome do medicamento na openFDA Drug Label."""
+        termo = traduzir_medicamento_para_openfda(nome_do_medicamento)
+        if not termo:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                mensagem_de_diagnostico="Nome do medicamento nao informado.",
+            )
+        if self._modo_de_execucao == "simulado" and self._cliente_http is None:
+            return self._consultar_simulado(termo)
+
+        parametros = {
+            "search": f'openfda.generic_name:"{termo}"+openfda.substance_name:"{termo}"',
+            "limit": 1,
+        }
+        cliente = self._cliente_http or httpx.Client(timeout=self._tempo_limite_em_segundos)
+        try:
+            resposta = cliente.get(self._endereco_base, params=parametros)
+        except httpx.TimeoutException:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                mensagem_de_diagnostico="Tempo limite excedido ao consultar openFDA Drug Label.",
+            )
+        except httpx.HTTPError as erro:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                mensagem_de_diagnostico=f"Falha de transporte ao consultar openFDA ({type(erro).__name__}).",
+            )
+        finally:
+            if self._cliente_http is None:
+                cliente.close()
+
+        return self._interpretar_resposta_http(resposta, termo)
+
+
+def construir_ferramenta_openfda(cliente: ClienteApiExternaDeBulas) -> BaseTool:
+    """Constroi a ferramenta `@tool` ligada ao cliente de API externa recebido por parametro."""
+
+    @tool
+    def consultar_bula_openfda(nome_do_medicamento: str) -> str:
+        """[API Externa] Consulta advertencias, contraindicacoes e interacoes na openFDA Drug Label."""
+        resultado = cliente.consultar_bula(nome_do_medicamento)
+        return resultado.model_dump_json()
+
+    return consultar_bula_openfda

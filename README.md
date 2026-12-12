@@ -42,6 +42,7 @@ Copy-Item .env.example .env
 - `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI, via `httpx`), `AdaptadorModeloSimulado` (determinístico, offline), `FabricaDeModelos` (escolha explícita, sem troca silenciosa) e `VetorizadorCompativelComBulas`.
 - `fonte/cadeias/`: templates reutilizáveis (`PromptTemplate`, `ChatPromptTemplate`, framework PTCF + Few-Shot + Chain-of-Thought), parser estruturado JSON com recuperação limitada (`AnalisadorDeSaidaComRecuperacao`), composição imperativa (`@chain`), declarativa (`LCEL |`), cadeias sequenciais/paralelas (`RunnableParallel`) e roteamento dinâmico de consultas.
 - `fonte/observabilidade/`: `RegistradorDeExecucaoDoAgente` (`BaseCallbackHandler`) com registro de latência, falhas e sanitização de segredos.
+- `fonte/ferramentas/`: ferramentas determinísticas (`ferramentas_fixas.py`), ferramentas semânticas (`ferramentas_semanticas.py`), cliente da API pública **openFDA Drug Label** (`ferramenta_api_externa.py`) e serviço HTTP interno em loopback (`servico_interno_protocolo.py`).
 - `cadernos/01_cadeia_executavel_mvp.ipynb`: caderno executável da Competência 1 (anatomia, maturidade, planejamento hierárquico, templates, JSON e LCEL vs `@chain`).
 - `scripts/inicializar_banco_de_dados.py`: criação idempotente das tabelas `medicamentos`, `interacoes_registradas`, `perfis_de_pacientes`, `medicamentos_do_paciente` e `historico_de_conversas` com proveniência explícita.
 - `testes/`: suíte automatizada com `pytest`; `testes/dubles/` reúne dublês tipados em memória dos protocolos.
@@ -58,4 +59,5 @@ Copy-Item .env.example .env
 ```powershell
 .\.venv\Scripts\python.exe -m pytest                    # suíte padrão, offline
 .\.venv\Scripts\python.exe -m pytest -m opencode_go     # teste autenticado (exige OPENCODE_GO_API_KEY)
+.\.venv\Scripts\python.exe -m pytest -m openfda         # teste ao vivo da API openFDA Drug Label
 ```
