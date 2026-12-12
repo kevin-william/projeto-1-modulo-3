@@ -1,0 +1,43 @@
+# Agente Cognitivo de Bulas Médicas e Interações Medicamentosas
+
+Assistente informativo de bulas médicas e interações medicamentosas construído com **LangChain** e **LangGraph**, integrando chains estruturadas (LCEL e `@chain`), ferramentas determinísticas e semânticas, **openFDA Drug Label**, serviço interno HTTP, **Text-to-Query** seguro em SQLite, busca vetorial sobre índice **FAISS** existente, memória de curto e longo prazo (**CoALA**), verificação factual por inferência de linguagem natural (NLI), interface **Streamlit** e avaliação de qualidade e trajetória no **LangSmith**.
+
+> **Aviso informativo:** este projeto tem finalidade acadêmica e informativa. As respostas referenciam fontes consultadas e apresentam limitação explícita quando há evidência insuficiente ou conflito, não substituindo orientação médica ou farmacêutica.
+
+## Requisitos de Ambiente
+
+- **Sistema operacional:** Windows (PowerShell) ou Linux/macOS
+- **Python:** 3.12 (validado em Python 3.12.6)
+- **Dependências base:** listadas em `requirements.txt`
+- **Versões principais validadas:** `langchain==1.6.0`, `langchain-core==1.9.4`, `langchain-community==0.4.2`, `langgraph==1.3.3`, `langsmith==0.16.12`, `faiss-cpu==1.16.1`, `pydantic==2.14.4`, `httpx==0.29.0`, `streamlit==1.68.0`, `pytest==9.2.0`
+
+## Reconstituição do Ambiente e Execução Inicial
+
+```powershell
+# 1. Criar e ativar o ambiente virtual Python 3.12
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 2. Instalar dependencias do nucleo
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 3. Copiar configuracao de exemplo (modo simulado funciona sem credenciais)
+Copy-Item .env.example .env
+
+# 4. Inicializar o banco relacional SQLite (idempotente)
+.\.venv\Scripts\python.exe scripts/inicializar_banco_de_dados.py
+
+# 5. Executar a suite de testes automatizados
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+## Modos de Execução
+
+- **Modo simulado (`MODO_DE_EXECUCAO_DO_MODELO=simulado`):** executa de forma determinística e offline sem exigir chaves de API, ideal para avaliação reprodutível.
+- **Modo real (`MODO_DE_EXECUCAO_DO_MODELO=opencode_go`):** utiliza chamadas diretas aos modelos do **OpenCode Go** (`OPENCODE_GO_API_KEY`), consultas ao vivo na **openFDA Drug Label**, verificação factual NLI e rastreamento/avaliação no **LangSmith** (`LANGSMITH_API_KEY`).
+
+## Estrutura Atual do Projeto
+
+- `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`) e contratos Pydantic de domínio (`contratos_de_dominio.py`).
+- `scripts/inicializar_banco_de_dados.py`: criação idempotente das tabelas `medicamentos`, `interacoes_registradas`, `perfis_de_pacientes`, `medicamentos_do_paciente` e `historico_de_conversas` com proveniência explícita.
+- `testes/`: suíte automatizada com `pytest`.

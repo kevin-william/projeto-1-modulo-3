@@ -1,0 +1,31 @@
+# Python 3.12 / Windows — Agente Cognitivo de Bulas Medicas e Interacoes Medicamentosas
+
+# Orquestracao, Agentes, Estado e Observabilidade
+langchain>=1.0.0
+langchain-core>=1.0.0
+langchain-community>=0.4.0
+langchain-openai>=1.0.0
+langchain-text-splitters>=1.0.0
+langgraph>=1.0.0
+langgraph-checkpoint>=3.0.0
+langsmith>=0.4.0
+
+# Validacao, Configuracao e Cliente HTTP
+pydantic>=2.10.0
+pydantic-settings>=2.7.0
+httpx>=0.28.1
+python-dotenv>=1.0.1
+
+# Busca Vetorial (FAISS)
+faiss-cpu>=1.9.0
+numpy>=1.26.4,<3.0.0
+
+# Interface Web e Notebooks
+streamlit>=1.41.0
+jupyter>=1.1.1
+ipykernel>=6.29.5
+
+# Testes Automatizados
+pytest>=8.2.0
+pytest-asyncio>=0.23.7
+pytest-timeout>=2.4.0

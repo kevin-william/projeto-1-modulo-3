@@ -1,0 +1,41 @@
+# Ambiente Python e executaveis
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Segredos e configuracoes locais
+.env
+.env.*
+!.env.example
+
+# Jupyter Notebooks
+.ipynb_checkpoints/
+
+# Documentacao interna e arquivos Markdown
+# Apenas o README.md da raiz deve subir para o repositorio
+docs/
+*.md
+!/README.md
+
+# Dados gerados em execucao e caches locais
+dados/*.sqlite3
+dados/*.db
+dados/indices_memorias/
+saida/
+logs/
+*.log
+
+# Arquivos de sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
