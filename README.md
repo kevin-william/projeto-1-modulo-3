@@ -15,58 +15,219 @@ Assistente informativo de bulas médicas e interações medicamentosas construí
 
 ---
 
-## Reprodução Rápida (Modo Simulado Offline)
+## Preparação Inicial do Ambiente (Comum aos Dois Modos)
 
-O modo simulado executa integralmente sem chaves de API nem acesso à rede:
+Execute estes passos uma única vez antes de escolher entre o **Modo de Testes (Simulado)** ou o **Modo Real**:
 
 ```powershell
 # 1. Criar e ativar o ambiente virtual Python 3.12
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 2. Instalar dependências
+# 2. Instalar as dependências do projeto
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 3. Copiar configuração de exemplo
+# 3. Criar o arquivo local .env a partir do modelo
 Copy-Item .env.example .env
 
 # 4. Inicializar o banco relacional SQLite (idempotente)
 .\.venv\Scripts\python.exe scripts/inicializar_banco_de_dados.py
-
-# 5. Executar a suíte completa de testes offline (153 testes)
-.\.venv\Scripts\python.exe -m pytest -v
-
-# 6. Executar a avaliação sistemática em modo local
-.\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith --modo-local
-
-# 7. Iniciar a interface conversacional Streamlit
-.\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
 ```
 
 ---
 
-## Modos de Execução (Simulado vs. Real)
+## BLOCO 1 — Como Rodar para Testes (Modo Simulado / Offline)
 
-- **Modo simulado (`MODO_DE_EXECUCAO_DO_MODELO=simulado`):** determinístico e offline, utilizando a amostra portátil FAISS (`dados/indice_vetorial_amostra/`), SQLite local, clientes simulados de API e verificador factual determinístico.
-- **Modo real (`MODO_DE_EXECUCAO_DO_MODELO=opencode_go`):** utiliza chamadas autenticadas aos modelos do **OpenCode Go** (`OPENCODE_GO_API_KEY`), consultas ao vivo na **openFDA Drug Label** (`MODO_DA_API_EXTERNA=real`), acervo FAISS integral (`MODO_DO_INDICE_VETORIAL=integral` + `CAMINHO_DO_INDICE_FAISS_INTEGRAL`), verificação factual com o modelo **NLI real** (`MODO_DE_VERIFICACAO_FACTUAL=real`) e publicação de experimentos no **LangSmith** (`LANGSMITH_API_KEY`).
+> **[MODO DE TESTES / SIMULADO — OFFLINE]**
+> Use este bloco para validar o projeto, rodar a suíte automatizada e testar a interface **sem chaves de API, sem custo e sem acesso à internet**. O sistema usa o modelo simulado determinístico, a amostra portátil FAISS (`dados/indice_vetorial_amostra/`), clientes simulados de API e verificador factual determinístico.
 
-### Execução com Integrações Reais e Avaliação LangSmith
+### 1.1 Configuração do `.env` para testes offline
+
+Mantenha os valores padrão copiados de `.env.example`:
+
+```env
+MODO_DE_EXECUCAO_DO_MODELO=simulado
+MODO_DO_INDICE_VETORIAL=amostra
+MODO_DA_API_EXTERNA=simulado
+MODO_DE_VERIFICACAO_FACTUAL=simulado
+LANGSMITH_TRACING=false
+```
+
+### 1.2 Executar a suíte completa de testes automatizados (153 testes)
+
+Por padrão (`pytest.ini`), testes marcados como `integracao_real` são excluídos automaticamente:
 
 ```powershell
-# Testes isolados por marcador real
-.\.venv\Scripts\python.exe -m pytest -m opencode_go -v     # OpenCode Go real (exige OPENCODE_GO_API_KEY)
-.\.venv\Scripts\python.exe -m pytest -m openfda -v         # API pública openFDA Drug Label ao vivo
-.\.venv\Scripts\python.exe -m pytest -m faiss_integral -v  # Índice FAISS integral (4.174 trechos)
-$env:HF_HOME="saida/cache_huggingface"; .\.venv\Scripts\python.exe -m pytest -m nli_real -v
-.\.venv\Scripts\python.exe -m pytest -m langsmith -v       # Integração isolada com LangSmith (exige LANGSMITH_API_KEY)
-
-# Avaliação sistemática com NLI real + openFDA real (local)
-$env:HF_HOME="saida/cache_huggingface"
-.\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith --modo-local --modo-verificacao-factual real --modo-api-externa real --caminho-saida saida/relatorio_avaliacao_nli_real_openfda.json
-
-# Publicação de experimento remoto no LangSmith (exige LANGSMITH_API_KEY válida com permissão de datasets)
-.\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith --modo-remoto --modo-verificacao-factual real
+.\.venv\Scripts\python.exe -m pytest -v
 ```
+
+### 1.3 Executar a avaliação sistemática offline
+
+Gera o relatório estruturado em `saida/relatorio_avaliacao_langsmith.json` com juiz semântico determinístico (`deterministico_simulado`):
+
+```powershell
+.\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith --modo-local
+```
+
+### 1.4 Subir a interface Streamlit em modo simulado
+
+```powershell
+.\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
+```
+
+No navegador (`http://localhost:8501`), mantenha **Modo de execução = `Simulado (offline e determinístico)`** na barra lateral.
+
+### 1.5 Executar os cinco cadernos em modo simulado
+
+```powershell
+foreach ($nb in @(
+    "cadernos/01_cadeia_executavel_mvp.ipynb",
+    "cadernos/02_agente_react_ferramentas_confiabilidade.ipynb",
+    "cadernos/03_memoria_curto_longo_prazo_chatbot.ipynb",
+    "cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb",
+    "cadernos/05_agente_integrador_verificacao_langsmith.ipynb"
+)) {
+    .\.venv\Scripts\python.exe -m jupyter nbconvert --to notebook --execute --output-dir saida/execucao_cadernos $nb
+}
+```
+
+---
+
+## BLOCO 2 — Como Rodar de Verdade (Modo Real / Demonstração ao Vivo)
+
+> **[MODO REAL — EXECUÇÃO AO VIVO COM SERVIÇOS REAIS]**
+> Use este bloco para executar o agente com o **modelo real (OpenCode Go)**, consultas ao vivo na **API pública openFDA Drug Label**, **verificação factual real com `mDeBERTa-v3-base-mnli-xnli`**, **índice FAISS integral (4.174 trechos)** e **rastreamento/experimentos no LangSmith**. O sistema **nunca faz fallback silencioso** para o modo simulado: se faltar chave de API ou arquivo do índice, ele falha com mensagem orientativa explícita.
+
+### 2.1 Pré-requisitos do Modo Real
+
+1. **Chave de API do OpenCode Go (`OPENCODE_GO_API_KEY`):** necessária para o modelo real (`MODO_DE_EXECUCAO_DO_MODELO=opencode_go`) e para o juiz *LLM-as-a-judge* real.
+2. **Acesso à internet:** necessário para chamadas ao vivo à API pública **openFDA Drug Label** (`https://api.fda.gov/drug/label.json`), para o **OpenCode Go**, para o **LangSmith** e para o primeiro download dos pesos do modelo NLI (`MoritzLaurer/mDeBERTa-v3-base-mnli-xnli`).
+3. **Cache do modelo NLI (Hugging Face):** na primeira execução com `MODO_DE_VERIFICACAO_FACTUAL=real`, os pesos do `mDeBERTa` (~560 MB) são baixados automaticamente. Definir `HF_HOME=saida/cache_huggingface` mantém o cache dentro do projeto.
+4. **Índice FAISS integral (opcional):** caso possua o índice completo (`piloto_jev.faiss` + `piloto_jev_chunks.json`, 4.174 trechos), informe o diretório em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` e use `MODO_DO_INDICE_VETORIAL=integral`. Se não possuir o acervo integral nesta máquina, mantenha `MODO_DO_INDICE_VETORIAL=amostra` (amostra portátil incluída no repositório).
+5. **Chave do LangSmith (`LANGSMITH_API_KEY`):** necessária para rastreamento (`LANGSMITH_TRACING=true`) e publicação de datasets/experimentos (`--modo-remoto`). A chave precisa ter permissão de criação/leitura de datasets e experimentos no workspace configurado.
+
+### 2.2 Configurar o arquivo `.env` para o Modo Real
+
+Edite o `.env` na raiz do projeto (nunca versione o `.env` no Git):
+
+```env
+# 1. Modelo de Linguagem Real (OpenCode Go)
+MODO_DE_EXECUCAO_DO_MODELO=opencode_go
+OPENCODE_GO_API_KEY=sua_chave_opencode_go_aqui
+OPENCODE_GO_MODEL=minimax-m3
+OPENCODE_GO_PROTOCOL=anthropic
+OPENCODE_GO_BASE_URL=https://opencode.ai/inference/go/anthropic/v1
+
+# 2. Banco SQLite e Indice Vetorial FAISS
+CAMINHO_DO_BANCO_SQLITE=dados/banco_medicamentos.sqlite3
+# Use "integral" se tiver o indice completo em CAMINHO_DO_INDICE_FAISS_INTEGRAL; caso contrario, use "amostra"
+MODO_DO_INDICE_VETORIAL=integral
+CAMINHO_DO_INDICE_FAISS_AMOSTRA=dados/indice_vetorial_amostra
+CAMINHO_DO_INDICE_FAISS_INTEGRAL=C:/caminho/para/diretorio_do_indice_integral
+
+# 3. API Externa openFDA Drug Label ao vivo
+MODO_DA_API_EXTERNA=real
+URL_BASE_OPENFDA=https://api.fda.gov/drug/label.json
+PORTA_DO_SERVICO_INTERNO=0
+
+# 4. Verificacao Factual Real (mDeBERTa NLI local)
+MODO_DE_VERIFICACAO_FACTUAL=real
+MODELO_DE_INFERENCIA_NATURAL=MoritzLaurer/mDeBERTa-v3-base-mnli-xnli
+REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL=8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c
+LIMIAR_DE_VERIFICACAO_FACTUAL=0.75
+
+# 5. Rastreamento e Avaliacao Remota no LangSmith
+LANGSMITH_TRACING=true
+LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGSMITH_API_KEY=sua_chave_langsmith_aqui
+LANGSMITH_PROJECT=agente-bulas-interacoes
+```
+
+#### Resumo das variáveis críticas do Modo Real
+
+| Variável | Valor no Modo Real | Efeito no sistema |
+|---|---|---|
+| `MODO_DE_EXECUCAO_DO_MODELO` | `opencode_go` | Usa `AdaptadorChatOpenCodeGo` com chamadas reais de LLM e *tool calling*. |
+| `OPENCODE_GO_API_KEY` | `<sua chave>` | Autentica no endpoint do OpenCode Go (falha explicitamente se vazia). |
+| `OPENCODE_GO_PROTOCOL` | `anthropic` ou `openai` | Define o protocolo HTTP usado pelo adaptador. |
+| `MODO_DA_API_EXTERNA` | `real` | Consulta o endpoint público `https://api.fda.gov/drug/label.json` em tempo real. |
+| `MODO_DO_INDICE_VETORIAL` | `integral` (ou `amostra`) | Seleciona entre o acervo integral (4.174 trechos) e a amostra portátil. |
+| `MODO_DE_VERIFICACAO_FACTUAL` | `real` | Carrega `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (rev `8adb042d`) para NLI real. |
+| `LANGSMITH_API_KEY` | `<sua chave>` | Permite rastreamento e publicação de datasets/experimentos no LangSmith. |
+
+### 2.3 Rodar a interface Streamlit no Modo Real (passo a passo)
+
+1. No PowerShell, defina o diretório de cache do Hugging Face (para reaproveitar os pesos locais do `mDeBERTa`) e inicie o Streamlit:
+   ```powershell
+   $env:HF_HOME="saida/cache_huggingface"
+   .\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
+   ```
+2. Abra o endereço exibido no terminal (normalmente `http://localhost:8501`).
+3. **Importante:** na barra lateral esquerda, altere o seletor **Modo de execução** de `Simulado` para **`Real (OpenCode Go)`**.
+4. Escolha o perfil sintético (**Ana Sintética** ou **Carlos Sintético**) e envie perguntas no chat. Exemplos para testar todas as fontes ao vivo:
+   - **SQLite (Text-to-Query):** *"Consulte na tabela do banco a interação registrada entre varfarina e ibuprofeno."*
+   - **openFDA ao vivo:** *"Verifique na openFDA as advertências de sangramento da varfarina."*
+   - **FAISS (bulas):** *"O que diz a bula sobre interação de etoricoxibe com varfarina?"*
+   - **Memória CoALA:** *"Tenho alergia a dipirona."* → observe a seção **Memórias de longo prazo** na barra lateral e depois troque o perfil para confirmar o isolamento.
+5. Expanda **"Inspeção de ferramentas, fontes e verificação"** abaixo de cada resposta para ver argumentos, retornos sanitizados, origens e o selo de verificação NLI + coerência lógica.
+
+> **Dica de primeiro turno no modo real:** a primeira consulta após ativar `MODO_DE_VERIFICACAO_FACTUAL=real` pode levar alguns segundos extras enquanto o PyTorch carrega o modelo `mDeBERTa` em memória (ou baixa os pesos se o cache ainda não existir).
+
+### 2.4 Rodar a avaliação sistemática no Modo Real
+
+#### Opção A — Avaliação local com NLI real (`mDeBERTa`) + `openFDA` real (sem depender do LangSmith)
+
+```powershell
+$env:HF_HOME="saida/cache_huggingface"
+.\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith `
+    --modo-local `
+    --modo-verificacao-factual real `
+    --modo-api-externa real `
+    --caminho-saida saida/relatorio_avaliacao_nli_real_openfda.json
+```
+
+#### Opção B — Experimento remoto completo no LangSmith (com NLI real + OpenCode Go + openFDA real)
+
+Requer `LANGSMITH_API_KEY` válida (com permissão em `/datasets`) e `OPENCODE_GO_API_KEY` configuradas no `.env`:
+
+```powershell
+$env:HF_HOME="saida/cache_huggingface"
+.\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith `
+    --modo-remoto `
+    --modo-modelo opencode_go `
+    --modo-api-externa real `
+    --modo-verificacao-factual real `
+    --caminho-saida saida/relatorio_avaliacao_langsmith_remoto.json
+```
+
+*(Para publicar o experimento no LangSmith usando o modelo simulado + NLI real, sem consumir créditos do OpenCode Go, passe `--modo-modelo simulado` no comando acima.)*
+
+### 2.5 Validar cada integração real isoladamente via `pytest`
+
+Cada serviço real possui um marcador dedicado para diagnóstico isolado:
+
+```powershell
+# 1. Validar chamada autenticada real ao OpenCode Go (exige OPENCODE_GO_API_KEY)
+.\.venv\Scripts\python.exe -m pytest -m opencode_go -v
+
+# 2. Validar chamada HTTP ao vivo na API pública openFDA Drug Label
+.\.venv\Scripts\python.exe -m pytest -m openfda -v
+
+# 3. Validar o índice FAISS integral de 4.174 trechos (exige CAMINHO_DO_INDICE_FAISS_INTEGRAL)
+.\.venv\Scripts\python.exe -m pytest -m faiss_integral -v
+
+# 4. Validar o modelo NLI mDeBERTa real em português (sustentação, contradição, neutralidade)
+$env:HF_HOME="saida/cache_huggingface"
+.\.venv\Scripts\python.exe -m pytest -m nli_real -v
+
+# 5. Validar publicação de dataset e experimento no LangSmith (exige LANGSMITH_API_KEY válida)
+.\.venv\Scripts\python.exe -m pytest -m langsmith -v
+```
+
+### 2.6 Rodar os cadernos com integrações reais
+
+- **Caderno 02 (openFDA ao vivo):** defina `$env:MODO_DA_API_EXTERNA="real"` antes de abrir o Jupyter para executar a consulta real à openFDA pelo agente.
+- **Caderno 04 (diagnóstico FAISS integral):** defina `$env:MODO_DO_INDICE_VETORIAL="integral"` e `$env:CAMINHO_DO_INDICE_FAISS_INTEGRAL="<caminho>"` para reproduzir o diagnóstico sobre os 4.174 trechos.
 
 ---
 
