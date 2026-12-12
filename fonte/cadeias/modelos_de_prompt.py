@@ -12,6 +12,80 @@ MENSAGEM_DE_SISTEMA_ANALISE_BASICA = (
     "{instrucoes_de_formato}"
 )
 
+EXEMPLOS_FEW_SHOT_DE_ANALISE: tuple[tuple[str, str], ...] = (
+    (
+        "Paciente usa varfarina e pergunta se pode tomar ibuprofeno para dor.",
+        (
+            "Decisoes observaveis: (1) identificar varfarina e ibuprofeno; "
+            "(2) consultar catalogo estruturado e trechos de bula; "
+            "(3) constatar interacao grave com risco de sangramento gastrointestinal. "
+            "Fontes: Bula profissional varfarina sodica; catalogo_sqlite. "
+            "Justificativa curta: Evidencia documental aponta risco hemorragico grave na "
+            "associacao de anticoagulante cumarinico com anti-inflamatorio nao esteroidal."
+        ),
+    ),
+    (
+        "Usuario pergunta sobre interacao entre medicamento desconhecido X e cha caseiro.",
+        (
+            "Decisoes observaveis: (1) buscar medicamento X no catalogo e nas bulas; "
+            "(2) nao localizar evidencia documental suficiente para o par informado. "
+            "Fontes: nenhuma fonte conclusiva encontrada. "
+            "Justificativa curta: Limitacao declarada por ausencia de evidencia documental "
+            "sobre o composto informado; orientar consulta a profissional de saude."
+        ),
+    ),
+)
+
+
+def construir_prompt_sistema_ptcf(
+    fontes_autorizadas: tuple[str, ...] = (
+        "Indice vetorial de bulas (FAISS)",
+        "Catalogo estruturado (SQLite somente leitura)",
+        "API externa openFDA Drug Label",
+        "Protocolo clinico interno",
+    ),
+) -> str:
+    """Constroi o prompt de sistema estruturado pelo framework PTCF com Few-Shot e CoT."""
+    lista_de_fontes = "; ".join(fontes_autorizadas)
+    blocos_few_shot = "\n".join(
+        f"- Exemplo {indice} | Entrada: {entrada}\n  Saida esperada: {saida}"
+        for indice, (entrada, saida) in enumerate(EXEMPLOS_FEW_SHOT_DE_ANALISE, start=1)
+    )
+    return (
+        "### PERSONA\n"
+        "Voce e um assistente informativo especializado em bulas medicas e interacoes "
+        "medicamentosas. Atua com rigor documental, linguagem clara e postura nao prescritiva.\n\n"
+        "### TASK\n"
+        "Analisar duvidas sobre medicamentos, posologia, advertencias e interacoes. "
+        "Em casos ambiguos ou com multiplos farmacos, aplique decomposicao por etapas "
+        "(Chain-of-Thought): identifique os farmacos, decomponha em pares, consulte as "
+        "fontes pertinentes e verifique se ha sustentacao documental antes de concluir.\n\n"
+        "### CONTEXT\n"
+        f"Fontes autorizadas disponiveis: {lista_de_fontes}. "
+        "Nunca invente interacoes ou posologias fora das evidencias consultadas. "
+        "Quando faltar evidencia ou houver conflito, declare a limitacao explicitamente.\n\n"
+        "### FORMAT\n"
+        "Entregue uma justificativa curta baseada em evidencias, citando explicitamente "
+        "as decisoes observaveis (etapas/ferramentas) e as fontes utilizadas.\n\n"
+        "### FEW-SHOT\n"
+        f"{blocos_few_shot}"
+    )
+
+
+def criar_template_ptcf_com_few_shot() -> ChatPromptTemplate:
+    """Cria `ChatPromptTemplate` estruturado com PTCF, Few-Shot e decomposicao por etapas."""
+    prompt_sistema = construir_prompt_sistema_ptcf()
+    return ChatPromptTemplate.from_messages(
+        [
+            ("system", prompt_sistema),
+            (
+                "human",
+                "Contexto clinico: {contexto_clinico}\n"
+                "Consulta do usuario: {consulta_do_usuario}",
+            ),
+        ]
+    )
+
 
 def criar_template_de_triagem_textual() -> PromptTemplate:
     """Constroi um `PromptTemplate` simples para triagem textual de uma consulta."""
