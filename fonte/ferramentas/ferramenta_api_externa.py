@@ -72,10 +72,13 @@ def extrair_secao_relevante_da_bula(registro: dict[str, Any]) -> tuple[str, str]
     """Extrai o nome da secao prioritaria e o primeiro trecho textual da resposta openFDA."""
     for secao in SECOES_PRIORITARIAS_OPENFDA:
         conteudo = registro.get(secao)
-        if isinstance(conteudo, list) and conteudo:
-            texto = " ".join(str(item).strip() for item in conteudo if str(item).strip())
-            if texto:
-                return secao, texto[:700]
+        if conteudo is None:
+            continue
+        if not isinstance(conteudo, list) or any(not isinstance(item, str) for item in conteudo):
+            raise ValueError("Secao da bula em formato inesperado.")
+        texto = " ".join(item.strip() for item in conteudo if item.strip())
+        if texto:
+            return secao, texto[:700]
     return "indisponivel", ""
 
 
@@ -153,7 +156,6 @@ class ClienteOpenFdaDrugLabel:
 
         try:
             corpo = resposta.json()
-            resultados = corpo.get("results", []) if isinstance(corpo, dict) else []
         except ValueError:
             return ResultadoDeConsultaDeFonte(
                 estado=EstadoDaConsulta.INDISPONIVEL,
@@ -162,7 +164,16 @@ class ClienteOpenFdaDrugLabel:
                 mensagem_de_diagnostico="Resposta da openFDA nao e JSON valido.",
             )
 
-        if not isinstance(resultados, list) or not resultados:
+        resultados = corpo.get("results") if isinstance(corpo, dict) else None
+        if not isinstance(resultados, list) or any(
+            not isinstance(registro, dict) or not registro for registro in resultados
+        ):
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                mensagem_de_diagnostico="Resposta da openFDA com resultados em formato inesperado.",
+            )
+        if not resultados:
             return ResultadoDeConsultaDeFonte(
                 estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
                 origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
@@ -173,7 +184,14 @@ class ClienteOpenFdaDrugLabel:
         primeiro = resultados[0]
         identificador = str(primeiro.get("id") or primeiro.get("set_id") or "sem-id")
         data_da_bula = str(primeiro.get("effective_time") or "data-nao-informada")
-        secao, trecho = extrair_secao_relevante_da_bula(primeiro)
+        try:
+            secao, trecho = extrair_secao_relevante_da_bula(primeiro)
+        except ValueError:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.INDISPONIVEL,
+                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                mensagem_de_diagnostico="Resposta da openFDA com secao da bula em formato inesperado.",
+            )
         if not trecho:
             return ResultadoDeConsultaDeFonte(
                 estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
@@ -206,7 +224,7 @@ class ClienteOpenFdaDrugLabel:
                 origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
                 mensagem_de_diagnostico="Nome do medicamento nao informado.",
             )
-        if self._modo_de_execucao == "simulado" and self._cliente_http is None:
+        if self._modo_de_execucao == "simulado":
             return self._consultar_simulado(termo)
 
         parametros = {

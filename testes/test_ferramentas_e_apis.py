@@ -93,6 +93,34 @@ def test_ferramentas_semanticas_funcionam_com_modelo_simulado() -> None:
 
 
 @pytest.mark.unitario
+@pytest.mark.parametrize("relato", ["Nao apresenta sangramento.", "Relata sangramento."])
+def test_classificacao_invalida_nao_deduz_gravidade_por_palavra(relato: str) -> None:
+    modelo = AdaptadorModeloSimulado(respostas_roteirizadas=["saida fora do esquema"])
+    _, ferramenta = construir_ferramentas_semanticas(modelo)
+
+    resultado = ClassificacaoDeGravidadeClinica.model_validate_json(
+        ferramenta.invoke({"relato_clinico": relato})
+    )
+
+    assert resultado.nivel_de_gravidade == NivelDeGravidade.INDETERMINADA
+
+
+@pytest.mark.unitario
+def test_cliente_openfda_no_modo_simulado_ignora_transporte_http_injetado() -> None:
+    def rejeitar_rede(_: httpx.Request) -> httpx.Response:
+        pytest.fail("O modo simulado nao deve executar uma requisicao HTTP.")
+
+    with httpx.Client(transport=httpx.MockTransport(rejeitar_rede)) as cliente_http:
+        cliente = ClienteOpenFdaDrugLabel(modo_de_execucao="simulado", cliente_http=cliente_http)
+        resultado = cliente.consultar_bula("varfarina")
+        ausente = cliente.consultar_bula("medicamento de teste desconhecido")
+
+    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert "(simulado)" in resultado.evidencias[0].referencia
+    assert ausente.estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+
+
+@pytest.mark.unitario
 def test_cliente_openfda_preserva_fonte_via_mock_transport() -> None:
     payload_valido = {
         "results": [
@@ -127,6 +155,15 @@ def test_cliente_openfda_preserva_fonte_via_mock_transport() -> None:
         (httpx.Response(429, json={"error": {"code": "RATE_LIMIT"}}), EstadoDaConsulta.INDISPONIVEL),
         (httpx.Response(503, json={"error": {"code": "SERVER_ERROR"}}), EstadoDaConsulta.INDISPONIVEL),
         (httpx.Response(200, content=b"nao-e-json"), EstadoDaConsulta.INDISPONIVEL),
+        (httpx.Response(200, json={}), EstadoDaConsulta.INDISPONIVEL),
+        (httpx.Response(200, json={"results": "invalido"}), EstadoDaConsulta.INDISPONIVEL),
+        (httpx.Response(200, json={"results": [None]}), EstadoDaConsulta.INDISPONIVEL),
+        (httpx.Response(200, json={"results": [{}]}), EstadoDaConsulta.INDISPONIVEL),
+        (
+            httpx.Response(200, json={"results": [{"id": "bula-teste", "warnings": [42]}]}),
+            EstadoDaConsulta.INDISPONIVEL,
+        ),
+        (httpx.Response(200, json={"results": []}), EstadoDaConsulta.AUSENCIA_DE_DADOS),
         (httpx.ReadTimeout("tempo esgotado"), EstadoDaConsulta.INDISPONIVEL),
     ],
 )
@@ -143,6 +180,32 @@ def test_cliente_openfda_distingue_ausencia_e_indisponibilidade(
 
     resultado = cliente.consultar_bula("varfarina")
     assert resultado.estado == estado_esperado
+    assert resultado.mensagem_de_diagnostico
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize(
+    ("corpo", "estado_esperado"),
+    [
+        (b"nao-e-json", EstadoDaConsulta.INDISPONIVEL),
+        (b"[]", EstadoDaConsulta.INDISPONIVEL),
+        (b"{}", EstadoDaConsulta.INDISPONIVEL),
+        (b'{"estado":"desconhecido"}', EstadoDaConsulta.INDISPONIVEL),
+        (b'{"estado":"dados_encontrados"}', EstadoDaConsulta.INDISPONIVEL),
+        (b'{"estado":"indisponivel"}', EstadoDaConsulta.INDISPONIVEL),
+        (b'{"estado":"ausencia_de_dados"}', EstadoDaConsulta.AUSENCIA_DE_DADOS),
+    ],
+)
+def test_cliente_interno_distingue_resposta_invalida_e_ausencia(
+    corpo: bytes, estado_esperado: EstadoDaConsulta
+) -> None:
+    transporte = httpx.MockTransport(lambda _: httpx.Response(200, content=corpo))
+    with httpx.Client(transport=transporte) as cliente_http:
+        cliente = ClienteHttpProtocoloInterno("http://127.0.0.1", cliente_http=cliente_http)
+        resultado = cliente.consultar_severidade("medicamento a", "medicamento b")
+
+    assert resultado.estado == estado_esperado
+    assert not resultado.evidencias
     assert resultado.mensagem_de_diagnostico
 
 

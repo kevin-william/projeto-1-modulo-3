@@ -104,15 +104,9 @@ def classificar_relato_de_forma_resiliente(
     except (json.JSONDecodeError, ValidationError, TypeError, ValueError):
         pass
 
-    texto_normalizado = normalizar_texto_de_medicamento(relato_clinico)
-    if any(termo in texto_normalizado for termo in ("hemorragia", "sangramento", "grave")):
-        return ClassificacaoDeGravidadeClinica(
-            nivel_de_gravidade=NivelDeGravidade.GRAVE,
-            justificativa_curta="Relato menciona sinal de risco clinico relevante (sangramento/grave).",
-        )
     return ClassificacaoDeGravidadeClinica(
         nivel_de_gravidade=NivelDeGravidade.INDETERMINADA,
-        justificativa_curta="Relato nao apresenta sinais suficientes para classificar gravidade.",
+        justificativa_curta="A resposta do modelo nao permitiu validar a gravidade do relato.",
     )
 
 

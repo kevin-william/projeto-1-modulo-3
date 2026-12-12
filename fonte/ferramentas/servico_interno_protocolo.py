@@ -13,6 +13,7 @@ from langchain_core.tools import BaseTool, tool
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
     EvidenciaDocumental,
+    NivelDeGravidade,
     OrigemDaEvidencia,
     ResultadoDeConsultaDeFonte,
 )
@@ -183,27 +184,48 @@ class ClienteHttpProtocoloInterno:
                 ),
             )
 
-        dados = resposta.json()
-        if dados.get("estado") != "dados_encontrados":
+        try:
+            dados = resposta.json()
+            estado = EstadoDaConsulta(dados["estado"])
+            if estado == EstadoDaConsulta.DADOS_ENCONTRADOS:
+                chave = dados["chave_canonica"]
+                proveniencia = dados["proveniencia"]
+                conduta = dados["conduta"]
+                gravidade = NivelDeGravidade(dados["nivel_de_gravidade"])
+                if not all(
+                    isinstance(campo, str) and campo.strip()
+                    for campo in (chave, proveniencia, conduta)
+                ):
+                    raise ValueError("Campos obrigatorios da regra sem texto.")
+        except (ValueError, KeyError, TypeError):
             return ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+                estado=EstadoDaConsulta.INDISPONIVEL,
                 origem=OrigemDaEvidencia.REGRA_INTERNA,
-                mensagem_de_diagnostico=str(
-                    dados.get("mensagem", "Informacao insuficiente no protocolo interno.")
-                ),
+                mensagem_de_diagnostico="Servico interno retornou uma resposta invalida.",
             )
 
-        chave = str(dados["chave_canonica"])
+        if estado != EstadoDaConsulta.DADOS_ENCONTRADOS:
+            mensagem = dados.get("mensagem")
+            if not isinstance(mensagem, str) or not mensagem.strip():
+                mensagem = (
+                    "Servico de protocolo interno indisponivel."
+                    if estado == EstadoDaConsulta.INDISPONIVEL
+                    else "Informacao insuficiente no protocolo interno."
+                )
+            return ResultadoDeConsultaDeFonte(
+                estado=estado,
+                origem=OrigemDaEvidencia.REGRA_INTERNA,
+                mensagem_de_diagnostico=mensagem,
+            )
+
         return ResultadoDeConsultaDeFonte(
             estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
             origem=OrigemDaEvidencia.REGRA_INTERNA,
             evidencias=[
                 EvidenciaDocumental(
                     identificador=f"protocolo-interno-{chave}",
-                    referencia=str(dados["proveniencia"]),
-                    trecho_ou_dado=(
-                        f"Gravidade {dados['nivel_de_gravidade']}: {dados['conduta']}"
-                    ),
+                    referencia=proveniencia,
+                    trecho_ou_dado=f"Gravidade {gravidade.value}: {conduta}",
                     origem=OrigemDaEvidencia.REGRA_INTERNA,
                 )
             ],
