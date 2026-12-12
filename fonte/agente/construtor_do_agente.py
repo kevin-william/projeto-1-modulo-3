@@ -1,0 +1,201 @@
+"""Construtor do agente ReAct moderno (`create_agent` + `MemorySaver` + middlewares)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelCallLimitMiddleware,
+    ModelRequest,
+    ToolErrorMiddleware,
+    wrap_model_call,
+)
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.errors import GraphRecursionError
+from pydantic import BaseModel, Field
+
+from fonte.cadeias.modelos_de_prompt import construir_prompt_sistema_ptcf
+from fonte.configuracao.protocolos_de_dominio import (
+    BuscadorVetorialDeBulas,
+    ClienteApiExternaDeBulas,
+    ClienteProtocoloInterno,
+    ConsultorSqlSeguro,
+)
+from fonte.ferramentas import (
+    construir_ferramenta_busca_vetorial,
+    construir_ferramenta_consulta_sql,
+    construir_ferramenta_openfda,
+    construir_ferramenta_protocolo_interno,
+    construir_ferramentas_semanticas,
+    obter_ferramentas_fixas,
+)
+from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
+
+
+class ResultadoDeExecucaoDoAgente(BaseModel):
+    """Resumo estruturado da execucao de um turno no agente ReAct."""
+
+    identificador_da_thread: str
+    resposta_final: str
+    ferramentas_acionadas: list[str] = Field(default_factory=list)
+    retornos_de_ferramentas: list[str] = Field(default_factory=list)
+    limite_de_passos_atingido: bool = False
+    mensagens_totais_no_estado: int = 0
+
+
+def construir_middleware_de_poda(
+    gerenciador_de_janela: GerenciadorDeJanelaComPoda,
+) -> AgentMiddleware[Any, Any]:
+    """Cria middleware que poda `request.messages` antes de cada chamada ao modelo."""
+
+    @wrap_model_call
+    def podar_janela_antes_do_modelo(request: ModelRequest, handler: Any) -> Any:
+        mensagens_originais = list(request.messages)
+        if request.system_message is not None:
+            mensagens_com_sistema = [request.system_message, *mensagens_originais]
+            podadas = gerenciador_de_janela.podar_mensagens_langchain(mensagens_com_sistema)
+            novas_mensagens = [m for m in podadas if m is not request.system_message]
+        else:
+            novas_mensagens = gerenciador_de_janela.podar_mensagens_langchain(mensagens_originais)
+        requisicao_podada = request.override(messages=novas_mensagens)
+        return handler(requisicao_podada)
+
+    return podar_janela_antes_do_modelo
+
+
+def construir_conjunto_de_ferramentas_do_agente(
+    modelo_de_linguagem: BaseChatModel,
+    cliente_api_externa: ClienteApiExternaDeBulas,
+    cliente_protocolo_interno: ClienteProtocoloInterno,
+    buscador_vetorial: BuscadorVetorialDeBulas,
+    consultor_sql: ConsultorSqlSeguro,
+) -> list[BaseTool]:
+    """Monta a lista completa de ferramentas do agente a partir das dependencias injetadas."""
+    return [
+        *obter_ferramentas_fixas(),
+        *construir_ferramentas_semanticas(modelo_de_linguagem),
+        construir_ferramenta_openfda(cliente_api_externa),
+        construir_ferramenta_protocolo_interno(cliente_protocolo_interno),
+        construir_ferramenta_busca_vetorial(buscador_vetorial),
+        construir_ferramenta_consulta_sql(consultor_sql),
+    ]
+
+
+def tratar_erro_de_ferramenta(erro: Exception, _requisicao: Any = None) -> str:
+    """Converte excecao de ferramenta em mensagem controlada para o modelo."""
+    return (
+        f"Erro controlado ao executar ferramenta ({type(erro).__name__}): {erro}. "
+        "Declare limitacao se nao houver fonte alternativa."
+    )
+
+
+def construir_agente_react(
+    modelo_de_linguagem: BaseChatModel,
+    ferramentas: Sequence[BaseTool],
+    prompt_de_sistema: str | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+    gerenciador_de_janela: GerenciadorDeJanelaComPoda | None = None,
+    limite_de_chamadas_ao_modelo: int = 6,
+) -> Any:
+    """Constroi o agente ReAct moderno (`create_agent` + `MemorySaver` + middlewares).
+
+    Equivalencia de rubrica (Aula 08): substitui o legado
+    `initialize_agent(..., AgentType.ZERO_SHOT_REACT_DESCRIPTION)` por grafo de estados
+    nativo com checkpointing em memoria e tratamento controlado de erros de ferramentas.
+    """
+    middlewares: list[AgentMiddleware[Any, Any]] = [
+        ToolErrorMiddleware(on_error=tratar_erro_de_ferramenta),
+        ModelCallLimitMiddleware(run_limit=limite_de_chamadas_ao_modelo, exit_behavior="end"),
+    ]
+    if gerenciador_de_janela is not None:
+        middlewares.append(construir_middleware_de_poda(gerenciador_de_janela))
+
+    return create_agent(
+        model=modelo_de_linguagem,
+        tools=list(ferramentas),
+        system_prompt=prompt_de_sistema or construir_prompt_sistema_ptcf(),
+        middleware=middlewares,
+        checkpointer=checkpointer if checkpointer is not None else MemorySaver(),
+    )
+
+
+def extrair_ferramentas_e_retornos_do_turno(
+    mensagens_novas: Sequence[BaseMessage],
+) -> tuple[list[str], list[str]]:
+    """Extrai nomes de ferramentas acionadas e seus retornos apenas do turno atual."""
+    ferramentas_acionadas: list[str] = []
+    retornos_de_ferramentas: list[str] = []
+    for mensagem in mensagens_novas:
+        if mensagem.type == "ai":
+            for chamada in getattr(mensagem, "tool_calls", []) or []:
+                nome = str(chamada.get("name", ""))
+                if nome:
+                    ferramentas_acionadas.append(nome)
+        elif mensagem.type == "tool":
+            conteudo = (
+                mensagem.content if isinstance(mensagem.content, str) else str(mensagem.content)
+            )
+            retornos_de_ferramentas.append(conteudo)
+    return ferramentas_acionadas, retornos_de_ferramentas
+
+
+def executar_consulta_no_agente(
+    agente: Any,
+    consulta_do_usuario: str,
+    identificador_da_thread: str = "thread_padrao",
+    registradores: Sequence[BaseCallbackHandler] | None = None,
+    limite_de_passos: int = 12,
+) -> ResultadoDeExecucaoDoAgente:
+    """Executa uma consulta no agente ReAct preservando estado por `thread_id` e limites."""
+    configuracao_execucao: dict[str, Any] = {
+        "configurable": {"thread_id": identificador_da_thread},
+        "recursion_limit": limite_de_passos,
+    }
+    if registradores:
+        configuracao_execucao["callbacks"] = list(registradores)
+
+    estado_anterior = agente.get_state({"configurable": {"thread_id": identificador_da_thread}})
+    quantidade_anterior = len(estado_anterior.values.get("messages", [])) if estado_anterior.values else 0
+
+    try:
+        estado_resultante = agente.invoke(
+            {"messages": [HumanMessage(content=consulta_do_usuario)]},
+            config=configuracao_execucao,
+        )
+    except GraphRecursionError:
+        return ResultadoDeExecucaoDoAgente(
+            identificador_da_thread=identificador_da_thread,
+            resposta_final=(
+                "Execucao encerrada de forma controlada ao atingir o limite de passos do agente."
+            ),
+            limite_de_passos_atingido=True,
+            mensagens_totais_no_estado=quantidade_anterior,
+        )
+
+    mensagens = list(estado_resultante.get("messages", []))
+    mensagens_do_turno = mensagens[quantidade_anterior:]
+    ferramentas, retornos = extrair_ferramentas_e_retornos_do_turno(mensagens_do_turno)
+    ultima_mensagem = mensagens[-1] if mensagens else None
+    resposta_final = (
+        ultima_mensagem.content
+        if ultima_mensagem is not None and isinstance(ultima_mensagem.content, str)
+        else str(ultima_mensagem.content if ultima_mensagem is not None else "")
+    )
+    limite_atingido = "model call limit" in resposta_final.lower()
+
+    return ResultadoDeExecucaoDoAgente(
+        identificador_da_thread=identificador_da_thread,
+        resposta_final=resposta_final,
+        ferramentas_acionadas=ferramentas,
+        retornos_de_ferramentas=retornos,
+        limite_de_passos_atingido=limite_atingido,
+        mensagens_totais_no_estado=len(mensagens),
+    )

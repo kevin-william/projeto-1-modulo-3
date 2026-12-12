@@ -45,7 +45,10 @@ Copy-Item .env.example .env
 - `fonte/ferramentas/`: ferramentas determinísticas (`ferramentas_fixas.py`), ferramentas semânticas (`ferramentas_semanticas.py`), cliente da API pública **openFDA Drug Label** (`ferramenta_api_externa.py`), serviço HTTP interno em loopback (`servico_interno_protocolo.py`), **Text-to-Query** seguro somente leitura em SQLite com `set_authorizer` (`ferramenta_consulta_sql.py`), busca vetorial FAISS sobre acervo existente ou amostra portátil (`ferramenta_busca_vetorial.py`) e transformação de consulta Multi-Query (`transformador_de_consulta.py`).
 - `cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb`: caderno executável da Competência 4 (catálogo de ferramentas, APIs, Text-to-SQL e diagnóstico antes/depois no índice FAISS).
 - `dados/amostra_bulas/` e `dados/indice_vetorial_amostra/`: amostra portátil reproduzível via `scripts/gerar_amostra_portatil_faiss.py`.
+- `fonte/agente/`: construtor do agente ReAct moderno (`create_agent`, `MemorySaver`, `ToolErrorMiddleware`, `ModelCallLimitMiddleware` e poda por `@wrap_model_call`).
+- `fonte/memoria/`: gerenciador de janela com `trim_messages` preservando mensagens de sistema e pares `tool_call`/`ToolMessage`.
 - `cadernos/01_cadeia_executavel_mvp.ipynb`: caderno executável da Competência 1 (anatomia, maturidade, planejamento hierárquico, templates, JSON e LCEL vs `@chain`).
+- `cadernos/02_agente_react_ferramentas_confiabilidade.ipynb`: caderno executável da Competência 2 (orquestradores, ReAct moderno, chains compostas/roteador, chamada real à openFDA, PTCF e confiabilidade).
 - `scripts/inicializar_banco_de_dados.py`: criação idempotente das tabelas `medicamentos`, `interacoes_registradas`, `perfis_de_pacientes`, `medicamentos_do_paciente` e `historico_de_conversas` com proveniência explícita.
 - `testes/`: suíte automatizada com `pytest`; `testes/dubles/` reúne dublês tipados em memória dos protocolos.
 
