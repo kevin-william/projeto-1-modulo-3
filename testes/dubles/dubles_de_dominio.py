@@ -1,4 +1,4 @@
-﻿"""Dubles tipados em memoria para os nove protocolos de dominio.
+"""Dubles tipados em memoria para os nove protocolos de dominio.
 
 Cada Duble implementa o mesmo contrato usado em producao, registra as chamadas recebidas
 e devolve respostas fixas, permitindo testar um bloco sem os demais.
@@ -91,6 +91,7 @@ class DubleDeGerenciadorDeJanelaDeContexto:
 class DubleDeRepositorioDeSessoes:
     def __init__(self) -> None:
         self.turnos: dict[tuple[str, str, str], list[MensagemDaConversa]] = {}
+        self.memoria_pendente: dict[tuple[str, str, str], dict[str, RegistroDeMemoria]] = {}
 
     def registrar_turno(
         self,
@@ -98,9 +99,31 @@ class DubleDeRepositorioDeSessoes:
         identificador_da_sessao: str,
         identificador_do_turno: str,
         mensagens: Sequence[MensagemDaConversa],
+        memorias_pendentes: Sequence[RegistroDeMemoria] = (),
     ) -> None:
         chave = (identificador_do_perfil, identificador_da_sessao, identificador_do_turno)
-        self.turnos.setdefault(chave, list(mensagens))
+        if chave in self.turnos:
+            if self.turnos[chave] != list(mensagens):
+                raise ValueError("Identificador de turno ja utilizado com outro conteudo.")
+            return
+        self.turnos[chave] = list(mensagens)
+        self.memoria_pendente[chave] = {
+            memoria.identificador: memoria.model_copy(
+                update={"ordem_de_confirmacao": len(self.turnos)}
+            )
+            for memoria in memorias_pendentes
+        }
+
+    def buscar_turno(self, perfil: str, sessao: str, turno: str) -> list[MensagemDaConversa]:
+        return list(self.turnos.get((perfil, sessao, turno), []))
+
+    def listar_memorias_pendentes(
+        self, perfil: str, sessao: str, turno: str
+    ) -> list[RegistroDeMemoria]:
+        return list(self.memoria_pendente.get((perfil, sessao, turno), {}).values())
+
+    def confirmar_memoria(self, perfil: str, sessao: str, turno: str, identificador: str) -> None:
+        self.memoria_pendente.get((perfil, sessao, turno), {}).pop(identificador, None)
 
     def listar_mensagens(
         self, identificador_do_perfil: str, identificador_da_sessao: str
@@ -117,6 +140,14 @@ class DubleDeRepositorioDeMemoriaDeLongoPrazo:
         self.registros: list[RegistroDeMemoria] = []
 
     def registrar_memoria(self, registro: RegistroDeMemoria) -> None:
+        for indice, anterior in enumerate(self.registros):
+            if (
+                anterior.identificador_do_perfil == registro.identificador_do_perfil
+                and anterior.identificador == registro.identificador
+            ):
+                if registro.ordem_de_confirmacao >= anterior.ordem_de_confirmacao:
+                    self.registros[indice] = registro
+                return
         self.registros.append(registro)
 
     def recuperar_memorias(

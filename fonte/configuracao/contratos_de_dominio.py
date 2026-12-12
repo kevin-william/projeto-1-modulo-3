@@ -85,6 +85,7 @@ class RegistroDeMemoria(BaseModel):
     tipo: TipoDeMemoria
     conteudo: str = Field(..., min_length=1)
     origem: str = ""
+    ordem_de_confirmacao: int = Field(default=0, ge=0)
 
 
 class EvidenciaDocumental(BaseModel):

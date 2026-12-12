@@ -10,6 +10,16 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeVerificacaoFactual,
 )
 
+NEGACAO_EXPLICITA = re.compile(r"\b(?:não|nao|nunca)\b", re.IGNORECASE)
+
+
+def normalizar_frase(texto: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", texto.casefold()).split())
+
+
+def retirar_negacao(texto: str) -> str:
+    return " ".join(NEGACAO_EXPLICITA.sub(" ", texto).split())
+
 
 class EstrategiaDeInferencia(Protocol):
     nome: str
@@ -19,18 +29,22 @@ class EstrategiaDeInferencia(Protocol):
 
 
 class InferenciaDeterministica:
-    """Duble conservador: igualdade literal, ou mesma frase com negacao explicita."""
+    """Duble conservador para frases iguais ou com uma negacao explicita."""
     nome = "deterministico-simulado"
-    revisao = "1"
+    revisao = "2"
 
     def classificar(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
-        normalizar = lambda texto: re.sub(r"[^\w\s]", "", texto.lower()).strip()
-        trecho, afirmacao = normalizar(premissa), normalizar(hipotese)
-        if afirmacao and afirmacao in trecho:
-            return ClassificacaoFactual.SUSTENTACAO, 1.0
-        sem_negacao = lambda texto: re.sub(r"\b(não|nao|nunca)\s+", "", texto)
-        if sem_negacao(trecho) == sem_negacao(afirmacao) and trecho != afirmacao:
+        afirmacao = normalizar_frase(hipotese)
+        base_da_afirmacao = retirar_negacao(afirmacao)
+        partes = [normalizar_frase(parte) for parte in re.split(r"[.!?;\n]+", premissa)]
+        if base_da_afirmacao and any(
+            retirar_negacao(parte) == base_da_afirmacao
+            and bool(NEGACAO_EXPLICITA.search(parte)) != bool(NEGACAO_EXPLICITA.search(afirmacao))
+            for parte in partes
+        ):
             return ClassificacaoFactual.CONTRADICAO, 1.0
+        if afirmacao and afirmacao in partes:
+            return ClassificacaoFactual.SUSTENTACAO, 1.0
         return ClassificacaoFactual.NEUTRALIDADE, 1.0
 
 

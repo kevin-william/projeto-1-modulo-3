@@ -3,8 +3,11 @@ from langchain_core.messages import AIMessage, ToolMessage
 from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
 from fonte.configuracao.contratos_de_dominio import (ClassificacaoFactual, EstadoDaConsulta, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte, TipoDeMemoria)
 from fonte.configuracao.configuracao_do_sistema import MODELO_PADRAO_DE_INFERENCIA_NATURAL, REVISAO_PADRAO_DE_INFERENCIA_NATURAL
+from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
+from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
 from fonte.verificacao.verificador_factual import InferenciaDeterministica, InferenciaPorModelo, VerificadorFactualPorInferencia
 from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
+from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
 from testes.dubles.dubles_de_dominio import DubleDeRepositorioDeSessoes, DubleDeRepositorioDeMemoriaDeLongoPrazo, DubleDeGerenciadorDeJanelaDeContexto, DubleDeVerificadorFactual, DubleDeValidadorDeCoerencia
 
 
@@ -23,6 +26,39 @@ def test_inferencia_deterministica_e_conflito():
 def test_coerencia_detecta_negacao_e_risco():
     resultado = ValidadorDeCoerenciaLogica().validar("Não há interação. Existe risco grave de sangramento.", [])
     assert not resultado.coerente
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize(
+    ("premissa", "hipotese", "esperado"),
+    [
+        ("Nunca foi confirmado.", "Foi confirmado.", ClassificacaoFactual.CONTRADICAO),
+        ("Foi confirmado.", "Nunca foi confirmado.", ClassificacaoFactual.CONTRADICAO),
+        ("Nunca foi confirmado.", "Nunca foi confirmado.", ClassificacaoFactual.SUSTENTACAO),
+        ("Foi confirmado. Nunca foi confirmado.", "Foi confirmado.", ClassificacaoFactual.CONTRADICAO),
+        ("Foi confirmado em parte.", "Foi confirmado.", ClassificacaoFactual.NEUTRALIDADE),
+    ],
+)
+def test_inferencia_deterministica_respeita_negacao_e_limites_da_frase(
+    premissa: str, hipotese: str, esperado: ClassificacaoFactual
+) -> None:
+    assert InferenciaDeterministica().classificar(premissa, hipotese)[0] == esperado
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize(
+    ("resposta", "coerente"),
+    [
+        ("Não há risco grave.", True),
+        ("Sem risco grave. O relato segue em análise.", True),
+        ("Não há interação e há risco grave de sangramento.", False),
+        ("Não há interação, mas existe risco grave de sangramento.", False),
+    ],
+)
+def test_coerencia_distingue_risco_negado_de_risco_afirmado(
+    resposta: str, coerente: bool
+) -> None:
+    assert ValidadorDeCoerenciaLogica().validar(resposta, []).coerente is coerente
 
 
 class AgenteComEvidencia:
@@ -49,6 +85,57 @@ def test_exibicao_e_promocao(classificacao, incluir, aprovado):
     assert (resposta == "O medicamento causa sangramento.") == aprovado
     assert any(r.tipo == TipoDeMemoria.EPISODICA for r in memoria.registros) == aprovado
     assert sessoes.listar_mensagens("perfil", "sessao")[-1].conteudo == resposta
+
+
+@pytest.mark.integracao_local
+@pytest.mark.parametrize("falhar_depois_de_gravar", [False, True])
+def test_retentativa_repara_promocao_sem_executar_agente_novamente(
+    tmp_path, falhar_depois_de_gravar
+):
+    class AgenteContabilizado(AgenteComEvidencia):
+        chamadas = 0
+
+        def invoke(self, entrada, config):
+            self.chamadas += 1
+            return super().invoke(entrada, config)
+
+    class MemoriaComFalha(MemoriaDeLongoPrazoSqlite):
+        def registrar_memoria(self, registro):
+            if falhar_depois_de_gravar:
+                super().registrar_memoria(registro)
+            raise RuntimeError("falha simulada na promocao")
+
+    banco = inicializar_banco_de_dados(tmp_path / "pendencias.sqlite3")
+    agente = AgenteContabilizado()
+    verificadores = {
+        "verificador_factual": DubleDeVerificadorFactual(),
+        "validador_de_coerencia": DubleDeValidadorDeCoerencia(),
+    }
+    sessoes = RepositorioDeSessoesSqlite(banco)
+    fluxo = OrquestradorDeConversa(
+        sessoes, MemoriaComFalha(banco), DubleDeGerenciadorDeJanelaDeContexto(), agente,
+        **verificadores,
+    )
+    chave = ("perfil_sintetico_ana", "sessao", "1")
+    consulta = "Pergunta de teste"
+    with pytest.raises(RuntimeError, match="falha simulada"):
+        fluxo.conversar(*chave, consulta)
+    assert len(sessoes.buscar_turno(*chave)) == 2
+    assert len(sessoes.listar_memorias_pendentes(*chave)) == 1
+
+    sessoes = RepositorioDeSessoesSqlite(banco)
+    memoria = MemoriaDeLongoPrazoSqlite(banco)
+    retomado = OrquestradorDeConversa(
+        sessoes, memoria, DubleDeGerenciadorDeJanelaDeContexto(), agente, **verificadores,
+    )
+    assert retomado.conversar(*chave, consulta) == sessoes.buscar_turno(*chave)[1].conteudo
+    assert agente.chamadas == 1
+    assert sessoes.listar_memorias_pendentes(*chave) == []
+    episodios = [
+        registro for registro in memoria.recuperar_memorias(chave[0], consulta, 10)
+        if registro.tipo == TipoDeMemoria.EPISODICA
+    ]
+    assert len(episodios) == 1
 
 
 @pytest.mark.integracao_real

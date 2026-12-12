@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 from langchain_core.messages import AIMessage
 from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
@@ -59,6 +61,86 @@ def test_retomada_e_isolamento_sqlite(tmp_path):
     assert not memoria.recuperar_memorias("perfil_sintetico_carlos", "varfarina", 5)
     assert memoria.recuperar_memorias("perfil_sintetico_ana", "varfarina", 5)[0].origem.startswith("usuario:")
     assert len(sessoes.listar_mensagens("perfil_sintetico_ana", "igual")) == 4
+
+
+@pytest.mark.integracao_local
+def test_memoria_substitui_fato_e_nao_registra_pergunta(tmp_path):
+    caminho = inicializar_banco_de_dados(tmp_path / "fatos.sqlite3")
+    memoria = MemoriaDeLongoPrazoSqlite(caminho)
+    agente = AgenteDuble()
+    fluxo = OrquestradorDeConversa(
+        RepositorioDeSessoesSqlite(caminho), memoria, GerenciadorDeJanelaComPoda(), agente
+    )
+    perfil = "perfil_sintetico_ana"
+    inicial = (perfil, "sessao-1", "1", "Uso varfarina e tenho alergia a dipirona.")
+    fluxo.conversar(*inicial)
+    fluxo.conversar(perfil, "sessao-1", "2", "Não uso mais varfarina.")
+    fluxo.conversar(perfil, "sessao-1", "3", "Eu posso usar ibuprofeno?")
+    fluxo.conversar(perfil, "sessao-1", "4", "Uso ibuprofeno?")
+    fluxo.conversar(*inicial)
+    fluxo.conversar(perfil, "sessao-2", "1", "Qual é minha declaração anterior?")
+
+    recuperadas = memoria.recuperar_memorias(perfil, "varfarina dipirona ibuprofeno", 10)
+    assert {memoria.conteudo for memoria in recuperadas} == {
+        "Uso negado: varfarina.", "Alergia declarada: dipirona.",
+    }
+    contexto = [m.content for m in agente.chamadas[-1][0]["messages"] if m.type == "system"]
+    assert "Uso negado: varfarina." in " ".join(contexto)
+    assert "Uso declarado: varfarina." not in " ".join(contexto)
+
+
+@pytest.mark.integracao_local
+def test_memorias_legadas_sao_consolidadas_sem_apagar_episodios(tmp_path):
+    caminho = tmp_path / "legado.sqlite3"
+    conexao = sqlite3.connect(caminho)
+    try:
+        conexao.execute("""CREATE TABLE memorias_coala (
+            perfil TEXT, identificador TEXT, tipo TEXT, conteudo TEXT, origem TEXT,
+            PRIMARY KEY (perfil, identificador)
+        )""")
+        conexao.executemany("INSERT INTO memorias_coala VALUES (?, ?, ?, ?, ?)", [
+            ("ana", "1", "semantica", "Uso varfarina.", "usuario:s:1"),
+            ("ana", "2", "semantica", "Não uso mais varfarina.", "usuario:s:2"),
+            ("ana", "3", "semantica", "Eu posso usar ibuprofeno?", "usuario:s:3"),
+            ("ana", "4", "episodica", "Episódio verificado.", "verificacao:teste"),
+        ])
+        conexao.commit()
+    finally:
+        conexao.close()
+
+    memoria = MemoriaDeLongoPrazoSqlite(caminho)
+
+    assert {item.conteudo for item in memoria.recuperar_memorias("ana", "varfarina", 10)} == {
+        "Uso negado: varfarina.", "Episódio verificado.",
+    }
+
+
+@pytest.mark.integracao_local
+def test_retentativa_de_memoria_pendente_respeita_correcao_mais_recente(tmp_path):
+    class MemoriaComPrimeiraGravacaoIndisponivel(MemoriaDeLongoPrazoSqlite):
+        falhar = True
+
+        def registrar_memoria(self, registro):
+            if self.falhar:
+                self.falhar = False
+                raise RuntimeError("Falha simulada")
+            super().registrar_memoria(registro)
+
+    caminho = inicializar_banco_de_dados(tmp_path / "ordem.sqlite3")
+    sessoes = RepositorioDeSessoesSqlite(caminho)
+    memoria = MemoriaComPrimeiraGravacaoIndisponivel(caminho)
+    fluxo = OrquestradorDeConversa(sessoes, memoria, GerenciadorDeJanelaComPoda(), AgenteDuble())
+    perfil = "perfil_sintetico_ana"
+    primeiro_turno = (perfil, "sessao-antiga", "1")
+    with pytest.raises(RuntimeError, match="Falha simulada"):
+        fluxo.conversar(*primeiro_turno, "Uso varfarina.")
+
+    fluxo.conversar(perfil, "sessao-nova", "1", "Não uso mais varfarina.")
+    fluxo.conversar(*primeiro_turno, "Uso varfarina.")
+
+    assert sessoes.listar_memorias_pendentes(*primeiro_turno) == []
+    recuperadas = memoria.recuperar_memorias(perfil, "varfarina", 5)
+    assert [registro.conteudo for registro in recuperadas] == ["Uso negado: varfarina."]
 
 
 def test_intencao_e_resumo():

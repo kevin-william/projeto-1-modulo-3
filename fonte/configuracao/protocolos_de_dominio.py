@@ -70,6 +70,23 @@ class RepositorioDeSessoes(Protocol):
         identificador_da_sessao: str,
         identificador_do_turno: str,
         mensagens: Sequence[MensagemDaConversa],
+        memorias_pendentes: Sequence[RegistroDeMemoria] = (),
+    ) -> None: ...
+
+    def buscar_turno(
+        self, identificador_do_perfil: str, identificador_da_sessao: str, identificador_do_turno: str
+    ) -> list[MensagemDaConversa]: ...
+
+    def listar_memorias_pendentes(
+        self, identificador_do_perfil: str, identificador_da_sessao: str, identificador_do_turno: str
+    ) -> list[RegistroDeMemoria]: ...
+
+    def confirmar_memoria(
+        self,
+        identificador_do_perfil: str,
+        identificador_da_sessao: str,
+        identificador_do_turno: str,
+        identificador_da_memoria: str,
     ) -> None: ...
 
     def listar_mensagens(
