@@ -7,11 +7,12 @@ from pydantic import BaseModel, Field
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
     EvidenciaDocumental,
-    OrigemDaEvidencia,
     ResultadoDeConsultaDeFonte,
 )
 from fonte.configuracao.protocolos_de_dominio import BuscadorVetorialDeBulas
 from fonte.ferramentas.ferramentas_fixas import normalizar_texto_de_medicamento
+
+CONSTANTE_DE_FUSAO_POR_POSICAO = 60
 
 EXPANSOES_CLINICAS_PARA_TERMOS_LEIGOS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
@@ -63,7 +64,7 @@ def transformar_consulta_clinica(consulta_original: str) -> ResultadoDeTransform
         consultas_multi_query.append(consulta_reescrita)
         if len(hipoteses) >= 2:
             consultas_multi_query.append(
-                f"interacao medicamentosa {' '.join(hipoteses[:4])}"
+                f"{consulta_limpa} interacao medicamentosa {' '.join(hipoteses[:4])}"
             )
 
     return ResultadoDeTransformacaoDeConsulta(
@@ -78,35 +79,48 @@ def buscar_com_transformacao_de_consulta(
     consulta_original: str,
     quantidade_de_resultados: int = 4,
 ) -> tuple[ResultadoDeConsultaDeFonte, ResultadoDeTransformacaoDeConsulta]:
-    """Executa Multi-Query sobre `buscador`, preservando a consulta original e deduplicando."""
+    """Combina os rankings por posicao reciproca, preservando a consulta original."""
     transformacao = transformar_consulta_clinica(consulta_original)
+    if len(transformacao.consultas_multi_query) <= 1 or quantidade_de_resultados <= 0:
+        resultado = buscador.buscar_trechos(consulta_original, quantidade_de_resultados)
+        return resultado, transformacao
+
     evidencias_por_id: dict[str, EvidenciaDocumental] = {}
-    origem_observada = OrigemDaEvidencia.AMOSTRA_PORTATIL
+    pontuacoes_por_id: dict[str, float] = {}
+    resultados: list[ResultadoDeConsultaDeFonte] = []
 
     for consulta in transformacao.consultas_multi_query:
         resultado = buscador.buscar_trechos(consulta, quantidade_de_resultados)
-        origem_observada = resultado.origem
-        for evidencia in resultado.evidencias:
-            if evidencia.identificador not in evidencias_por_id:
-                evidencias_por_id[evidencia.identificador] = evidencia
+        resultados.append(resultado)
+        identificadores_da_variante: set[str] = set()
+        for posicao, evidencia in enumerate(resultado.evidencias, start=1):
+            identificador = evidencia.identificador
+            if identificador in identificadores_da_variante:
+                continue
+            identificadores_da_variante.add(identificador)
+            evidencias_por_id.setdefault(identificador, evidencia)
+            pontuacoes_por_id[identificador] = (
+                pontuacoes_por_id.get(identificador, 0.0)
+                + 1 / (CONSTANTE_DE_FUSAO_POR_POSICAO + posicao)
+            )
 
-    evidencias_finais = list(evidencias_por_id.values())[:quantidade_de_resultados]
-    if not evidencias_finais:
-        return (
-            ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
-                origem=origem_observada,
-                evidencias=[],
-                mensagem_de_diagnostico="Nenhuma evidencia recuperada mesmo apos transformacao.",
-            ),
-            transformacao,
-        )
+    if not evidencias_por_id:
+        for resultado in resultados:
+            if resultado.estado == EstadoDaConsulta.INDISPONIVEL:
+                return resultado, transformacao
+        return resultados[0], transformacao
 
+    identificadores_ordenados = sorted(
+        pontuacoes_por_id, key=pontuacoes_por_id.__getitem__, reverse=True
+    )
     return (
         ResultadoDeConsultaDeFonte(
             estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
-            origem=origem_observada,
-            evidencias=evidencias_finais,
+            origem=resultados[0].origem,
+            evidencias=[
+                evidencias_por_id[identificador]
+                for identificador in identificadores_ordenados[:quantidade_de_resultados]
+            ],
         ),
         transformacao,
     )

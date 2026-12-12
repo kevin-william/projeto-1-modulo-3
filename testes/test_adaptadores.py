@@ -1,4 +1,4 @@
-﻿"""Testes dos adaptadores de modelo, da fabrica, do vetorizador e dos protocolos de dominio."""
+"""Testes dos adaptadores de modelo, da fabrica, do vetorizador e dos protocolos de dominio."""
 
 from __future__ import annotations
 
@@ -138,7 +138,7 @@ def test_modelo_simulado_com_ferramenta_solicita_chamada_e_responde_apos_resulta
     assert len(primeira.tool_calls) == 1
     chamada = primeira.tool_calls[0]
     assert chamada["name"] == "consultar_bula_de_teste"
-    assert chamada["args"] == {"nome_do_medicamento": "Consulte a bula de varfarina"}
+    assert chamada["args"] == {"nome_do_medicamento": "varfarina"}
 
     resultado = ToolMessage(
         content="bula de varfarina", tool_call_id=chamada["id"], name=chamada["name"]

@@ -25,6 +25,7 @@ from fonte.ferramentas import (
     construir_ferramenta_consulta_sql,
     transformar_consulta_clinica,
 )
+from fonte.ferramentas.ferramenta_consulta_sql import traduzir_pergunta_para_sql_seguro
 from scripts.gerar_amostra_portatil_faiss import gerar_indice_amostra_portatil
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
 from testes.dubles.dubles_de_dominio import (
@@ -48,6 +49,45 @@ def test_consultor_sql_executa_select_autorizado_em_tabelas_permitidas(tmp_path:
     assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
     assert resultado.origem == OrigemDaEvidencia.CATALOGO_SQLITE
     assert "sangramento" in resultado.evidencias[0].trecho_ou_dado.lower()
+
+
+@pytest.mark.integracao_local
+def test_consultor_gera_sql_parametrizado_a_partir_de_filtros_do_modelo(tmp_path: Path) -> None:
+    resposta = json.dumps({
+        "tabela": "interacoes_registradas",
+        "medicamento": "etoricoxibe",
+        "nivel_de_gravidade": "moderada",
+    })
+    pergunta = "Quais interacoes moderadas aparecem no catalogo?"
+    modelo = AdaptadorModeloSimulado(respostas_roteirizadas=[resposta])
+
+    consulta, parametros = traduzir_pergunta_para_sql_seguro(pergunta, modelo)
+
+    assert consulta.count("?") == 3
+    assert "etoricoxibe" not in consulta and "moderada" not in consulta
+    assert parametros == ("etoricoxibe", "etoricoxibe", "moderada")
+
+    banco = inicializar_banco_de_dados(tmp_path / "banco_filtros.sqlite3")
+    consultor = ConsultorSqlSeguroEmSqlite(banco, modelo_de_linguagem=modelo)
+    resultado = consultor.consultar_dados_estruturados(pergunta)
+    linhas = [json.loads(evidencia.trecho_ou_dado) for evidencia in resultado.evidencias]
+    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert linhas
+    assert all(linha["nivel_de_gravidade"] == "moderada" for linha in linhas)
+    assert all("etoricoxibe" in linha["chave_canonica_do_par"] for linha in linhas)
+
+
+@pytest.mark.unitario
+def test_tradutor_ignora_sql_textual_em_resposta_do_modelo() -> None:
+    sql_textual = "SELECT nome_padronizado FROM medicamentos"
+    modelo = AdaptadorModeloSimulado(respostas_roteirizadas=[sql_textual])
+
+    consulta, parametros = traduzir_pergunta_para_sql_seguro("Liste o catalogo", modelo)
+
+    assert modelo.posicao_na_roteirizacao == 1
+    assert consulta != sql_textual
+    assert "principio_ativo" in consulta
+    assert parametros == ()
 
 
 @pytest.mark.integracao_local
@@ -145,6 +185,24 @@ def test_buscador_faiss_falha_sem_fallback_silencioso_e_rejeita_indice_incompati
 
 
 @pytest.mark.integracao_local
+@pytest.mark.parametrize("alteracao", [None, {"posicao_faiss": 0}, {"texto": ""}])
+def test_buscador_faiss_rejeita_metadados_invalidos_depois_do_primeiro_registro(
+    tmp_path: Path, alteracao: dict | None
+) -> None:
+    amostra = Path("dados/indice_vetorial_amostra")
+    for arquivo in ("amostra_bulas.faiss", "amostra_bulas_chunks.json"):
+        (tmp_path / arquivo).write_bytes((amostra / arquivo).read_bytes())
+    metadados = tmp_path / "amostra_bulas_chunks.json"
+    dados = json.loads(metadados.read_text(encoding="utf-8"))
+    trechos = dados["chunks"] if isinstance(dados, dict) else dados
+    trechos[1] = None if alteracao is None else {**trechos[1], **alteracao}
+    metadados.write_text(json.dumps(dados), encoding="utf-8")
+
+    with pytest.raises(ErroDeIndiceVetorial, match="posicao 1"):
+        BuscadorVetorialFaiss(tmp_path)
+
+
+@pytest.mark.integracao_local
 def test_transformacao_de_consulta_preserva_original_e_melhora_recuperacao() -> None:
     consulta_leiga = "remedio para afinar o sangue e dor no joelho"
     transformacao = transformar_consulta_clinica(consulta_leiga)
@@ -153,6 +211,7 @@ def test_transformacao_de_consulta_preserva_original_e_melhora_recuperacao() -> 
     assert "anticoagulante" in transformacao.hipoteses_de_busca
     assert "varfarina" in transformacao.hipoteses_de_busca
     assert len(transformacao.consultas_multi_query) >= 2
+    assert all(consulta_leiga in consulta for consulta in transformacao.consultas_multi_query)
 
     buscador = BuscadorVetorialFaiss(
         diretorio_do_indice=Path("dados/indice_vetorial_amostra"),
@@ -170,6 +229,10 @@ def test_transformacao_de_consulta_preserva_original_e_melhora_recuperacao() -> 
         )
 
     assert contar_acertos(depois) > contar_acertos(antes)
+    saida_da_ferramenta = construir_ferramenta_busca_vetorial(buscador).invoke(
+        {"consulta": consulta_leiga, "quantidade_de_resultados": 5}
+    )
+    assert ResultadoDeConsultaDeFonte.model_validate_json(saida_da_ferramenta) == depois
 
 
 @pytest.mark.unitario
@@ -211,6 +274,20 @@ def test_buscador_faiss_consulta_acervo_integral_existente() -> None:
     resultado = buscador.buscar_trechos("omeprazol clopidogrel CYP2C19", 3)
     assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
     assert resultado.origem == OrigemDaEvidencia.ACERVO_INTEGRAL
+
+    consulta = "remedio para afinar o sangue e dor no joelho"
+    antes = buscador.buscar_trechos(consulta, 5)
+    depois, _ = buscar_com_transformacao_de_consulta(buscador, consulta, 5)
+    termos = ("varfarina", "etoricoxibe", "ibuprofeno", "anticoagul", "hemorrag")
+
+    def contar_acertos(resultados: ResultadoDeConsultaDeFonte) -> int:
+        return sum(
+            any(termo in f"{evidencia.referencia} {evidencia.trecho_ou_dado}".lower() for termo in termos)
+            for evidencia in resultados.evidencias
+        )
+
+    assert len(antes.evidencias) == len(depois.evidencias) == 5
+    assert contar_acertos(depois) > contar_acertos(antes)
 
 
 @pytest.mark.integracao_local

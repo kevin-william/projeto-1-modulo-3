@@ -7,15 +7,17 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Self
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool, tool
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
     EvidenciaDocumental,
+    NivelDeGravidade,
     OrigemDaEvidencia,
     ResultadoDeConsultaDeFonte,
 )
@@ -40,11 +42,66 @@ MEDICAMENTOS_CONSULTAVEIS: tuple[str, ...] = (
     "losartana",
 )
 
-ESQUEMA_AUTORIZADO_PARA_MODELO = """
-Tabelas autorizadas (somente leitura):
-1. medicamentos(nome_padronizado, principio_ativo, classe_terapeutica, via_de_administracao, referencia_da_bula)
-2. interacoes_registradas(chave_canonica_do_par, medicamento_origem, medicamento_destino, nivel_de_gravidade, resumo_clinico, referencia_da_fonte, trecho_de_sustentacao)
-""".strip()
+SELECAO_DE_INTERACOES = (
+    "SELECT chave_canonica_do_par, medicamento_origem, medicamento_destino, "
+    "nivel_de_gravidade, resumo_clinico, referencia_da_fonte, trecho_de_sustentacao "
+    "FROM interacoes_registradas"
+)
+SELECAO_DE_MEDICAMENTOS = (
+    "SELECT nome_padronizado, principio_ativo, classe_terapeutica, via_de_administracao, "
+    "referencia_da_bula FROM medicamentos"
+)
+
+
+class FiltrosDaConsultaEstruturada(BaseModel):
+    """Filtros do catalogo que o modelo pode preencher, sem acesso a expressoes SQL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tabela: Literal["medicamentos", "interacoes_registradas"]
+    medicamento: str | None = Field(default=None, min_length=1)
+    outro_medicamento: str | None = Field(default=None, min_length=1)
+    nivel_de_gravidade: NivelDeGravidade | None = None
+
+    @model_validator(mode="after")
+    def validar_combinacoes(self) -> Self:
+        if self.tabela == "medicamentos" and (
+            self.outro_medicamento is not None or self.nivel_de_gravidade is not None
+        ):
+            raise ValueError("Par de medicamentos e gravidade se aplicam apenas a interacoes.")
+        if self.outro_medicamento is not None and self.medicamento is None:
+            raise ValueError("O segundo medicamento exige o primeiro.")
+        return self
+
+
+def montar_consulta_parametrizada(
+    filtros: FiltrosDaConsultaEstruturada,
+) -> tuple[str, tuple[Any, ...]]:
+    """Monta um SELECT fixo com os valores dos filtros vinculados por parametros."""
+    condicoes: list[str] = []
+    valores: list[str] = []
+    if filtros.tabela == "medicamentos":
+        selecao = SELECAO_DE_MEDICAMENTOS
+        if filtros.medicamento is not None:
+            condicoes.append("nome_padronizado = ?")
+            valores.append(normalizar_texto_de_medicamento(filtros.medicamento))
+    else:
+        selecao = SELECAO_DE_INTERACOES
+        if filtros.medicamento is not None and filtros.outro_medicamento is not None:
+            condicoes.append("chave_canonica_do_par = ?")
+            valores.append(
+                gerar_chave_canonica_do_par(filtros.medicamento, filtros.outro_medicamento)
+            )
+        elif filtros.medicamento is not None:
+            farmaco = normalizar_texto_de_medicamento(filtros.medicamento)
+            condicoes.append("(medicamento_origem = ? OR medicamento_destino = ?)")
+            valores.extend((farmaco, farmaco))
+        if filtros.nivel_de_gravidade is not None:
+            condicoes.append("nivel_de_gravidade = ?")
+            valores.append(filtros.nivel_de_gravidade.value)
+
+    clausula_where = " WHERE " + " AND ".join(condicoes) if condicoes else ""
+    return f"{selecao}{clausula_where} LIMIT 10", tuple(valores)
 
 
 class ErroDeConsultaSqlNaoAutorizada(ValueError):
@@ -114,60 +171,49 @@ def traduzir_pergunta_para_sql_seguro(
     ]
 
     if len(farmacos_citados) >= 2:
-        chave = gerar_chave_canonica_do_par(farmacos_citados[0], farmacos_citados[1])
-        return (
-            "SELECT chave_canonica_do_par, medicamento_origem, medicamento_destino, "
-            "nivel_de_gravidade, resumo_clinico, referencia_da_fonte, trecho_de_sustentacao "
-            "FROM interacoes_registradas WHERE chave_canonica_do_par = ? LIMIT 10",
-            (chave,),
-        )
+        return montar_consulta_parametrizada(FiltrosDaConsultaEstruturada(
+            tabela="interacoes_registradas",
+            medicamento=farmacos_citados[0],
+            outro_medicamento=farmacos_citados[1],
+        ))
 
     if len(farmacos_citados) == 1:
-        farmaco = farmacos_citados[0]
-        if any(p in pergunta_normalizada for p in ("interac", "risco", "combina")):
-            return (
-                "SELECT chave_canonica_do_par, medicamento_origem, medicamento_destino, "
-                "nivel_de_gravidade, resumo_clinico, referencia_da_fonte, trecho_de_sustentacao "
-                "FROM interacoes_registradas "
-                "WHERE medicamento_origem = ? OR medicamento_destino = ? LIMIT 10",
-                (farmaco, farmaco),
-            )
-        return (
-            "SELECT nome_padronizado, principio_ativo, classe_terapeutica, "
-            "via_de_administracao, referencia_da_bula "
-            "FROM medicamentos WHERE nome_padronizado = ? LIMIT 10",
-            (farmaco,),
+        tabela = (
+            "interacoes_registradas"
+            if any(p in pergunta_normalizada for p in ("interac", "risco", "combina"))
+            else "medicamentos"
+        )
+        return montar_consulta_parametrizada(
+            FiltrosDaConsultaEstruturada(tabela=tabela, medicamento=farmacos_citados[0])
         )
 
     if modelo_de_linguagem is not None:
+        esquema = json.dumps(FiltrosDaConsultaEstruturada.model_json_schema(), ensure_ascii=False)
         mensagens = [
             SystemMessage(
                 content=(
-                    "Gere apenas UMA consulta SQL SELECT somente leitura para SQLite usando o "
-                    f"esquema autorizado:\n{ESQUEMA_AUTORIZADO_PARA_MODELO}\n"
-                    "Nao use ponto e virgula nem tabelas fora do esquema."
+                    "Converta a pergunta em filtros JSON para o catalogo somente leitura. "
+                    "Use apenas o esquema abaixo e devolva somente o objeto JSON. "
+                    "Nao produza SQL. Use campos opcionais apenas se solicitados.\n"
+                    f"{esquema}"
                 )
             ),
             HumanMessage(content=f"Pergunta: {pergunta}"),
         ]
         resposta = modelo_de_linguagem.invoke(mensagens)
-        conteudo = resposta.content if isinstance(resposta.content, str) else str(resposta.content)
-        if re.match(r"^\s*SELECT\b", conteudo.strip(), flags=re.IGNORECASE):
-            return validar_consulta_sql_somente_leitura(conteudo), ()
+        try:
+            filtros = FiltrosDaConsultaEstruturada.model_validate_json(resposta.text)
+        except ValidationError:
+            pass
+        else:
+            return montar_consulta_parametrizada(filtros)
 
     if "grave" in pergunta_normalizada or "interac" in pergunta_normalizada:
-        return (
-            "SELECT chave_canonica_do_par, medicamento_origem, medicamento_destino, "
-            "nivel_de_gravidade, resumo_clinico, referencia_da_fonte "
-            "FROM interacoes_registradas WHERE nivel_de_gravidade = ? LIMIT 10",
-            ("grave",),
-        )
+        return montar_consulta_parametrizada(FiltrosDaConsultaEstruturada(
+            tabela="interacoes_registradas", nivel_de_gravidade=NivelDeGravidade.GRAVE
+        ))
 
-    return (
-        "SELECT nome_padronizado, principio_ativo, classe_terapeutica, referencia_da_bula "
-        "FROM medicamentos LIMIT 10",
-        (),
-    )
+    return montar_consulta_parametrizada(FiltrosDaConsultaEstruturada(tabela="medicamentos"))
 
 
 class ConsultorSqlSeguroEmSqlite:

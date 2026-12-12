@@ -70,6 +70,10 @@ def gerar_argumentos_a_partir_do_esquema(esquema: dict[str, Any], pergunta: str)
     obrigatorios = esquema.get("required", list(propriedades))
     argumentos: dict[str, Any] = {}
     for nome in obrigatorios:
+        if nome == "nome_do_medicamento":
+            medicamentos = identificar_medicamentos_no_texto(pergunta)
+            argumentos[nome] = medicamentos[0] if medicamentos else ""
+            continue
         tipo = propriedades.get(nome, {}).get("type", "string")
         argumentos[nome] = {"integer": 3, "number": 3.0, "boolean": True}.get(tipo, pergunta)
     return argumentos

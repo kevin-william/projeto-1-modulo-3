@@ -57,6 +57,11 @@ Copy-Item .env.example .env
 - **Streaming do OpenCode Go:** o adaptador real não entrega tokens de forma incremental; `stream` devolve um único bloco com a resposta completa. O modelo simulado entrega blocos incrementais.
 - **Vetorizador:** reproduz o `feature-hashing-bulas-1024d-v1` do índice `piloto_jev.faiss`. Conferido contra os 4.174 vetores do índice integral, com diferença máxima abaixo de `1e-5`. O projeto anterior escolhia o radical farmacológico por iteração de um conjunto sem ordem definida; aqui a ordem é fixa e calibrada contra o índice.
 
+### Reprodução dos cadernos 02 e 04
+
+- No caderno 02, use `MODO_DA_API_EXTERNA=real` para executar a célula que consulta a openFDA pelo agente. O modelo de linguagem pode continuar em `simulado`.
+- No caderno 04, use `MODO_DO_INDICE_VETORIAL=integral` para reproduzir o diagnóstico com o acervo integral. Informe `CAMINHO_DO_INDICE_FAISS_INTEGRAL` se o índice estiver em outro diretório. O modo `amostra` usa o índice portátil.
+
 ## Categorias de teste
 
 `pytest.ini` registra os marcadores `unitario`, `integracao_local`, `integracao_real`, `opencode_go`, `openfda`, `faiss_integral`, `nli_real` e `langsmith`. A coleta padrão usa `-m "not integracao_real"` e não exige rede nem credenciais.

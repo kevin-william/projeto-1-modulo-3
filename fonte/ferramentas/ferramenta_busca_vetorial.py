@@ -21,6 +21,7 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeConsultaDeFonte,
 )
 from fonte.configuracao.protocolos_de_dominio import BuscadorVetorialDeBulas
+from fonte.ferramentas.transformador_de_consulta import buscar_com_transformacao_de_consulta
 
 
 class ErroDeIndiceVetorial(RuntimeError):
@@ -120,10 +121,19 @@ class BuscadorVetorialFaiss:
             raise ErroDeIndiceVetorial(
                 f"Inconsistencia entre vetores ({indice.ntotal}) e metadados ({len(trechos)})."
             )
-        for campo_obrigatorio in ("texto", "nome_arquivo", "medicamento_normalizado"):
-            if campo_obrigatorio not in trechos[0]:
+        for posicao, trecho in enumerate(trechos):
+            if not isinstance(trecho, dict):
+                raise ErroDeIndiceVetorial(f"Metadados FAISS invalidos na posicao {posicao}.")
+            for campo in ("texto", "nome_arquivo", "medicamento_normalizado"):
+                valor = trecho.get(campo)
+                if not isinstance(valor, str) or not valor.strip():
+                    raise ErroDeIndiceVetorial(
+                        f"Metadados FAISS sem '{campo}' valido na posicao {posicao}."
+                    )
+            posicao_registrada = trecho.get("posicao_faiss")
+            if type(posicao_registrada) is not int or posicao_registrada != posicao:
                 raise ErroDeIndiceVetorial(
-                    f"Metadados FAISS sem campo obrigatorio '{campo_obrigatorio}'."
+                    f"Metadados FAISS fora da ordem dos vetores na posicao {posicao}."
                 )
         return indice, trechos
 
@@ -206,7 +216,9 @@ def construir_ferramenta_busca_vetorial(buscador: BuscadorVetorialDeBulas) -> Ba
         quantidade_de_resultados: int = 4,
     ) -> str:
         """[Busca Vetorial FAISS] Recupera trechos de bulas com origem e similaridade."""
-        resultado = buscador.buscar_trechos(consulta, quantidade_de_resultados)
+        resultado, _ = buscar_com_transformacao_de_consulta(
+            buscador, consulta, quantidade_de_resultados
+        )
         return resultado.model_dump_json()
 
     return buscar_trechos_de_bulas
