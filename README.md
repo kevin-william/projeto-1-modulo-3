@@ -316,3 +316,28 @@ Em conformidade com a Aula 08, o agente é construído com `create_agent` e midd
   - `saida/relatorio_avaliacao_nli_real_openfda.json` (modo `hibrido_local`, com **NLI real `mDeBERTa` + openFDA real**, agente e juiz simulados).
 - **Experimento remoto no LangSmith:** [agente-bulas-avaliacao-353d36e5](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/b214ae4c-f794-4c5e-b7a4-27d990301bb0/compare?selectedSessions=f509b45b-aef2-4437-8f68-6f9613234966). O Workspace 1 recebeu os seis casos do dataset acadêmico, com NLI e openFDA reais, agente e juiz simulados. O relatório está em `saida/relatorio_avaliacao_langsmith_remoto.json`.
 - **Vídeo de demonstração (Google Drive institucional):** pendente de gravação e publicação pelo aluno. O link será incluído após validação do acesso.
+
+---
+
+## Homologação da Próxima Versão (Simulado vs. Real)
+
+### Verificações automatizadas offline (sem credenciais nem rede)
+
+```powershell
+# 1. Preparo idempotente do ambiente e validacao dos recursos locais (modo simulado)
+.\scripts\preparar_ambiente.ps1 --pular-instalacao
+.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --apenas-validar --modo-verificacao simulado --modo-indice amostra
+
+# 2. Suite completa de regressao offline (inclui build, sessoes, progresso e cache em 3 niveis)
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+### Verificações manuais que exigem rede, downloads ou credenciais reais
+
+1. **Preparo do modelo NLI real (requer acesso à internet no build, ~560 MB):**
+   ```powershell
+   .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --modo-verificacao real
+   ```
+   Em seguida, validar o carregamento estritamente offline (`--apenas-validar`) e executar `.\.venv\Scripts\python.exe -m pytest -m nli_real -v`.
+2. **Serviços remotos (requerem credenciais no `.env` e rede):** `pytest -m opencode_go -v`, `pytest -m openfda -v` e `pytest -m langsmith -v`.
+3. **Índice FAISS integral (opcional, artefato local externo):** informar `CAMINHO_DO_INDICE_FAISS_INTEGRAL`, executar `scripts/preparar_recursos_locais.py --modo-indice integral` para gerar/validar `piloto_jev_manifesto.json` e rodar `pytest -m faiss_integral -v`.
