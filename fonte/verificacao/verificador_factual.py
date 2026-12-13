@@ -4,7 +4,12 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Literal, Protocol
+
+from fonte.cache.cache_decisoes_nli import (
+    VERSAO_PREPROCESSAMENTO_NLI,
+    RepositorioDeCacheNliSqlite,
+)
 
 from fonte.configuracao.contratos_de_dominio import (
     AfirmacaoVerificada,
@@ -138,20 +143,104 @@ class InferenciaPorModelo:
         return mapa[rotulo], float(probabilidades[posicao])
 
 
+class EstrategiaDeInferenciaComCache:
+    """Envolve uma EstrategiaDeInferencia com cache N1 isolado por perfil e modo."""
+
+    def __init__(
+        self,
+        estrategia_base: EstrategiaDeInferencia,
+        repositorio_cache: RepositorioDeCacheNliSqlite,
+        *,
+        modo: Literal["real", "simulado"],
+        identificador_do_perfil_padrao: str = "perfil_padrao",
+        versao_preprocessamento: str = VERSAO_PREPROCESSAMENTO_NLI,
+        ao_consultar_cache: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self.estrategia_base = estrategia_base
+        self.repositorio_cache = repositorio_cache
+        self.modo: Literal["real", "simulado"] = modo
+        self.identificador_do_perfil_padrao = identificador_do_perfil_padrao
+        self.versao_preprocessamento = versao_preprocessamento
+        self._ao_consultar_cache = ao_consultar_cache
+
+    @property
+    def nome(self) -> str:
+        return self.estrategia_base.nome
+
+    @property
+    def revisao(self) -> str:
+        return self.estrategia_base.revisao
+
+    def classificar(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
+        return self.classificar_com_perfil(
+            premissa, hipotese, self.identificador_do_perfil_padrao
+        )
+
+    def classificar_com_perfil(
+        self,
+        premissa: str,
+        hipotese: str,
+        identificador_do_perfil: str,
+    ) -> tuple[ClassificacaoFactual, float]:
+        em_cache = self.repositorio_cache.consultar(
+            identificador_do_perfil=identificador_do_perfil,
+            modo=self.modo,
+            nome_do_modelo=self.nome,
+            revisao_do_modelo=self.revisao,
+            premissa=premissa,
+            hipotese=hipotese,
+            versao_preprocessamento=self.versao_preprocessamento,
+        )
+        if em_cache is not None:
+            if self._ao_consultar_cache is not None:
+                self._ao_consultar_cache("nivel_1_nli", "hit")
+            return em_cache
+
+        if self._ao_consultar_cache is not None:
+            self._ao_consultar_cache("nivel_1_nli", "miss")
+        classificacao, confianca = self.estrategia_base.classificar(premissa, hipotese)
+        if classificacao != ClassificacaoFactual.INDISPONIVEL:
+            self.repositorio_cache.registrar(
+                identificador_do_perfil=identificador_do_perfil,
+                modo=self.modo,
+                nome_do_modelo=self.nome,
+                revisao_do_modelo=self.revisao,
+                premissa=premissa,
+                hipotese=hipotese,
+                classificacao=classificacao,
+                confianca=confianca,
+                versao_preprocessamento=self.versao_preprocessamento,
+            )
+        return classificacao, confianca
+
+
 class VerificadorFactualPorInferencia:
     def __init__(self, estrategia: EstrategiaDeInferencia, limiar: float = 0.75) -> None:
         if not 0 <= limiar <= 1:
             raise ValueError("Limiar fora do intervalo [0, 1].")
         self.estrategia, self.limiar = estrategia, limiar
 
-    def verificar(self, resposta: str, evidencias: Sequence[EvidenciaDocumental]) -> ResultadoDeVerificacaoFactual:
+    def verificar(
+        self,
+        resposta: str,
+        evidencias: Sequence[EvidenciaDocumental],
+        *,
+        identificador_do_perfil: str | None = None,
+    ) -> ResultadoDeVerificacaoFactual:
         afirmacoes = [parte.strip(" \n-•") for parte in re.split(r"(?<=[.!?])\s+|\n+", resposta) if parte.strip(" \n-•")]
         if not afirmacoes or not evidencias:
             return ResultadoDeVerificacaoFactual(aprovado=False, classificacao_geral=ClassificacaoFactual.NEUTRALIDADE, motivo_de_limitacao="Nao ha afirmacoes ou evidencias verificaveis.")
         verificadas = []
+        classificar_com_perfil = getattr(self.estrategia, "classificar_com_perfil", None)
         try:
             for afirmacao in afirmacoes:
-                resultados = [(e, *self.estrategia.classificar(e.trecho_ou_dado, afirmacao)) for e in evidencias]
+                if identificador_do_perfil and callable(classificar_com_perfil):
+                    resultados = [
+                        (e, *classificar_com_perfil(e.trecho_ou_dado, afirmacao, identificador_do_perfil))
+                        for e in evidencias
+                    ]
+                else:
+                    resultados = [(e, *self.estrategia.classificar(e.trecho_ou_dado, afirmacao)) for e in evidencias]
                 relevantes = [(e, c, confianca) for e, c, confianca in resultados if confianca >= self.limiar and c != ClassificacaoFactual.NEUTRALIDADE]
                 contradicoes = [(e, c, v) for e, c, v in relevantes if c == ClassificacaoFactual.CONTRADICAO]
                 sustentacoes = [(e, c, v) for e, c, v in relevantes if c == ClassificacaoFactual.SUSTENTACAO]
@@ -189,11 +278,16 @@ class VerificadorFactualPorInferencia:
         return ResultadoDeVerificacaoFactual(aprovado=geral == ClassificacaoFactual.SUSTENTACAO, classificacao_geral=geral, afirmacoes=verificadas, modelo_utilizado=self.estrategia.nome, revisao_do_modelo=self.estrategia.revisao)
 
 
-def construir_verificador_factual(configuracao):
+def construir_verificador_factual(
+    configuracao,
+    *,
+    repositorio_cache_nli: RepositorioDeCacheNliSqlite | None = None,
+    ao_consultar_cache: Callable[[str, str], None] | None = None,
+):
     """Seleciona explicitamente a estrategia configurada, sem troca silenciosa."""
     if configuracao.modo_de_verificacao_factual == "real":
         diretorio_cache = getattr(configuracao, "diretorio_de_cache_de_modelos", None)
-        estrategia = InferenciaPorModelo(
+        estrategia: EstrategiaDeInferencia = InferenciaPorModelo(
             configuracao.nome_do_modelo_de_inferencia_natural,
             configuracao.revisao_do_modelo_de_inferencia_natural,
             diretorio_de_cache=diretorio_cache,
@@ -201,4 +295,12 @@ def construir_verificador_factual(configuracao):
         )
     else:
         estrategia = InferenciaDeterministica()
+
+    if repositorio_cache_nli is not None and getattr(configuracao, "cache_habilitado", True):
+        estrategia = EstrategiaDeInferenciaComCache(
+            estrategia,
+            repositorio_cache_nli,
+            modo=configuracao.modo_de_verificacao_factual,
+            ao_consultar_cache=ao_consultar_cache,
+        )
     return VerificadorFactualPorInferencia(estrategia, configuracao.limiar_de_verificacao_factual)

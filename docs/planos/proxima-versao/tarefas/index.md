@@ -4,7 +4,7 @@ Plano de origem: [plano_proxima_versao.md](../plano_proxima_versao.md).
 
 Cada tarefa corresponde a um commit independente, com testes e documentação das mudanças de comportamento no mesmo commit. T07 é uma decisão documental prévia; T12 é uma suíte adicional de regressão, sem alterar produção.
 
-Progresso agregado: **7/12 tarefas concluídas (58%)**.
+Progresso agregado: **8/12 tarefas concluídas (67%)**.
 
 | Tarefa | Objetivo | Dependências | Commit | Status |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@ Progresso agregado: **7/12 tarefas concluídas (58%)**.
 | [T05](T05-listar-sessoes-persistidas-por-perfil-e-modo.md) | Listagem persistente de sessões | T01 | `feat: listar sessoes persistidas por perfil e modo` | Concluída |
 | [T06](T06-permitir-retomar-sessoes-na-interface.md) | Seleção e retomada de sessões | T05 | `feat: permitir retomar sessoes na interface` | Concluída |
 | [T07](T07-definir-politica-dos-tres-niveis-de-cache.md) | Desenho validado do cache e suas chaves | T01 | `docs: definir politica dos tres niveis de cache` | Concluída |
-| [T08](T08-reutilizar-decisoes-intermediarias-validas.md) | Cache de decisões intermediárias | T07 | `feat: reutilizar decisoes intermediarias validas` | Não iniciada |
+| [T08](T08-reutilizar-decisoes-intermediarias-validas.md) | Cache de decisões intermediárias | T07 | `feat: reutilizar decisoes intermediarias validas` | Concluída |
 | [T09](T09-validar-e-reutilizar-preparo-documental.md) | Cache de preparo e índice documental | T02, T07 | `feat: validar e reutilizar preparo documental` | Não iniciada |
 | [T10](T10-reutilizar-analises-documentais-verificadas.md) | Cache de análises verificadas | T07 | `feat: reutilizar analises documentais verificadas` | Não iniciada |
 | [T11](T11-integrar-roteamento-dos-niveis-de-cache.md) | Roteamento e observabilidade dos caches | T08, T09, T10, T03 | `feat: integrar roteamento dos niveis de cache` | Não iniciada |

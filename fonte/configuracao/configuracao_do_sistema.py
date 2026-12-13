@@ -52,6 +52,11 @@ class ConfiguracaoDoSistema(BaseModel):
     chave_de_api_langsmith: SecretStr | None = None
     nome_do_projeto_langsmith: str = "agente-bulas-interacoes"
 
+    cache_habilitado: bool = True
+    cache_ttl_openfda_horas: float = Field(default=24.0, gt=0.0)
+    cache_retencao_nli_horas: float = Field(default=168.0, gt=0.0)
+    cache_limite_mb: float = Field(default=500.0, gt=0.0)
+
 
 def ler_variavel_com_alternativas(
     ambiente: Mapping[str, str],
@@ -196,5 +201,18 @@ def carregar_configuracao_do_sistema(
             mapa_de_ambiente,
             ("LANGSMITH_PROJECT", "LANGCHAIN_PROJECT"),
             "agente-bulas-interacoes",
+        ),
+        cache_habilitado=converter_texto_para_booleano(
+            ler_variavel_com_alternativas(mapa_de_ambiente, ("CACHE_HABILITADO",), "true"),
+            valor_padrao=True,
+        ),
+        cache_ttl_openfda_horas=float(
+            ler_variavel_com_alternativas(mapa_de_ambiente, ("CACHE_TTL_OPENFDA_HORAS",), "24")
+        ),
+        cache_retencao_nli_horas=float(
+            ler_variavel_com_alternativas(mapa_de_ambiente, ("CACHE_RETENCAO_NLI_HORAS",), "168")
+        ),
+        cache_limite_mb=float(
+            ler_variavel_com_alternativas(mapa_de_ambiente, ("CACHE_LIMITE_MB",), "500")
         ),
     )
