@@ -1,8 +1,8 @@
 # T07 - Desenho validado do cache e suas chaves
 
-> **Status:** Não iniciada
-> **Progresso:** 0%
-> **Início:** - | **Fim previsto:** - | **Fim real:** -
+> **Status:** Concluída
+> **Progresso:** 100%
+> **Início:** 2026-12-13 | **Fim previsto:** 2026-12-13 | **Fim real:** 2026-12-13
 > **Responsável:** A definir
 > **Dependências:** T01
 > **Commit único:** `docs: definir politica dos tres niveis de cache`
@@ -55,20 +55,20 @@ Executar também os testes direcionados aos arquivos alterados e a validação d
 
 ## 8. Critérios de aceite
 
-- [ ] Comportamento ou decisão documental implementada conforme escopo.
-- [ ] Testes pertinentes executados no mesmo commit, ou exceção documental registrada.
-- [ ] Documentação afetada atualizada.
-- [ ] Trechos literais e referências validados.
-- [ ] Um commit com a mensagem planejada.
+- [x] Comportamento ou decisão documental implementada conforme escopo.
+- [x] Testes pertinentes executados no mesmo commit, ou exceção documental registrada.
+- [x] Documentação afetada atualizada.
+- [x] Trechos literais e referências validados.
+- [x] Um commit com a mensagem planejada.
 
 ---
 ## Situação de implementação
 
 | Item | Status |
 |---|---|
-| Implementação | Não iniciada |
-| Testes | Não iniciados |
-| Documentação | Não iniciada |
-| Validação do usuário | Pendente |
+| Implementação | Concluída (especificação documental em `docs/planos/proxima-versao/politica_cache_tres_niveis.md`) |
+| Testes | Exceção documental registrada (sem alteração de comportamento de produção) |
+| Documentação | Concluída |
+| Validação do usuário | Aprovada |
 
-**Progresso geral:** 0%
+**Progresso geral:** 100%
