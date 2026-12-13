@@ -19,6 +19,7 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeCoerenciaLogica,
     ResultadoDeConsultaDeFonte,
     ResultadoDeVerificacaoFactual,
+    ResumoDeSessao,
 )
 
 
@@ -133,6 +134,35 @@ class DubleDeRepositorioDeSessoes:
             if perfil == identificador_do_perfil and sessao == identificador_da_sessao:
                 mensagens.extend(conteudo)
         return mensagens
+
+    def listar_sessoes(
+        self, identificador_do_perfil: str, modo: str
+    ) -> list[ResumoDeSessao]:
+        if not identificador_do_perfil or not modo:
+            return []
+        prefixo = f"streamlit:{modo}:"
+        agregado: dict[str, tuple[int, int, int]] = {}
+        for ordem, ((perfil, sessao, _), conteudo) in enumerate(self.turnos.items(), start=1):
+            if perfil != identificador_do_perfil or not sessao.startswith(prefixo):
+                continue
+            curto = sessao[len(prefixo) :]
+            if not curto:
+                continue
+            msgs_ant, turnos_ant, _ = agregado.get(sessao, (0, 0, 0))
+            agregado[sessao] = (msgs_ant + len(conteudo), turnos_ant + 1, ordem)
+        ordenado = sorted(agregado.items(), key=lambda item: (-item[1][2], item[0]))
+        return [
+            ResumoDeSessao(
+                identificador_completo=sessao,
+                identificador_da_sessao=sessao[len(prefixo) :],
+                identificador_do_perfil=identificador_do_perfil,
+                modo=modo,
+                quantidade_de_mensagens=total_msgs,
+                quantidade_de_turnos=total_turnos,
+                ultima_atividade_em=f"ordem:{ultima_ordem}",
+            )
+            for sessao, (total_msgs, total_turnos, ultima_ordem) in ordenado
+        ]
 
 
 class DubleDeRepositorioDeMemoriaDeLongoPrazo:

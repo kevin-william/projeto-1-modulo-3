@@ -16,6 +16,7 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeCoerenciaLogica,
     ResultadoDeConsultaDeFonte,
     ResultadoDeVerificacaoFactual,
+    ResumoDeSessao,
 )
 
 
@@ -92,6 +93,10 @@ class RepositorioDeSessoes(Protocol):
     def listar_mensagens(
         self, identificador_do_perfil: str, identificador_da_sessao: str
     ) -> list[MensagemDaConversa]: ...
+
+    def listar_sessoes(
+        self, identificador_do_perfil: str, modo: str
+    ) -> list[ResumoDeSessao]: ...
 
 
 @runtime_checkable

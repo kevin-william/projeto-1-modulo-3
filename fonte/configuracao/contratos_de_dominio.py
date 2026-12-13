@@ -69,6 +69,18 @@ class MensagemDaConversa(BaseModel):
     conteudo: str
 
 
+class ResumoDeSessao(BaseModel):
+    """Metadados seguros de uma sessao persistida para exibicao e ordenacao."""
+
+    identificador_completo: str = Field(..., min_length=1)
+    identificador_da_sessao: str = Field(..., min_length=1)
+    identificador_do_perfil: str = Field(..., min_length=1)
+    modo: str = Field(..., min_length=1)
+    quantidade_de_mensagens: int = Field(..., ge=1)
+    quantidade_de_turnos: int = Field(..., ge=1)
+    ultima_atividade_em: str = ""
+
+
 class TipoDeMemoria(str, Enum):
     """Tipos de memoria de longo prazo segundo a taxonomia CoALA."""
 

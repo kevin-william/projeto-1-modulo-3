@@ -11,6 +11,7 @@ from fonte.configuracao.contratos_de_dominio import (
     MensagemDaConversa,
     PapelDaMensagem,
     RegistroDeMemoria,
+    ResumoDeSessao,
 )
 
 
@@ -94,6 +95,52 @@ class RepositorioDeSessoesSqlite:
                 (identificador_do_perfil, identificador_da_sessao),
             ).fetchall()
         return [MensagemDaConversa(papel=papel, conteudo=conteudo) for papel, conteudo in linhas]
+
+    def listar_sessoes(
+        self, identificador_do_perfil: str, modo: str
+    ) -> list[ResumoDeSessao]:
+        """Lista sessoes persistidas para o perfil e modo, ordenadas pela atividade mais recente.
+
+        Sessoes legadas gravadas sem o prefixo `streamlit:<modo>:` sao preservadas no banco,
+        mas nao sao expostas por nao possuírem associacao inequivoca de modo.
+        """
+        if not identificador_do_perfil or not modo:
+            return []
+        prefixo = f"streamlit:{modo}:"
+        with closing(sqlite3.connect(self.caminho_do_banco)) as conexao, conexao:
+            linhas = conexao.execute(
+                """SELECT
+                       identificador_da_sessao,
+                       COUNT(*) AS total_mensagens,
+                       COUNT(DISTINCT identificador_do_turno) AS total_turnos,
+                       MAX(criado_em) AS ultima_atividade,
+                       MAX(identificador) AS ultima_ordem
+                   FROM historico_de_conversas
+                   WHERE identificador_do_perfil = ?
+                     AND LENGTH(identificador_da_sessao) > LENGTH(?)
+                     AND SUBSTR(identificador_da_sessao, 1, LENGTH(?)) = ?
+                   GROUP BY identificador_da_sessao
+                   ORDER BY ultima_atividade DESC, ultima_ordem DESC, identificador_da_sessao ASC""",
+                (identificador_do_perfil, prefixo, prefixo, prefixo),
+            ).fetchall()
+
+        resumos: list[ResumoDeSessao] = []
+        for identificador_completo, total_mensagens, total_turnos, ultima_atividade, _ in linhas:
+            identificador_curto = identificador_completo[len(prefixo) :]
+            if not identificador_curto:
+                continue
+            resumos.append(
+                ResumoDeSessao(
+                    identificador_completo=identificador_completo,
+                    identificador_da_sessao=identificador_curto,
+                    identificador_do_perfil=identificador_do_perfil,
+                    modo=modo,
+                    quantidade_de_mensagens=int(total_mensagens),
+                    quantidade_de_turnos=int(total_turnos),
+                    ultima_atividade_em=str(ultima_atividade or ""),
+                )
+            )
+        return resumos
 
     def buscar_turno(
         self, identificador_do_perfil: str, identificador_da_sessao: str, identificador_do_turno: str
