@@ -1,8 +1,8 @@
 # T03 - Eventos reais de progresso no orquestrador
 
-> **Status:** Não iniciada
-> **Progresso:** 0%
-> **Início:** - | **Fim previsto:** - | **Fim real:** -
+> **Status:** Concluída
+> **Progresso:** 100%
+> **Início:** 2026-12-13 | **Fim previsto:** 2026-12-13 | **Fim real:** 2026-12-13
 > **Responsável:** A definir
 > **Dependências:** T01
 > **Commit único:** `feat: emitir eventos de progresso do turno`
@@ -55,20 +55,20 @@ Executar também os testes direcionados aos arquivos alterados e a validação d
 
 ## 8. Critérios de aceite
 
-- [ ] Comportamento ou decisão documental implementada conforme escopo.
-- [ ] Testes pertinentes executados no mesmo commit, ou exceção documental registrada.
-- [ ] Documentação afetada atualizada.
-- [ ] Trechos literais e referências validados.
-- [ ] Um commit com a mensagem planejada.
+- [x] Comportamento ou decisão documental implementada conforme escopo.
+- [x] Testes pertinentes executados no mesmo commit, ou exceção documental registrada.
+- [x] Documentação afetada atualizada.
+- [x] Trechos literais e referências validados.
+- [x] Um commit com a mensagem planejada.
 
 ---
 ## Situação de implementação
 
 | Item | Status |
 |---|---|
-| Implementação | Não iniciada |
-| Testes | Não iniciados |
-| Documentação | Não iniciada |
+| Implementação | Concluída |
+| Testes | Concluídos |
+| Documentação | Concluída |
 | Validação do usuário | Pendente |
 
-**Progresso geral:** 0%
+**Progresso geral:** 100%

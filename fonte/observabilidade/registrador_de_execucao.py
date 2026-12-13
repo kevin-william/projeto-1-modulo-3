@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from enum import Enum
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
@@ -57,6 +59,113 @@ class EventoDeExecucao(BaseModel):
     latencia_em_milissegundos: float | None = Field(default=None, ge=0.0)
     tipo_de_falha: str = ""
     detalhe_sanitizado: str = ""
+
+
+class EtapaDeProgresso(str, Enum):
+    """Etapas reais do ciclo de vida de um turno no orquestrador."""
+
+    PREPARACAO_CONTEXTO = "preparacao_contexto"
+    EXECUCAO_AGENTE = "execucao_agente"
+    CONSULTA_FONTE = "consulta_fonte"
+    VERIFICACAO = "verificacao"
+    PERSISTENCIA = "persistencia"
+
+
+class EstadoDeProgresso(str, Enum):
+    """Estado de uma etapa de progresso em execucao."""
+
+    INICIO = "inicio"
+    CONCLUSAO = "conclusao"
+    FALHA = "falha"
+
+
+class EventoDeProgresso(BaseModel):
+    """Evento de progresso independente de interface, sem dados pessoais ou segredos."""
+
+    identificador_do_perfil: str
+    identificador_da_sessao: str
+    identificador_do_turno: str
+    etapa: EtapaDeProgresso
+    estado: EstadoDeProgresso
+    horario_utc: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+    componente: str = ""
+    mensagem_curta: str = ""
+
+
+ObservadorDeProgresso = Callable[[EventoDeProgresso], None]
+
+
+class AdaptadorCallbackDeProgresso(BaseCallbackHandler):
+    """Traduz callbacks reais de ferramentas em `EventoDeProgresso` sem dados pessoais."""
+
+    def __init__(
+        self,
+        identificador_do_perfil: str,
+        identificador_da_sessao: str,
+        identificador_do_turno: str,
+        observador: ObservadorDeProgresso,
+    ) -> None:
+        super().__init__()
+        self._perfil = identificador_do_perfil
+        self._sessao = identificador_da_sessao
+        self._turno = identificador_do_turno
+        self._observador = observador
+        self._nomes_por_execucao: dict[str, str] = {}
+
+    def _emitir(
+        self, estado: EstadoDeProgresso, componente: str, mensagem_curta: str
+    ) -> None:
+        self._observador(
+            EventoDeProgresso(
+                identificador_do_perfil=self._perfil,
+                identificador_da_sessao=self._sessao,
+                identificador_do_turno=self._turno,
+                etapa=EtapaDeProgresso.CONSULTA_FONTE,
+                estado=estado,
+                componente=componente,
+                mensagem_curta=mensagem_curta,
+            )
+        )
+
+    def on_tool_start(
+        self,
+        serialized: dict[str, Any],
+        input_str: str,
+        *,
+        run_id: UUID,
+        **kwargs: Any,
+    ) -> None:
+        nome = str(serialized.get("name") or kwargs.get("name") or "ferramenta")
+        self._nomes_por_execucao[str(run_id)] = nome
+        self._emitir(
+            EstadoDeProgresso.INICIO,
+            componente=nome,
+            mensagem_curta=f"Consultando fonte: {nome}",
+        )
+
+    def on_tool_end(self, output: Any, *, run_id: UUID, **kwargs: Any) -> None:
+        nome = self._nomes_por_execucao.pop(
+            str(run_id), str(kwargs.get("name") or "ferramenta")
+        )
+        self._emitir(
+            EstadoDeProgresso.CONCLUSAO,
+            componente=nome,
+            mensagem_curta=f"Consulta concluída: {nome}",
+        )
+
+    def on_tool_error(
+        self, error: BaseException, *, run_id: UUID, **kwargs: Any
+    ) -> None:
+        nome = self._nomes_por_execucao.pop(
+            str(run_id), str(kwargs.get("name") or "ferramenta")
+        )
+        self._emitir(
+            EstadoDeProgresso.FALHA,
+            componente=nome,
+            mensagem_curta=f"Falha ao consultar fonte: {nome}",
+        )
 
 
 class RegistradorDeExecucaoDoAgente(BaseCallbackHandler):
