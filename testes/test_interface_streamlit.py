@@ -380,3 +380,98 @@ def test_interface_encerra_indicador_de_progresso_em_erro_sem_expor_segredos(
     assert "tente enviar a pergunta novamente" in aplicacao.error[0].value.lower()
     assert "sk_segredo_nao_exibir" not in extrair_textos_da_aplicacao(aplicacao)
     assert len(aplicacao.chat_message) == 0
+
+
+@pytest.mark.integracao_local
+def test_interface_lista_e_retoma_sessoes_apos_reinicio_e_troca_de_perfil(
+    tmp_path: Path,
+) -> None:
+    caminho_banco = tmp_path / "retomada_sessoes.sqlite3"
+    fabrica = criar_fabrica_simulada_para_teste(caminho_banco)
+
+    # Primeira instancia: grava duas sessoes para Ana e uma para Carlos
+    app_inicial = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    app_inicial.session_state["fabrica_de_contexto_da_interface"] = fabrica
+    app_inicial.run()
+    assert len(app_inicial.sidebar.radio) == 0
+
+    app_inicial.sidebar.text_input[0].set_value("sessao_alpha").run()
+    app_inicial.chat_input[0].set_value(
+        "O que diz a bula sobre interação de etoricoxibe?"
+    ).run()
+    assert not app_inicial.exception
+    assert len(app_inicial.sidebar.radio) == 1
+    assert len(app_inicial.sidebar.radio[0].options) == 1
+    assert app_inicial.sidebar.radio[0].options[0].startswith("sessao_alpha (1 turno)")
+    assert "etoricoxibe" not in app_inicial.sidebar.radio[0].options[0].lower()
+
+    app_inicial.sidebar.button[0].click().run()
+    sessao_nova_vazia = app_inicial.session_state["identificador_da_sessao"]
+    # Nova conversa sem turno persistido nao aparece na lista de sessoes salvas
+    assert all(
+        not rotulo.startswith(sessao_nova_vazia)
+        for rotulo in app_inicial.sidebar.radio[0].options
+    )
+
+    app_inicial.sidebar.text_input[0].set_value("sessao_beta").run()
+    app_inicial.chat_input[0].set_value(
+        "Consulte na tabela do banco a interação entre varfarina e ibuprofeno."
+    ).run()
+    assert not app_inicial.exception
+    assert [r.split(" (")[0] for r in app_inicial.sidebar.radio[0].options] == [
+        "sessao_beta",
+        "sessao_alpha",
+    ]
+
+    # Troca para Carlos: nao deve ver sessoes da Ana
+    app_inicial.sidebar.selectbox[0].select("perfil_sintetico_carlos").run()
+    assert not app_inicial.exception
+    assert len(app_inicial.sidebar.radio) == 0
+
+    # Simula reinicio completo do Streamlit (nova instancia AppTest no mesmo SQLite)
+    app_reiniciada = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    app_reiniciada.session_state["fabrica_de_contexto_da_interface"] = fabrica
+    app_reiniciada.run()
+    assert not app_reiniciada.exception
+    assert len(app_reiniciada.sidebar.radio) == 1
+    assert [r.split(" (")[0] for r in app_reiniciada.sidebar.radio[0].options] == [
+        "sessao_beta",
+        "sessao_alpha",
+    ]
+
+    # Seleciona sessao_alpha e verifica recuperacao do historico persistido
+    app_reiniciada.sidebar.radio[0].set_value("sessao_alpha").run()
+    assert not app_reiniciada.exception
+    assert app_reiniciada.session_state["identificador_da_sessao"] == "sessao_alpha"
+    assert len(app_reiniciada.chat_message) == 2
+    assert "etoricoxibe" in extrair_textos_da_aplicacao(app_reiniciada).lower()
+
+    # Alterna para sessao_beta
+    app_reiniciada.sidebar.radio[0].set_value("sessao_beta").run()
+    assert not app_reiniciada.exception
+    assert app_reiniciada.session_state["identificador_da_sessao"] == "sessao_beta"
+    assert len(app_reiniciada.chat_message) == 2
+    assert "varfarina" in extrair_textos_da_aplicacao(app_reiniciada).lower()
+
+
+@pytest.mark.integracao_local
+def test_interface_trata_falha_ao_listar_sessoes_sem_interromper_tela(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
+
+    def listar_com_falha(self, perfil: str, modo: str):
+        raise RuntimeError("falha simulada de leitura sqlite segredo_interno")
+
+    monkeypatch.setattr(RepositorioDeSessoesSqlite, "listar_sessoes", listar_com_falha)
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
+        criar_fabrica_simulada_para_teste(tmp_path / "falha_listagem.sqlite3")
+    )
+    aplicacao.run()
+    assert not aplicacao.exception
+    assert any(
+        "Não foi possível carregar a lista de sessões salvas" in str(aviso.value)
+        for aviso in aplicacao.sidebar.warning
+    )
+    assert "segredo_interno" not in extrair_textos_da_aplicacao(aplicacao)

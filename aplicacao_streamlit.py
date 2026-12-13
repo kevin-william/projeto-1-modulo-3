@@ -40,6 +40,7 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeCoerenciaLogica,
     ResultadoDeConsultaDeFonte,
     ResultadoDeVerificacaoFactual,
+    ResumoDeSessao,
 )
 from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
@@ -733,6 +734,58 @@ def iniciar_nova_conversa() -> None:
     """Atribui um novo identificador de sessão e limpa a visualização anterior."""
     novo_identificador = f"sessao_{uuid.uuid4().hex[:8]}"
     st.session_state["identificador_da_sessao"] = novo_identificador
+    st.session_state["seletor_de_sessao_salva"] = None
+
+
+def ao_selecionar_sessao_salva() -> None:
+    """Atualiza o identificador ativo ao escolher uma sessão persistida na barra lateral."""
+    selecionada = st.session_state.get("seletor_de_sessao_salva")
+    if isinstance(selecionada, str) and selecionada.strip():
+        st.session_state["identificador_da_sessao"] = selecionada
+
+
+def formatar_rotulo_de_sessao(resumo: ResumoDeSessao) -> str:
+    """Formata rótulo seguro da sessão sem usar conteúdo sensível do histórico."""
+    sufixo_turnos = "turno" if resumo.quantidade_de_turnos == 1 else "turnos"
+    base = f"{resumo.identificador_da_sessao} ({resumo.quantidade_de_turnos} {sufixo_turnos})"
+    if resumo.ultima_atividade_em:
+        return f"{base} · {resumo.ultima_atividade_em}"
+    return base
+
+
+def renderizar_sessoes_salvas_na_barra_lateral(
+    repositorio_de_sessoes: Any,
+    identificador_do_perfil: str,
+    modo_selecionado: str,
+    sessao_ativa: str,
+) -> None:
+    """Lista sessões persistidas para o perfil e modo ativos e permite retomá-las."""
+    st.subheader("Sessões salvas")
+    try:
+        sessoes_salvas = repositorio_de_sessoes.listar_sessoes(
+            identificador_do_perfil, modo_selecionado
+        )
+    except Exception:
+        st.warning("Não foi possível carregar a lista de sessões salvas no momento.")
+        return
+
+    if not sessoes_salvas:
+        st.caption("Nenhuma conversa salva para este perfil e modo.")
+        return
+
+    opcoes = [resumo.identificador_da_sessao for resumo in sessoes_salvas]
+    resumos_por_id = {resumo.identificador_da_sessao: resumo for resumo in sessoes_salvas}
+    valor_sincronizado = sessao_ativa if sessao_ativa in resumos_por_id else None
+    st.session_state["seletor_de_sessao_salva"] = valor_sincronizado
+    indice_atual = opcoes.index(valor_sincronizado) if valor_sincronizado is not None else None
+    st.radio(
+        "Retomar conversa",
+        options=opcoes,
+        index=indice_atual,
+        format_func=lambda identificador: formatar_rotulo_de_sessao(resumos_por_id[identificador]),
+        key="seletor_de_sessao_salva",
+        on_change=ao_selecionar_sessao_salva,
+    )
 
 
 def executar_aplicacao_streamlit() -> None:
@@ -841,6 +894,13 @@ def executar_aplicacao_streamlit() -> None:
     )
 
     with st.sidebar:
+        st.divider()
+        renderizar_sessoes_salvas_na_barra_lateral(
+            contexto.orquestrador.sessoes,
+            perfil_selecionado,
+            modo_selecionado,
+            identificador_da_sessao,
+        )
         st.divider()
         st.caption(f"Modo ativo: **{contexto.modo_ativo}**")
         st.caption(
