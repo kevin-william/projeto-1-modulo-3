@@ -13,11 +13,75 @@ from aplicacao_streamlit import (
     ModeloSimuladoParaInterface,
     montar_contexto_da_interface,
 )
+from fonte.adaptadores import ErroDoProvedorDeModelo
+from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
 from fonte.ferramentas import ClienteOpenFdaDrugLabel
 
 
 CAMINHO_DA_APLICACAO = Path(__file__).resolve().parent.parent / "aplicacao_streamlit.py"
+
+
+@pytest.mark.parametrize("modo", ["simulado", "opencode_go"])
+def test_interface_obtem_modo_da_configuracao_sem_seletor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modo: str,
+) -> None:
+    monkeypatch.setenv("MODO_DE_EXECUCAO_DO_MODELO", modo)
+    modos_recebidos: list[str] = []
+    fabrica = criar_fabrica_simulada_para_teste(tmp_path / "modo.sqlite3")
+
+    def registrar_modo(modo_configurado: str) -> ContextoDaInterface:
+        modos_recebidos.append(modo_configurado)
+        return fabrica(modo_configurado)
+
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = registrar_modo
+    aplicacao.run()
+    assert not aplicacao.exception
+    assert modos_recebidos == [modo]
+    assert len(aplicacao.sidebar.selectbox) == 1
+    assert f"Modo ativo: **{modo}**" in extrair_textos_da_aplicacao(aplicacao)
+
+
+def exibir_diagnostico_de_conflito_para_teste() -> None:
+    from aplicacao_streamlit import ObservadorDeTurnoDaInterface, renderizar_inspecao_do_turno
+    from fonte.configuracao.contratos_de_dominio import EvidenciaDocumental, OrigemDaEvidencia
+    from fonte.verificacao.verificador_factual import InferenciaDeterministica, VerificadorFactualPorInferencia
+
+    afirmacao = "O documento confirma o item."
+    evidencias = [
+        EvidenciaDocumental(
+            identificador="trecho-1", referencia="Documento A",
+            trecho_ou_dado=afirmacao, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+        ),
+        EvidenciaDocumental(
+            identificador="trecho-2", referencia="Documento B",
+            trecho_ou_dado="O documento não confirma o item. credencial-ficticia.",
+            origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+        ),
+    ]
+    verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())
+    observador = ObservadorDeTurnoDaInterface(segredos_a_ocultar=("credencial-ficticia",))
+    observador.registrar_verificacao_factual(verificador.verificar(afirmacao, evidencias))
+    resposta = "Limitação: resposta não confirmada."
+    renderizar_inspecao_do_turno(resposta, observador.consolidar_inspecao(resposta))
+
+
+@pytest.mark.integracao_local
+def test_interface_exibe_os_dois_lados_do_conflito_no_diagnostico() -> None:
+    aplicacao = AppTest.from_function(exibir_diagnostico_de_conflito_para_teste).run()
+
+    assert not aplicacao.exception
+    painel = aplicacao.expander[0]
+    textos = "\n".join(str(item.value) for item in painel.text)
+    assert "O documento confirma o item." in textos
+    assert "sustentacao · 100.00% · Documento A (trecho-1)" in textos
+    assert "contradicao · 100.00% · Documento B (trecho-2)" in textos
+    assert any("contradicao · confiança 100.00%" in item.value for item in painel.markdown)
+    assert painel.code[0].value == "O documento confirma o item."
+    assert "O documento não confirma o item." in painel.code[1].value
+    assert "[SEGREDO_OCULTADO]" in painel.code[1].value
+    assert "credencial-ficticia" not in painel.code[1].value
 
 
 @pytest.mark.integracao_local
@@ -45,8 +109,8 @@ def test_montagem_streamlit_usa_http_quando_openfda_esta_em_modo_real(
             ConfiguracaoDoSistema(
                 caminho_do_banco_de_dados_sqlite=tmp_path / "interface.sqlite3",
                 modo_da_api_externa="real",
+                modo_de_execucao_do_modelo="opencode_go",
             ),
-            "opencode_go",
         )
         resposta = contexto.orquestrador.conversar(
             identificador_do_perfil="perfil_sintetico_ana",
@@ -72,7 +136,7 @@ def criar_fabrica_simulada_para_teste(caminho_do_banco: Path):
             modo_da_api_externa="simulado",
             modo_de_verificacao_factual="simulado",
         )
-        contexto = montar_contexto_da_interface(configuracao, "simulado")
+        contexto = montar_contexto_da_interface(configuracao)
         contexto.modo_ativo = modo_selecionado
         return contexto
 
@@ -121,6 +185,11 @@ def test_interface_streamlit_executa_conversa_multiturno_com_inspecao_e_selo(
         "Tenho alergia a dipirona. O que diz a bula sobre interação de etoricoxibe?"
     ).run()
     assert not aplicacao.exception
+    primeira_inspecao = aplicacao.session_state["inspecoes_da_visualizacao"][1]
+    assert primeira_inspecao.aprovado
+    assert [chamada.nome for chamada in primeira_inspecao.chamadas_de_ferramentas] == [
+        "buscar_trechos_de_bulas"
+    ]
 
     aplicacao.chat_input[0].set_value(
         "Consulte na tabela do banco a interação entre varfarina e ibuprofeno."
@@ -140,6 +209,40 @@ def test_interface_streamlit_executa_conversa_multiturno_com_inspecao_e_selo(
     )
     assert "alergia declarada: dipirona" in textos_barra_lateral.lower()
     assert "buscar_trechos_de_bulas" in textos_barra_lateral
+
+
+@pytest.mark.integracao_local
+def test_interface_exibe_falha_do_provedor_e_permite_nova_tentativa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conversar = OrquestradorDeConversa.conversar
+    consulta = "Consulte a bula de etoricoxibe."
+    entregas = iter((False, True, False))
+
+    def conversar_com_falha_temporaria(self, **argumentos):
+        if next(entregas):
+            raise ErroDoProvedorDeModelo("OpenCode Go: HTTP 400. detalhe-privado")
+        return conversar(self, **argumentos)
+
+    monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_com_falha_temporaria)
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
+        criar_fabrica_simulada_para_teste(tmp_path / "falha_provedor.sqlite3")
+    )
+    aplicacao.run()
+    aplicacao.chat_input[0].set_value(consulta).run()
+    assert len(aplicacao.chat_message) == 2
+
+    aplicacao.chat_input[0].set_value(consulta).run()
+    assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 2
+    assert "Tente enviar a pergunta novamente." in aplicacao.error[0].value
+    assert "detalhe-privado" not in extrair_textos_da_aplicacao(aplicacao)
+
+    aplicacao.chat_input[0].set_value(consulta).run()
+    assert not aplicacao.exception
+    assert not aplicacao.error
+    assert len(aplicacao.chat_message) == 4
 
 
 @pytest.mark.integracao_local
@@ -183,25 +286,9 @@ def test_interface_streamlit_isola_perfil_modo_nova_conversa_e_exibe_limitacao(
     assert "Limitação:" in textos_apos_limitacao
     assert "Bloqueada por verificação" in textos_apos_limitacao
 
-    # O modo real começa com seu próprio histórico e suas próprias inspeções
-    aplicacao.sidebar.selectbox[1].select("opencode_go").run()
-    assert not aplicacao.exception
-    assert len(aplicacao.chat_message) == 0
-    assert aplicacao.session_state["inspecoes_da_visualizacao"] == {}
-    aplicacao.chat_input[0].set_value("Verifique na openFDA as advertências da varfarina.").run()
-    assert not aplicacao.exception
-    assert len(aplicacao.chat_message) == 2
-    assert "Limitação:" not in extrair_textos_da_aplicacao(aplicacao)
-
-    aplicacao.sidebar.selectbox[1].select("simulado").run()
-    assert not aplicacao.exception
-    assert len(aplicacao.chat_message) == 2
-    assert "Bloqueada por verificação" in extrair_textos_da_aplicacao(aplicacao)
-
-    aplicacao.sidebar.selectbox[1].select("opencode_go").run()
     aplicacao.sidebar.selectbox[0].select("perfil_sintetico_ana").run()
     assert not aplicacao.exception
-    assert len(aplicacao.chat_message) == 0
+    assert len(aplicacao.chat_message) == 2
     textos_da_ana = "\n".join(str(item.value) for item in aplicacao.sidebar.markdown)
     assert "alergia declarada: paracetamol" in textos_da_ana.lower()
 

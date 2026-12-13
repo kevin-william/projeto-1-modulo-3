@@ -32,6 +32,7 @@ def test_prompt_ptcf_contem_secoes_obrigatorias_few_shot_e_decomposicao() -> Non
     assert "### FORMAT" in prompt_sistema
     assert "### FEW-SHOT" in prompt_sistema
     assert "Chain-of-Thought" in prompt_sistema
+    assert "Decisoes observaveis:" in prompt_sistema
 
     template = criar_template_ptcf_com_few_shot()
     mensagens = template.format_messages(
@@ -40,6 +41,21 @@ def test_prompt_ptcf_contem_secoes_obrigatorias_few_shot_e_decomposicao() -> Non
     )
     assert len(mensagens) == 2
     assert "PERSONA" in mensagens[0].content
+
+
+@pytest.mark.unitario
+def test_prompt_ptcf_direto_alinha_formato_e_exemplos() -> None:
+    prompt_sistema = construir_prompt_sistema_ptcf(resposta_direta=True)
+
+    assert "uma a tres frases curtas" in prompt_sistema
+    assert "ate 45 palavras no total e uma afirmacao por frase" in prompt_sistema
+    assert "somente fatos sustentados pelos trechos retornados" in prompt_sistema
+    assert "escolha um unico achado central" in prompt_sistema
+    assert "sem cabecalhos, listas, preambulos" in prompt_sistema
+    assert "atribuicoes a fontes" in prompt_sistema
+    assert "declare a limitacao em uma frase direta" in prompt_sistema
+    assert "Decisoes observaveis:" not in prompt_sistema
+    assert "Saida esperada: A via de administracao e oral." in prompt_sistema
 
 
 @pytest.mark.unitario

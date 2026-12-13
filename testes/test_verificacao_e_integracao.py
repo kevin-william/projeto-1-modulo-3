@@ -20,7 +20,19 @@ def test_inferencia_deterministica_e_conflito():
     assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento causa sangramento.")]).aprovado
     assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento não causa sangramento.")]).classificacao_geral == ClassificacaoFactual.CONTRADICAO
     assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento é oral.")]).classificacao_geral == ClassificacaoFactual.NEUTRALIDADE
-    assert not verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento causa sangramento."), evidencia("O medicamento não causa sangramento.")]).aprovado
+    favoravel = evidencia("O medicamento causa sangramento.")
+    contraria = evidencia("O medicamento não causa sangramento.")
+    resultado = verificador.verificar("O medicamento causa sangramento.", [favoravel, contraria])
+    assert not resultado.aprovado
+    afirmacao = resultado.afirmacoes[0]
+    assert afirmacao.classificacao == ClassificacaoFactual.CONTRADICAO
+    assert [
+        (item.classificacao, item.confianca, item.evidencia)
+        for item in afirmacao.comparacoes_relevantes
+    ] == [
+        (ClassificacaoFactual.SUSTENTACAO, 1.0, favoravel),
+        (ClassificacaoFactual.CONTRADICAO, 1.0, contraria),
+    ]
 
 
 def test_coerencia_detecta_negacao_e_risco():

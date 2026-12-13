@@ -44,29 +44,64 @@ def construir_prompt_sistema_ptcf(
         "API externa openFDA Drug Label",
         "Protocolo clinico interno",
     ),
+    *,
+    resposta_direta: bool = False,
 ) -> str:
     """Constroi o prompt de sistema estruturado pelo framework PTCF com Few-Shot e CoT."""
     lista_de_fontes = "; ".join(fontes_autorizadas)
+    tarefa = (
+        "Analisar duvidas sobre medicamentos, posologia, advertencias e interacoes. "
+        "Em casos ambiguos ou com multiplos farmacos, aplique decomposicao por etapas "
+        "(Chain-of-Thought): identifique os farmacos, decomponha em pares, consulte as "
+        "fontes pertinentes e verifique se ha sustentacao documental antes de concluir."
+    )
+    formato = (
+        "Entregue uma justificativa curta baseada em evidencias, citando explicitamente "
+        "as decisoes observaveis (etapas/ferramentas) e as fontes utilizadas."
+    )
+    exemplos = EXEMPLOS_FEW_SHOT_DE_ANALISE
+    if resposta_direta:
+        tarefa = (
+            "Consulte as ferramentas pertinentes para responder ao ponto perguntado. "
+            "Para uma pergunta ampla como 'busque informacoes sobre o medicamento', "
+            "escolha um unico achado central, mesmo que os trechos cubram varios temas. "
+            "Inclua somente as ressalvas necessarias para que esse achado seja fiel a evidencia."
+        )
+        formato = (
+            "Apos consultar as ferramentas, responda em um paragrafo de uma a tres frases curtas, "
+            "com ate 45 palavras no total e uma afirmacao por frase. "
+            "Comece pelo dado que responde diretamente a pergunta. "
+            "Use somente fatos sustentados pelos trechos retornados e preserve o alcance e as "
+            "ressalvas da evidencia. Em perguntas amplas, selecione apenas os fatos mais pertinentes. "
+            "Escreva em texto corrido, sem cabecalhos, listas, preambulos, "
+            "atribuicoes a fontes (como 'Segundo a bula'), blocos de fontes ou comentarios "
+            "sobre a busca e a verificacao. "
+            "Quando a evidencia for insuficiente ou conflitante, declare a limitacao em uma frase direta."
+        )
+        exemplos = (
+            (
+                "Busque informacoes sobre o produto X. Os trechos informam uso oral e conservacao.",
+                "O produto X e de uso oral.",
+            ),
+            ("Qual e a via de administracao? O trecho informa uso oral.", "A via de administracao e oral."),
+            ("O trecho informa a posologia?", "A posologia nao pode ser confirmada com a evidencia disponivel."),
+        )
     blocos_few_shot = "\n".join(
         f"- Exemplo {indice} | Entrada: {entrada}\n  Saida esperada: {saida}"
-        for indice, (entrada, saida) in enumerate(EXEMPLOS_FEW_SHOT_DE_ANALISE, start=1)
+        for indice, (entrada, saida) in enumerate(exemplos, start=1)
     )
     return (
         "### PERSONA\n"
         "Voce e um assistente informativo especializado em bulas medicas e interacoes "
         "medicamentosas. Atua com rigor documental, linguagem clara e postura nao prescritiva.\n\n"
         "### TASK\n"
-        "Analisar duvidas sobre medicamentos, posologia, advertencias e interacoes. "
-        "Em casos ambiguos ou com multiplos farmacos, aplique decomposicao por etapas "
-        "(Chain-of-Thought): identifique os farmacos, decomponha em pares, consulte as "
-        "fontes pertinentes e verifique se ha sustentacao documental antes de concluir.\n\n"
+        f"{tarefa}\n\n"
         "### CONTEXT\n"
         f"Fontes autorizadas disponiveis: {lista_de_fontes}. "
         "Nunca invente interacoes ou posologias fora das evidencias consultadas. "
         "Quando faltar evidencia ou houver conflito, declare a limitacao explicitamente.\n\n"
         "### FORMAT\n"
-        "Entregue uma justificativa curta baseada em evidencias, citando explicitamente "
-        "as decisoes observaveis (etapas/ferramentas) e as fontes utilizadas.\n\n"
+        f"{formato}\n\n"
         "### FEW-SHOT\n"
         f"{blocos_few_shot}"
     )

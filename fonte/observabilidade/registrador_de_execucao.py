@@ -32,7 +32,7 @@ registrador_padrao = logging.getLogger("agente_bulas.observabilidade")
 def sanitizar_texto_de_evento(
     texto: str,
     segredos_adicionais: tuple[str, ...] = (),
-    limite_de_caracteres: int = 240,
+    limite_de_caracteres: int | None = 240,
 ) -> str:
     """Remove segredos conhecidos e limita o tamanho do texto registrado em logs."""
     texto_sanitizado = str(texto)
@@ -42,7 +42,7 @@ def sanitizar_texto_de_evento(
     for padrao in PADROES_DE_SEGREDOS:
         texto_sanitizado = padrao.sub("[SEGREDO_OCULTADO]", texto_sanitizado)
     texto_limpo = " ".join(texto_sanitizado.split())
-    if len(texto_limpo) > limite_de_caracteres:
+    if limite_de_caracteres is not None and len(texto_limpo) > limite_de_caracteres:
         return texto_limpo[:limite_de_caracteres] + "..."
     return texto_limpo
 

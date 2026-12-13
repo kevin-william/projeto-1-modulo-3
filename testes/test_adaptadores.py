@@ -27,6 +27,7 @@ from fonte.adaptadores.vetorizador_compativel import (
     DIMENSAO_DO_VETOR,
     gerar_vetor_normalizado,
 )
+from fonte.agente import construir_agente_react, executar_consulta_no_agente
 from fonte.configuracao import AnaliseDeInteracaoEstruturada, carregar_configuracao_do_sistema
 from fonte.configuracao.contratos_de_dominio import ClassificacaoFactual, MensagemDaConversa
 from fonte.configuracao.protocolos_de_dominio import (
@@ -40,6 +41,7 @@ from fonte.configuracao.protocolos_de_dominio import (
     ValidadorDeCoerencia,
     VerificadorFactual,
 )
+from fonte.memoria import GerenciadorDeJanelaComPoda
 from testes.dubles.dubles_de_dominio import (
     DubleDeBuscadorVetorialDeBulas,
     DubleDeClienteApiExternaDeBulas,
@@ -62,6 +64,50 @@ ARQUIVO_DE_REFERENCIA_DO_VETORIZADOR = (
 def consultar_bula_de_teste(nome_do_medicamento: str) -> str:
     """Consulta a bula de um medicamento (ferramenta de teste)."""
     return f"bula de {nome_do_medicamento}"
+
+
+@pytest.mark.unitario
+def test_poda_preserva_pergunta_e_retornos_longos_no_ciclo_anthropic() -> None:
+    evidencia = "Trecho sintético completo da ferramenta. " * 700
+
+    @tool
+    def consultar_evidencia(nome: str) -> str:
+        """Retorna evidência sintética longa."""
+        return evidencia + nome
+
+    pergunta = "Consulte as duas evidências."
+    chamadas = [
+        {"type": "tool_use", "id": f"call_{n}", "name": "consultar_evidencia",
+         "input": {"nome": n}}
+        for n in ("a", "b")
+    ]
+
+    def responder(requisicao: httpx.Request) -> httpx.Response:
+        mensagens = json.loads(requisicao.content)["messages"]
+        if not mensagens:
+            return httpx.Response(400, json={"error": "messages must not be empty"})
+        if len(mensagens) == 1:
+            return httpx.Response(200, json={"stop_reason": "tool_use", "content": chamadas})
+        return httpx.Response(200, json={
+            "stop_reason": "end_turn", "content": [{"type": "text", "text": "Resposta final."}],
+        })
+
+    adaptador, requisicoes = criar_adaptador("anthropic", responder)
+    agente = construir_agente_react(
+        adaptador, [consultar_evidencia], gerenciador_de_janela=GerenciadorDeJanelaComPoda(),
+    )
+    resultado = executar_consulta_no_agente(agente, pergunta)
+
+    assert resultado.resposta_final == "Resposta final."
+    assert len(requisicoes) == 2
+    assert json.loads(requisicoes[1].content)["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": pergunta}]},
+        {"role": "assistant", "content": chamadas},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"call_{n}", "content": evidencia + n}
+            for n in ("a", "b")
+        ]},
+    ]
 
 
 def criar_adaptador(protocolo: str, manipulador) -> tuple[AdaptadorChatOpenCodeGo, list[httpx.Request]]:

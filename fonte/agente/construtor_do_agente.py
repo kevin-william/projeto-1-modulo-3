@@ -65,6 +65,13 @@ def construir_middleware_de_poda(
         originais = list(request.messages)
         if request.system_message is not None:
             originais.insert(0, request.system_message)
+        inicio_do_turno = next(
+            (indice for indice in range(len(originais) - 1, -1, -1)
+             if originais[indice].type == "human"),
+            len(originais),
+        )
+        while inicio_do_turno > 0 and originais[inicio_do_turno - 1].type == "system":
+            inicio_do_turno -= 1
         mensagens_neutras = converter_para_mensagens_de_dominio(originais)
         selecionadas = gerenciador_de_janela.reduzir_historico(mensagens_neutras)
 
@@ -73,19 +80,30 @@ def construir_middleware_de_poda(
         identidades_originais = {id(mensagem) for mensagem in mensagens_neutras}
         restantes = list(selecionadas)
         preservadas: list[BaseMessage] = []
-        for original, neutra in reversed(list(zip(originais, mensagens_neutras))):
-            if not restantes:
-                break
-            selecionada = restantes[-1]
-            if neutra is selecionada or (
+        for indice in range(len(originais) - 1, -1, -1):
+            original = originais[indice]
+            neutra = mensagens_neutras[indice]
+            selecionada = restantes[-1] if restantes else None
+            corresponde = neutra is selecionada or (
                 id(selecionada) not in identidades_originais and neutra == selecionada
-            ):
+            )
+            if corresponde:
                 restantes.pop()
-                if original is not request.system_message:
-                    preservadas.append(original)
+            # A poda pode remover histórico antigo, mas o turno em andamento
+            # precisa da pergunta e dos retornos completos para concluir o ReAct.
+            if original is not request.system_message and (corresponde or indice >= inicio_do_turno):
+                preservadas.append(original)
         novas_mensagens = preservar_integridade_de_pares_de_ferramenta(
             list(reversed(preservadas))
         )
+        primeira_pergunta = next(
+            (indice for indice, mensagem in enumerate(novas_mensagens) if mensagem.type == "human"),
+            0,
+        )
+        # A borda da poda pode começar na resposta de um turno antigo.
+        sistemas = [mensagem for mensagem in novas_mensagens[:primeira_pergunta]
+                    if mensagem.type == "system"]
+        novas_mensagens = [*sistemas, *novas_mensagens[primeira_pergunta:]]
         requisicao_podada = request.override(messages=novas_mensagens)
         return handler(requisicao_podada)
 
@@ -142,7 +160,7 @@ def construir_agente_react(
     return create_agent(
         model=modelo_de_linguagem,
         tools=list(ferramentas),
-        system_prompt=prompt_de_sistema or construir_prompt_sistema_ptcf(),
+        system_prompt=prompt_de_sistema or construir_prompt_sistema_ptcf(resposta_direta=True),
         middleware=middlewares,
         checkpointer=checkpointer if checkpointer is not None else MemorySaver(),
     )

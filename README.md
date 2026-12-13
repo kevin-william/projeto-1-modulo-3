@@ -75,7 +75,9 @@ Gera o relatório estruturado em `saida/relatorio_avaliacao_langsmith.json` com 
 .\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
 ```
 
-No navegador (`http://localhost:8501`), mantenha **Modo de execução = `Simulado (offline e determinístico)`** na barra lateral.
+No navegador (`http://localhost:8501`), o modo do modelo é definido por `MODO_DE_EXECUCAO_DO_MODELO=simulado` no `.env`.
+
+Após alterar o `.env`, reinicie o Streamlit para carregar a configuração e recriar os contextos. Variáveis já definidas no ambiente do processo têm precedência sobre o arquivo `.env`.
 
 Cada combinação de perfil, sessão e modo tem seu próprio histórico e painel de inspeção. Os fatos declarados continuam vinculados ao perfil. As sessões antigas gravadas antes da separação ficam preservadas no SQLite e deixam de aparecer no histórico por modo.
 
@@ -166,7 +168,7 @@ LANGSMITH_PROJECT=agente-bulas-interacoes
    .\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
    ```
 2. Abra o endereço exibido no terminal (normalmente `http://localhost:8501`).
-3. **Importante:** na barra lateral esquerda, altere o seletor **Modo de execução** de `Simulado` para **`Real (OpenCode Go)`**.
+3. O modo do modelo é definido por `MODO_DE_EXECUCAO_DO_MODELO=opencode_go` no `.env`; o modo ativo é exibido na interface.
 4. Escolha o perfil sintético (**Ana Sintética** ou **Carlos Sintético**) e envie perguntas no chat. Exemplos para testar todas as fontes ao vivo:
    - **SQLite (Text-to-Query):** *"Consulte na tabela do banco a interação registrada entre varfarina e ibuprofeno."*
    - **openFDA ao vivo:** *"Verifique na openFDA as advertências de sangramento da varfarina."*
@@ -244,7 +246,7 @@ $env:HF_HOME="saida/cache_huggingface"
 - `fonte/memoria/`: gerenciamento de janela por poda (`trim_messages`) com sumarização incremental (`gerenciador_de_janela.py`), persistência atômica de turnos (`repositorio_de_sessoes.py`), extração de fatos declarados (`fatos_declarados.py`), reconhecimento de intenção (`reconhecedor_de_intencao.py`) e memória de longo prazo CoALA isolada por perfil (`memoria_de_longo_prazo.py`).
 - `fonte/verificacao/`: verificação factual por NLI (`verificador_factual.py`, suportando substituto determinístico e `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` rev `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c`) e guardrail de coerência lógica (`validador_de_coerencia.py`).
 - `fonte/agente/`: agente ReAct moderno (`create_agent`, `MemorySaver`, `ToolErrorMiddleware`, `ModelCallLimitMiddleware` e poda por `@wrap_model_call`) e agente integrador único (`OrquestradorDeConversa`).
-- `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com troca de perfil/sessão/modo, botão de nova conversa, painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
+- `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com troca de perfil e sessão, modo configurado no ambiente, botão de nova conversa, painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
 - `avaliacao/`: conjunto Ground Truth versionado (`1.0.0`), avaliadores compatíveis com LangSmith (`intermediate_step_correctness`, `corretude_semantica` e `verificacao_factual`) e executor CLI local/remoto.
 - `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`) e geração da amostra portátil FAISS (`gerar_amostra_portatil_faiss.py`).
 - `testes/`: suíte automatizada (`pytest`) com testes offline, 5 marcadores de integração real e dublês tipados em `testes/dubles/`.

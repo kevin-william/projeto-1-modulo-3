@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from typing import Any
 import streamlit as st
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
+from fonte.adaptadores import ErroDoProvedorDeModelo
 from fonte.adaptadores.adaptador_modelo_simulado import (
     AdaptadorModeloSimulado,
     identificar_medicamentos_no_texto,
@@ -51,11 +53,6 @@ from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
 PERFIS_DISPONIVEIS: tuple[tuple[str, str], ...] = (
     ("perfil_sintetico_ana", "Ana Sintética (uso contínuo de varfarina; alergia a dipirona)"),
     ("perfil_sintetico_carlos", "Carlos Sintético (uso contínuo de losartana; hipertensão)"),
-)
-
-MODOS_DISPONIVEIS: tuple[tuple[str, str], ...] = (
-    ("simulado", "Simulado (offline e determinístico)"),
-    ("opencode_go", "Real (OpenCode Go)"),
 )
 
 ROTULOS_DE_ORIGEM: dict[str, str] = {
@@ -114,7 +111,29 @@ class ObservadorDeTurnoDaInterface:
 
     def registrar_verificacao_factual(self, resultado: ResultadoDeVerificacaoFactual) -> None:
         """Registra o resultado emitido pelo verificador factual."""
-        self.verificacao_factual_atual = resultado
+        def sanitizar(texto: str) -> str:
+            return sanitizar_texto_de_evento(texto, self._segredos_a_ocultar, limite_de_caracteres=None)
+
+        afirmacoes = []
+        for afirmacao in resultado.afirmacoes:
+            comparacoes = []
+            for comparacao in afirmacao.comparacoes_relevantes:
+                evidencia = comparacao.evidencia
+                evidencia_sanitizada = evidencia.model_copy(update={
+                    "identificador": sanitizar(evidencia.identificador),
+                    "referencia": sanitizar(evidencia.referencia),
+                    "trecho_ou_dado": sanitizar(evidencia.trecho_ou_dado),
+                })
+                comparacoes.append(comparacao.model_copy(update={"evidencia": evidencia_sanitizada}))
+            afirmacoes.append(afirmacao.model_copy(update={
+                "afirmacao": sanitizar(afirmacao.afirmacao),
+                "comparacoes_relevantes": comparacoes,
+                "identificadores_de_evidencia": [
+                    sanitizar(identificador) for identificador in afirmacao.identificadores_de_evidencia
+                ],
+                "justificativa": sanitizar(afirmacao.justificativa),
+            }))
+        self.verificacao_factual_atual = resultado.model_copy(update={"afirmacoes": afirmacoes})
 
     def registrar_coerencia_logica(self, resultado: ResultadoDeCoerenciaLogica) -> None:
         """Registra o resultado emitido pelo validador de coerência lógica."""
@@ -352,7 +371,17 @@ class ModeloSimuladoParaInterface(AdaptadorModeloSimulado):
             return super()._responder_apos_ferramenta(mensagens)
 
         if consulta.estado == EstadoDaConsulta.DADOS_ENCONTRADOS and consulta.evidencias:
-            return AIMessage(content=consulta.evidencias[0].trecho_ou_dado)
+            trecho = consulta.evidencias[0].trecho_ou_dado
+            if consulta.origem in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
+                # O simulador devolve uma afirmação do trecho, com a mesma
+                # delimitação usada pelo verificador factual determinístico.
+                frase = next(
+                    (parte.strip() for parte in re.split(r"[.!?;\n]+", trecho) if parte.strip()),
+                    "",
+                )
+                if frase:
+                    return AIMessage(content=f"{frase}.")
+            return AIMessage(content=trecho)
         medicamentos = identificar_medicamentos_no_texto(conteudo)
         referencia = ", ".join(medicamentos) if medicamentos else "a consulta solicitada"
         return AIMessage(
@@ -383,18 +412,16 @@ def extrair_segredos_da_configuracao(configuracao: ConfiguracaoDoSistema) -> tup
 
 def montar_contexto_da_interface(
     configuracao: ConfiguracaoDoSistema,
-    modo_selecionado: str,
 ) -> ContextoDaInterface:
     """Monta explicitamente todas as dependências do `OrquestradorDeConversa`."""
     caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
     configuracao_efetiva = configuracao.model_copy(
         update={
-            "modo_de_execucao_do_modelo": modo_selecionado,
             "caminho_do_banco_de_dados_sqlite": caminho_banco,
         }
     )
 
-    if modo_selecionado == "simulado":
+    if configuracao_efetiva.modo_de_execucao_do_modelo == "simulado":
         modelo_de_linguagem = ModeloSimuladoParaInterface()
         cliente_openfda = ClienteOpenFdaSimuladoLocal()
         verificador_base = construir_verificador_factual(
@@ -465,13 +492,14 @@ def montar_contexto_da_interface(
         orquestrador=orquestrador,
         observador=observador,
         nomes_das_ferramentas=[ferramenta.name for ferramenta in ferramentas],
-        modo_ativo=modo_selecionado,
+        modo_ativo=configuracao_efetiva.modo_de_execucao_do_modelo,
         origem_do_indice_vetorial=origem_do_indice,
     )
 
 
-def obter_ou_criar_contexto_da_interface(modo_selecionado: str) -> ContextoDaInterface:
+def obter_ou_criar_contexto_da_interface(configuracao: ConfiguracaoDoSistema) -> ContextoDaInterface:
     """Obtém o contexto em cache por modo, respeitando fábrica injetada em testes."""
+    modo_selecionado = configuracao.modo_de_execucao_do_modelo
     cache_de_contextos: dict[str, ContextoDaInterface] = st.session_state.setdefault(
         "contextos_por_modo", {}
     )
@@ -484,8 +512,7 @@ def obter_ou_criar_contexto_da_interface(modo_selecionado: str) -> ContextoDaInt
     if fabrica_customizada is not None:
         contexto = fabrica_customizada(modo_selecionado)
     else:
-        configuracao = carregar_configuracao_do_sistema()
-        contexto = montar_contexto_da_interface(configuracao, modo_selecionado)
+        contexto = montar_contexto_da_interface(configuracao)
     cache_de_contextos[modo_selecionado] = contexto
     return contexto
 
@@ -493,7 +520,6 @@ def obter_ou_criar_contexto_da_interface(modo_selecionado: str) -> ContextoDaInt
 def inicializar_estado_da_sessao() -> None:
     """Garante chaves iniciais de estado em `st.session_state`."""
     st.session_state.setdefault("perfil_selecionado", PERFIS_DISPONIVEIS[0][0])
-    st.session_state.setdefault("modo_selecionado", "simulado")
     st.session_state.setdefault("identificador_da_sessao", "sessao_principal")
     st.session_state.setdefault("inspecoes_da_visualizacao", {})
     st.session_state.setdefault("inspecoes_por_contexto", {})
@@ -562,6 +588,24 @@ def renderizar_inspecao_do_turno(
                 f"Verificação factual: {inspecao.verificacao_factual.classificacao_geral.value} "
                 f"(modelo: {inspecao.verificacao_factual.modelo_utilizado})"
             )
+            if inspecao.verificacao_factual.afirmacoes:
+                st.markdown("**Diagnóstico por frase**")
+                st.caption(
+                    "As frases avaliadas são candidatas do modelo. A confiança é a "
+                    "pontuação do verificador para a classificação exibida."
+                )
+                for afirmacao in inspecao.verificacao_factual.afirmacoes:
+                    st.text(afirmacao.afirmacao)
+                    st.write(f"{afirmacao.classificacao.value} · confiança {afirmacao.confianca:.2%}")
+                    if afirmacao.justificativa:
+                        st.caption(afirmacao.justificativa)
+                    for comparacao in afirmacao.comparacoes_relevantes:
+                        evidencia = comparacao.evidencia
+                        st.text(
+                            f"{comparacao.classificacao.value} · {comparacao.confianca:.2%} · "
+                            f"{evidencia.referencia} ({evidencia.identificador})"
+                        )
+                        st.code(evidencia.trecho_ou_dado, language="text")
         if inspecao.coerencia_logica is not None:
             estado_coerencia = "aprovada" if inspecao.coerencia_logica.coerente else "reprovada"
             st.write(f"Coerência lógica: {estado_coerencia}")
@@ -581,6 +625,15 @@ def executar_aplicacao_streamlit() -> None:
     )
     inicializar_estado_da_sessao()
 
+    try:
+        if "configuracao_da_interface" not in st.session_state:
+            st.session_state["configuracao_da_interface"] = carregar_configuracao_do_sistema()
+        configuracao = st.session_state["configuracao_da_interface"]
+        modo_selecionado = configuracao.modo_de_execucao_do_modelo
+    except Exception as erro:
+        st.error(f"Não foi possível carregar a configuração: {erro}")
+        return
+
     st.title("Agente Cognitivo de Bulas Médicas e Interações Medicamentosas")
     st.caption(
         "Assistente informativo conectado ao OrquestradorDeConversa com memória CoALA e "
@@ -596,15 +649,6 @@ def executar_aplicacao_streamlit() -> None:
             options=ids_perfis,
             format_func=lambda identificador: rotulos_perfis[identificador],
             key="perfil_selecionado",
-        )
-
-        ids_modos = [item[0] for item in MODOS_DISPONIVEIS]
-        rotulos_modos = dict(MODOS_DISPONIVEIS)
-        modo_selecionado = st.selectbox(
-            "Modo de execução",
-            options=ids_modos,
-            format_func=lambda identificador: rotulos_modos[identificador],
-            key="modo_selecionado",
         )
 
         identificador_da_sessao = st.text_input(
@@ -624,7 +668,7 @@ def executar_aplicacao_streamlit() -> None:
     sessao_do_historico = f"streamlit:{modo_selecionado}:{identificador_da_sessao}"
 
     try:
-        contexto = obter_ou_criar_contexto_da_interface(modo_selecionado)
+        contexto = obter_ou_criar_contexto_da_interface(configuracao)
     except Exception as erro:
         st.error(f"Não foi possível inicializar o modo `{modo_selecionado}`: {erro}")
         return
@@ -640,18 +684,22 @@ def executar_aplicacao_streamlit() -> None:
         indice_do_turno = len(historico_atual) // 2 + 1
         identificador_do_turno = f"turno_{indice_do_turno}_{uuid.uuid4().hex[:6]}"
         contexto.observador.reiniciar_turno()
-        resposta_do_agente = contexto.orquestrador.conversar(
-            identificador_do_perfil=perfil_selecionado,
-            identificador_da_sessao=sessao_do_historico,
-            identificador_do_turno=identificador_do_turno,
-            consulta=consulta_do_usuario.strip(),
-        )
-        inspecao_do_turno = contexto.observador.consolidar_inspecao(resposta_do_agente)
-        historico_atualizado = contexto.orquestrador.sessoes.listar_mensagens(
-            perfil_selecionado, sessao_do_historico
-        )
-        indice_da_resposta = len(historico_atualizado) - 1
-        st.session_state["inspecoes_da_visualizacao"][indice_da_resposta] = inspecao_do_turno
+        try:
+            resposta_do_agente = contexto.orquestrador.conversar(
+                identificador_do_perfil=perfil_selecionado,
+                identificador_da_sessao=sessao_do_historico,
+                identificador_do_turno=identificador_do_turno,
+                consulta=consulta_do_usuario.strip(),
+            )
+        except ErroDoProvedorDeModelo:
+            st.error("O provedor do modelo não concluiu a consulta. Tente enviar a pergunta novamente.")
+        else:
+            inspecao_do_turno = contexto.observador.consolidar_inspecao(resposta_do_agente)
+            historico_atualizado = contexto.orquestrador.sessoes.listar_mensagens(
+                perfil_selecionado, sessao_do_historico
+            )
+            indice_da_resposta = len(historico_atualizado) - 1
+            st.session_state["inspecoes_da_visualizacao"][indice_da_resposta] = inspecao_do_turno
 
     historico = contexto.orquestrador.sessoes.listar_mensagens(
         perfil_selecionado, sessao_do_historico

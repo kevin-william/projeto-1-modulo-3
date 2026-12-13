@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from fonte.configuracao.contratos_de_dominio import (
-    AfirmacaoVerificada, ClassificacaoFactual, EvidenciaDocumental,
+    AfirmacaoVerificada, ClassificacaoFactual, ComparacaoFactualComEvidencia, EvidenciaDocumental,
     ResultadoDeVerificacaoFactual,
 )
 
@@ -92,7 +92,17 @@ class VerificadorFactualPorInferencia:
                 sustentacoes = [(e, c, v) for e, c, v in relevantes if c == ClassificacaoFactual.SUSTENTACAO]
                 escolhidos = contradicoes or sustentacoes
                 classificacao = escolhidos[0][1] if escolhidos else ClassificacaoFactual.NEUTRALIDADE
-                verificadas.append(AfirmacaoVerificada(afirmacao=afirmacao, classificacao=classificacao, confianca=max((v for _, _, v in escolhidos), default=0.0), identificadores_de_evidencia=[e.identificador for e, _, _ in escolhidos], justificativa="Conflito entre fontes." if contradicoes and sustentacoes else ""))
+                verificadas.append(AfirmacaoVerificada(
+                    afirmacao=afirmacao,
+                    classificacao=classificacao,
+                    confianca=max((v for _, _, v in escolhidos), default=0.0),
+                    identificadores_de_evidencia=[e.identificador for e, _, _ in escolhidos],
+                    justificativa="Conflito entre fontes." if contradicoes and sustentacoes else "",
+                    comparacoes_relevantes=[
+                        ComparacaoFactualComEvidencia(evidencia=e, classificacao=c, confianca=v)
+                        for e, c, v in relevantes
+                    ],
+                ))
         except Exception as erro:
             return ResultadoDeVerificacaoFactual(aprovado=False, classificacao_geral=ClassificacaoFactual.INDISPONIVEL, modelo_utilizado=self.estrategia.nome, revisao_do_modelo=self.estrategia.revisao, motivo_de_limitacao=f"Falha no verificador ({type(erro).__name__}).")
         classificacoes = {item.classificacao for item in verificadas}

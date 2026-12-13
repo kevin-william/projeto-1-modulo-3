@@ -149,6 +149,14 @@ class EntidadesExtraidasDaConsulta(BaseModel):
     subperguntas_decompostas: list[str] = Field(default_factory=list)
 
 
+class ComparacaoFactualComEvidencia(BaseModel):
+    """Classificacao de uma afirmacao frente a um trecho documental."""
+
+    evidencia: EvidenciaDocumental
+    classificacao: ClassificacaoFactual
+    confianca: float = Field(..., ge=0.0, le=1.0)
+
+
 class AfirmacaoVerificada(BaseModel):
     """Veredito factual individual de uma afirmacao clinica frente as evidencias."""
 
@@ -157,6 +165,7 @@ class AfirmacaoVerificada(BaseModel):
     confianca: float = Field(..., ge=0.0, le=1.0)
     identificadores_de_evidencia: list[str] = Field(default_factory=list)
     justificativa: str = ""
+    comparacoes_relevantes: list[ComparacaoFactualComEvidencia] = Field(default_factory=list)
 
 
 class ResultadoDeVerificacaoFactual(BaseModel):
