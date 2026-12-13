@@ -8,31 +8,44 @@ Assistente informativo de bulas médicas e interações medicamentosas construí
 
 ## Requisitos de Ambiente
 
-- **Sistema operacional:** Windows (PowerShell) ou Linux/macOS
+- **Sistema operacional:** Windows (PowerShell, alvo principal do lock) ou Linux/macOS
 - **Python:** 3.12 (validado em Python 3.12.6)
-- **Dependências:** listadas em `requirements.txt`
+- **Dependências diretas:** fixadas em `requirements.txt`
+- **Lock reproduzível (Windows + Python 3.12):** `requirements.lock.txt` (inclui dependências transitivas e o índice oficial CPU do PyTorch para `torch==2.15.0+cpu`)
 - **Versões principais validadas:** `langchain==1.6.0`, `langchain-core==1.9.4`, `langchain-community==0.4.2`, `langgraph==1.3.3`, `langsmith==0.16.12`, `faiss-cpu==1.16.1`, `pydantic==2.14.4`, `httpx==0.29.0`, `streamlit==1.68.0`, `pytest==9.2.0`
 
 ---
 
 ## Preparação Inicial do Ambiente (Comum aos Dois Modos)
 
-Execute estes passos uma única vez antes de escolher entre o **Modo de Testes (Simulado)** ou o **Modo Real**:
+No Windows (PowerShell), execute o comando idempotente de preparação (cria ou reutiliza `.venv`, sincroniza dependências a partir de `requirements.lock.txt`, cria `.env` se ausente e inicializa o SQLite preservando dados já existentes):
 
 ```powershell
-# 1. Criar e ativar o ambiente virtual Python 3.12
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-# 2. Instalar as dependências do projeto
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
-# 3. Criar o arquivo local .env a partir do modelo
-Copy-Item .env.example .env
-
-# 4. Inicializar o banco relacional SQLite (idempotente)
-.\.venv\Scripts\python.exe scripts/inicializar_banco_de_dados.py
+.\scripts\preparar_ambiente.ps1
 ```
+
+Para revalidar `.venv`, `.env` e o banco SQLite sem reinstalar pacotes:
+
+```powershell
+.\scripts\preparar_ambiente.ps1 --pular-instalacao
+```
+
+Em Linux/macOS (ou fora do lock de Windows/Python 3.12), use `requirements.txt` via `--sem-lock`:
+
+```bash
+python3.12 scripts/preparar_ambiente.py --sem-lock
+```
+
+### Atualização do arquivo de lock (`requirements.lock.txt`)
+
+Após alterar versões em `requirements.txt` em um ambiente Windows + Python 3.12 limpo e validado pela suíte de testes, regenere o lock mantendo a diretiva `--extra-index-url https://download.pytorch.org/whl/cpu` no cabeçalho:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# Atualize requirements.lock.txt preservando o cabecalho com --extra-index-url
+```
+
+*(O preparo de ambiente acima não baixa nem configura o modelo NLI local; essa etapa pertence à preparação de recursos locais.)*
 
 ---
 
