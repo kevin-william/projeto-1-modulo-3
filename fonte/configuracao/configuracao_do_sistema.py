@@ -15,6 +15,7 @@ ENDERECO_BASE_PADRAO_OPENFDA = "https://api.fda.gov/drug/label.json"
 ENDERECO_PADRAO_LANGSMITH = "https://api.smith.langchain.com"
 MODELO_PADRAO_DE_INFERENCIA_NATURAL = "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"
 REVISAO_PADRAO_DE_INFERENCIA_NATURAL = "8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c"
+DIRETORIO_PADRAO_DE_CACHE_DE_MODELOS = Path("saida/cache_huggingface")
 
 
 class ConfiguracaoDoSistema(BaseModel):
@@ -43,6 +44,7 @@ class ConfiguracaoDoSistema(BaseModel):
     modo_de_verificacao_factual: Literal["simulado", "real"] = "simulado"
     nome_do_modelo_de_inferencia_natural: str = MODELO_PADRAO_DE_INFERENCIA_NATURAL
     revisao_do_modelo_de_inferencia_natural: str = REVISAO_PADRAO_DE_INFERENCIA_NATURAL
+    diretorio_de_cache_de_modelos: Path = DIRETORIO_PADRAO_DE_CACHE_DE_MODELOS
     limiar_de_verificacao_factual: float = Field(default=0.75, ge=0.0, le=1.0)
 
     rastreamento_langsmith_ativo: bool = False
@@ -168,6 +170,13 @@ def carregar_configuracao_do_sistema(
             mapa_de_ambiente,
             ("REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL",),
             REVISAO_PADRAO_DE_INFERENCIA_NATURAL,
+        ),
+        diretorio_de_cache_de_modelos=Path(
+            ler_variavel_com_alternativas(
+                mapa_de_ambiente,
+                ("DIRETORIO_DE_CACHE_DE_MODELOS", "HF_HOME"),
+                str(DIRETORIO_PADRAO_DE_CACHE_DE_MODELOS),
+            )
         ),
         limiar_de_verificacao_factual=float(
             ler_variavel_com_alternativas(

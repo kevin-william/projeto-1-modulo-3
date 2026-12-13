@@ -45,7 +45,27 @@ Após alterar versões em `requirements.txt` em um ambiente Windows + Python 3.1
 # Atualize requirements.lock.txt preservando o cabecalho com --extra-index-url
 ```
 
-*(O preparo de ambiente acima não baixa nem configura o modelo NLI local; essa etapa pertence à preparação de recursos locais.)*
+*(O preparo de ambiente acima não baixa nem configura o modelo NLI local; para preparar e validar os recursos locais selecionados no `.env`, execute o passo abaixo.)*
+
+### Preparação e validação dos recursos locais
+
+Antes de executar a aplicação (especialmente no modo real), valide o banco SQLite, o índice FAISS e prepare previamente o modelo NLI no cache configurado (`DIRETORIO_DE_CACHE_DE_MODELOS`, padrão `saida/cache_huggingface`):
+
+```powershell
+# Preparar recursos conforme o .env (baixa e valida o modelo NLI quando MODO_DE_VERIFICACAO_FACTUAL=real)
+.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py
+
+# Validar estritamente offline (sem downloads)
+.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --apenas-validar
+```
+
+- **Espaço aproximado necessário:** ~560 MB para os pesos e tokenizador de `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (revisão fixada `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c`).
+- **Sem download automático na execução normal:** em tempo de execução (`MODO_DE_VERIFICACAO_FACTUAL=real`), `InferenciaPorModelo` carrega apenas arquivos locais (`local_files_only=True`). Se o modelo ou revisão não estiverem no cache configurado, a aplicação falha explicitamente com erro de preparação local (diferenciado de falhas de API remota) e orienta reexecutar `scripts/preparar_recursos_locais.py`.
+- **Atualização de modelo/revisão:** altere `MODELO_DE_INFERENCIA_NATURAL` ou `REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL` no `.env` e execute novamente `scripts/preparar_recursos_locais.py`.
+- **Índice FAISS integral:** não possui origem de download automático; quando `MODO_DO_INDICE_VETORIAL=integral`, o script apenas valida a existência e integridade de `piloto_jev.faiss` e `piloto_jev_chunks.json` no caminho configurado em `CAMINHO_DO_INDICE_FAISS_INTEGRAL`. Caso ausente, informe o caminho correto ou utilize `MODO_DO_INDICE_VETORIAL=amostra`.
+- **Solução de problemas:**
+  - *Erro de preparação local (`ErroDePreparacaoLocalDoModelo`)*: execute `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py` com acesso à rede e confira `DIRETORIO_DE_CACHE_DE_MODELOS`.
+  - *Falha de API remota (OpenCode Go / openFDA / LangSmith)*: verifique conectividade e credenciais no `.env` (nunca registradas em logs).
 
 ---
 
@@ -119,7 +139,7 @@ foreach ($nb in @(
 
 1. **Chave de API do OpenCode Go (`OPENCODE_GO_API_KEY`):** necessária para o modelo real (`MODO_DE_EXECUCAO_DO_MODELO=opencode_go`) e para o juiz *LLM-as-a-judge* real.
 2. **Acesso à internet:** necessário para chamadas ao vivo à API pública **openFDA Drug Label** (`https://api.fda.gov/drug/label.json`), para o **OpenCode Go**, para o **LangSmith** e para o primeiro download dos pesos do modelo NLI (`MoritzLaurer/mDeBERTa-v3-base-mnli-xnli`).
-3. **Cache do modelo NLI (Hugging Face):** na primeira execução com `MODO_DE_VERIFICACAO_FACTUAL=real`, os pesos do `mDeBERTa` (~560 MB) são baixados automaticamente. Definir `HF_HOME=saida/cache_huggingface` mantém o cache dentro do projeto.
+3. **Cache do modelo NLI (Hugging Face):** antes da primeira execução com `MODO_DE_VERIFICACAO_FACTUAL=real`, execute `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py` para baixar previamente os pesos do `mDeBERTa` (~560 MB) em `DIRETORIO_DE_CACHE_DE_MODELOS` (padrão `saida/cache_huggingface`) e validar o carregamento offline. Durante a execução normal, downloads automáticos ficam bloqueados.
 4. **Índice FAISS integral (opcional):** caso possua o índice completo (`piloto_jev.faiss` + `piloto_jev_chunks.json`, 4.174 trechos), informe o diretório em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` e use `MODO_DO_INDICE_VETORIAL=integral`. Se não possuir o acervo integral nesta máquina, mantenha `MODO_DO_INDICE_VETORIAL=amostra` (amostra portátil incluída no repositório).
 5. **Chave e workspace do LangSmith:** `LANGSMITH_API_KEY` precisa ter permissão de leitura e criação de datasets e experimentos. Se a API exigir a seleção explícita do workspace, informe seu ID em `LANGSMITH_WORKSPACE_ID`.
 

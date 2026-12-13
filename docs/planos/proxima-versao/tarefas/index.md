@@ -4,12 +4,12 @@ Plano de origem: [plano_proxima_versao.md](../plano_proxima_versao.md).
 
 Cada tarefa corresponde a um commit independente, com testes e documentação das mudanças de comportamento no mesmo commit. T07 é uma decisão documental prévia; T12 é uma suíte adicional de regressão, sem alterar produção.
 
-Progresso agregado: **1/12 tarefas concluídas (8%)**.
+Progresso agregado: **2/12 tarefas concluídas (17%)**.
 
 | Tarefa | Objetivo | Dependências | Commit | Status |
 |---|---|---|---|---|
 | [T01](T01-preparar-ambiente-reproduzivel.md) | Dependências reproduzíveis e preparação do ambiente | - | `build: preparar ambiente reproduzivel` | Concluída |
-| [T02](T02-preparar-recursos-locais-da-aplicacao.md) | Preparação e validação dos recursos locais | T01 | `build: preparar recursos locais da aplicacao` | Não iniciada |
+| [T02](T02-preparar-recursos-locais-da-aplicacao.md) | Preparação e validação dos recursos locais | T01 | `build: preparar recursos locais da aplicacao` | Concluída |
 | [T03](T03-emitir-eventos-de-progresso-do-turno.md) | Eventos reais de progresso no orquestrador | T01 | `feat: emitir eventos de progresso do turno` | Não iniciada |
 | [T04](T04-apresentar-progresso-da-consulta.md) | Progresso visível na interface | T03 | `feat: apresentar progresso da consulta` | Não iniciada |
 | [T05](T05-listar-sessoes-persistidas-por-perfil-e-modo.md) | Listagem persistente de sessões | T01 | `feat: listar sessoes persistidas por perfil e modo` | Não iniciada |

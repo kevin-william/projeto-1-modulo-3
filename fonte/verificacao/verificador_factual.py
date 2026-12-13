@@ -3,14 +3,23 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Protocol
+from pathlib import Path
+from typing import Any, Callable, Protocol
 
 from fonte.configuracao.contratos_de_dominio import (
-    AfirmacaoVerificada, ClassificacaoFactual, ComparacaoFactualComEvidencia, EvidenciaDocumental,
+    AfirmacaoVerificada,
+    ClassificacaoFactual,
+    ComparacaoFactualComEvidencia,
+    EvidenciaDocumental,
     ResultadoDeVerificacaoFactual,
 )
 
 NEGACAO_EXPLICITA = re.compile(r"\b(?:não|nao|nunca)\b", re.IGNORECASE)
+COMANDO_DE_PREPARACAO_LOCAL = ".\\.venv\\Scripts\\python.exe scripts/preparar_recursos_locais.py"
+
+
+class ErroDePreparacaoLocalDoModelo(RuntimeError):
+    """Erro explicito quando o modelo NLI local nao foi preparado no cache configurado."""
 
 
 def normalizar_frase(texto: str) -> str:
@@ -49,25 +58,81 @@ class InferenciaDeterministica:
 
 
 class InferenciaPorModelo:
-    """Carrega pesos fixados sob demanda e usa logits de NLI, sem fallback."""
-    def __init__(self, nome: str, revisao: str) -> None:
+    """Carrega pesos fixados do cache local (sem download automatico na execucao)."""
+
+    def __init__(
+        self,
+        nome: str,
+        revisao: str,
+        diretorio_de_cache: Path | str | None = None,
+        permitir_download: bool = False,
+        carregador_tokenizador: Callable[..., Any] | None = None,
+        carregador_modelo: Callable[..., Any] | None = None,
+    ) -> None:
         self.nome, self.revisao = nome, revisao
+        self.diretorio_de_cache = Path(diretorio_de_cache) if diretorio_de_cache is not None else None
+        self.permitir_download = permitir_download
+        self._carregador_tokenizador = carregador_tokenizador
+        self._carregador_modelo = carregador_modelo
         self._modelo = None
         self._tokenizador = None
 
+    def _argumentos_de_carregamento(self) -> dict[str, Any]:
+        argumentos: dict[str, Any] = {
+            "revision": self.revisao,
+            "local_files_only": not self.permitir_download,
+        }
+        if self.diretorio_de_cache is not None:
+            argumentos["cache_dir"] = str(self.diretorio_de_cache)
+        return argumentos
+
+    def _carregar_modelo_local(self) -> None:
+        if self._modelo is not None and self._tokenizador is not None:
+            return
+
+        carregador_tok = self._carregador_tokenizador
+        carregador_mod = self._carregador_modelo
+        if carregador_tok is None or carregador_mod is None:
+            from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+            carregador_tok = carregador_tok or AutoTokenizer.from_pretrained
+            carregador_mod = carregador_mod or AutoModelForSequenceClassification.from_pretrained
+
+        argumentos = self._argumentos_de_carregamento()
+        try:
+            self._tokenizador = carregador_tok(self.nome, **argumentos)
+            self._modelo = carregador_mod(self.nome, **argumentos)
+            self._modelo.eval()
+        except Exception as erro:
+            self._tokenizador = None
+            self._modelo = None
+            if not self.permitir_download:
+                cache_info = (
+                    f" no cache '{self.diretorio_de_cache}'"
+                    if self.diretorio_de_cache is not None
+                    else " no cache local do Hugging Face"
+                )
+                raise ErroDePreparacaoLocalDoModelo(
+                    f"Modelo NLI '{self.nome}' (revisao {self.revisao}) ausente ou incompleto"
+                    f"{cache_info}. Downloads automaticos estao desabilitados na execucao normal. "
+                    f"Execute `{COMANDO_DE_PREPARACAO_LOCAL}` para preparar os recursos locais."
+                ) from erro
+            raise
+
     def classificar(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
         import torch
-        from transformers import AutoModelForSequenceClassification, AutoTokenizer
-        if self._modelo is None:
-            self._tokenizador = AutoTokenizer.from_pretrained(self.nome, revision=self.revisao)
-            self._modelo = AutoModelForSequenceClassification.from_pretrained(self.nome, revision=self.revisao)
-            self._modelo.eval()
+
+        self._carregar_modelo_local()
         entrada = self._tokenizador(premissa, hipotese, truncation=True, max_length=512, return_tensors="pt")
         with torch.inference_mode():
             probabilidades = torch.softmax(self._modelo(**entrada).logits[0], dim=-1)
         posicao = int(probabilidades.argmax().item())
         rotulo = str(self._modelo.config.id2label[posicao]).lower()
-        mapa = {"entailment": ClassificacaoFactual.SUSTENTACAO, "contradiction": ClassificacaoFactual.CONTRADICAO, "neutral": ClassificacaoFactual.NEUTRALIDADE}
+        mapa = {
+            "entailment": ClassificacaoFactual.SUSTENTACAO,
+            "contradiction": ClassificacaoFactual.CONTRADICAO,
+            "neutral": ClassificacaoFactual.NEUTRALIDADE,
+        }
         if rotulo not in mapa:
             raise ValueError(f"Rotulo NLI desconhecido: {rotulo}")
         return mapa[rotulo], float(probabilidades[posicao])
@@ -103,8 +168,22 @@ class VerificadorFactualPorInferencia:
                         for e, c, v in relevantes
                     ],
                 ))
+        except ErroDePreparacaoLocalDoModelo as erro:
+            return ResultadoDeVerificacaoFactual(
+                aprovado=False,
+                classificacao_geral=ClassificacaoFactual.INDISPONIVEL,
+                modelo_utilizado=self.estrategia.nome,
+                revisao_do_modelo=self.estrategia.revisao,
+                motivo_de_limitacao=f"Erro de preparacao local: {erro}",
+            )
         except Exception as erro:
-            return ResultadoDeVerificacaoFactual(aprovado=False, classificacao_geral=ClassificacaoFactual.INDISPONIVEL, modelo_utilizado=self.estrategia.nome, revisao_do_modelo=self.estrategia.revisao, motivo_de_limitacao=f"Falha no verificador ({type(erro).__name__}).")
+            return ResultadoDeVerificacaoFactual(
+                aprovado=False,
+                classificacao_geral=ClassificacaoFactual.INDISPONIVEL,
+                modelo_utilizado=self.estrategia.nome,
+                revisao_do_modelo=self.estrategia.revisao,
+                motivo_de_limitacao=f"Falha no verificador ({type(erro).__name__}).",
+            )
         classificacoes = {item.classificacao for item in verificadas}
         geral = (ClassificacaoFactual.CONTRADICAO if ClassificacaoFactual.CONTRADICAO in classificacoes else ClassificacaoFactual.NEUTRALIDADE if ClassificacaoFactual.NEUTRALIDADE in classificacoes else ClassificacaoFactual.SUSTENTACAO)
         return ResultadoDeVerificacaoFactual(aprovado=geral == ClassificacaoFactual.SUSTENTACAO, classificacao_geral=geral, afirmacoes=verificadas, modelo_utilizado=self.estrategia.nome, revisao_do_modelo=self.estrategia.revisao)
@@ -113,7 +192,13 @@ class VerificadorFactualPorInferencia:
 def construir_verificador_factual(configuracao):
     """Seleciona explicitamente a estrategia configurada, sem troca silenciosa."""
     if configuracao.modo_de_verificacao_factual == "real":
-        estrategia = InferenciaPorModelo(configuracao.nome_do_modelo_de_inferencia_natural, configuracao.revisao_do_modelo_de_inferencia_natural)
+        diretorio_cache = getattr(configuracao, "diretorio_de_cache_de_modelos", None)
+        estrategia = InferenciaPorModelo(
+            configuracao.nome_do_modelo_de_inferencia_natural,
+            configuracao.revisao_do_modelo_de_inferencia_natural,
+            diretorio_de_cache=diretorio_cache,
+            permitir_download=False,
+        )
     else:
         estrategia = InferenciaDeterministica()
     return VerificadorFactualPorInferencia(estrategia, configuracao.limiar_de_verificacao_factual)

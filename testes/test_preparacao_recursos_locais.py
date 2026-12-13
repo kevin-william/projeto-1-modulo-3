@@ -1,0 +1,222 @@
+"""Testes para preparacao e validacao offline dos recursos locais (T02)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from fonte.configuracao.configuracao_do_sistema import (
+    ConfiguracaoDoSistema,
+    carregar_configuracao_do_sistema,
+)
+from fonte.configuracao.contratos_de_dominio import (
+    ClassificacaoFactual,
+    EvidenciaDocumental,
+    OrigemDaEvidencia,
+)
+from fonte.preparacao.recursos_locais import (
+    ErroDePreparacaoDeRecursoLocal,
+    preparar_modelo_nli_local,
+    preparar_recursos_locais,
+    validar_indice_vetorial_configurado,
+)
+from fonte.verificacao.verificador_factual import (
+    ErroDePreparacaoLocalDoModelo,
+    InferenciaPorModelo,
+    VerificadorFactualPorInferencia,
+    construir_verificador_factual,
+)
+from scripts.preparar_recursos_locais import main as main_preparar_recursos
+
+
+class _ModeloNliFalso:
+    def __init__(self) -> None:
+        self.config = SimpleNamespace(
+            id2label={0: "entailment", 1: "neutral", 2: "contradiction"}
+        )
+        self.em_eval = False
+
+    def eval(self) -> None:
+        self.em_eval = True
+
+    def __call__(self, **_kwargs):
+        return SimpleNamespace(logits=torch.tensor([[5.0, 0.1, 0.1]]))
+
+
+def _tokenizador_falso(premissa: str, hipotese: str, **_kwargs):
+    return {"input_ids": torch.tensor([[1, 2, 3]])}
+
+
+def test_configuracao_le_diretorio_de_cache_de_modelos() -> None:
+    cfg_padrao = carregar_configuracao_do_sistema(ambiente={}, carregar_arquivo_env=False)
+    assert cfg_padrao.diretorio_de_cache_de_modelos == Path("saida/cache_huggingface")
+
+    cfg_custom = carregar_configuracao_do_sistema(
+        ambiente={"DIRETORIO_DE_CACHE_DE_MODELOS": "cache_custom/hf"},
+        carregar_arquivo_env=False,
+    )
+    assert cfg_custom.diretorio_de_cache_de_modelos == Path("cache_custom/hf")
+
+
+def test_execucao_normal_impede_download_e_orienta_preparacao(tmp_path: Path) -> None:
+    chamadas: list[dict] = []
+
+    def carregador_sem_cache(nome, **kwargs):
+        chamadas.append({"nome": nome, **kwargs})
+        raise OSError("LocalEntryNotFoundError: arquivo ausente no cache")
+
+    estrategia = InferenciaPorModelo(
+        nome="modelo/teste",
+        revisao="rev123",
+        diretorio_de_cache=tmp_path / "cache_vazio",
+        carregador_tokenizador=carregador_sem_cache,
+        carregador_modelo=carregador_sem_cache,
+    )
+
+    with pytest.raises(ErroDePreparacaoLocalDoModelo) as exc:
+        estrategia.classificar("Premissa.", "Hipotese.")
+
+    assert "scripts/preparar_recursos_locais.py" in str(exc.value)
+    assert len(chamadas) == 1
+    assert chamadas[0]["local_files_only"] is True
+    assert chamadas[0]["revision"] == "rev123"
+    assert chamadas[0]["cache_dir"] == str(tmp_path / "cache_vazio")
+
+
+def test_verificador_diferencia_erro_de_preparacao_local(tmp_path: Path) -> None:
+    def carregador_ausente(nome, **kwargs):
+        raise OSError("nao encontrado localmente")
+
+    estrategia = InferenciaPorModelo(
+        nome="modelo/teste",
+        revisao="rev123",
+        diretorio_de_cache=tmp_path / "cache_vazio",
+        carregador_tokenizador=carregador_ausente,
+        carregador_modelo=carregador_ausente,
+    )
+    verificador = VerificadorFactualPorInferencia(estrategia)
+    evidencia = EvidenciaDocumental(
+        identificador="ev-1",
+        referencia="bula",
+        trecho_ou_dado="Texto de evidencia.",
+        origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+    )
+
+    resultado = verificador.verificar("Texto de afirmacao.", [evidencia])
+    assert resultado.aprovado is False
+    assert resultado.classificacao_geral == ClassificacaoFactual.INDISPONIVEL
+    assert resultado.motivo_de_limitacao.startswith("Erro de preparacao local:")
+    assert "scripts/preparar_recursos_locais.py" in resultado.motivo_de_limitacao
+
+
+def test_preparar_modelo_baixa_e_valida_offline_e_permite_uso_sem_rede(tmp_path: Path) -> None:
+    cache = tmp_path / "cache_hf"
+    estado_cache = {"baixado": False}
+    chamadas: list[tuple[str, bool]] = []
+
+    def carregar_tok(nome, *, revision, cache_dir, local_files_only):
+        chamadas.append(("tok", local_files_only))
+        if not local_files_only:
+            estado_cache["baixado"] = True
+            return _tokenizador_falso
+        if not estado_cache["baixado"]:
+            raise OSError("cache vazio")
+        return _tokenizador_falso
+
+    def carregar_mod(nome, *, revision, cache_dir, local_files_only):
+        chamadas.append(("mod", local_files_only))
+        if not local_files_only:
+            estado_cache["baixado"] = True
+            return _ModeloNliFalso()
+        if not estado_cache["baixado"]:
+            raise OSError("cache vazio")
+        return _ModeloNliFalso()
+
+    caminho = preparar_modelo_nli_local(
+        "modelo/teste",
+        "rev-abc",
+        cache,
+        carregador_tokenizador=carregar_tok,
+        carregador_modelo=carregar_mod,
+    )
+    assert caminho == cache
+    assert chamadas == [("tok", False), ("mod", False), ("tok", True), ("mod", True)]
+
+    # Apos o preparo, execucao normal carrega estritamente offline (local_files_only=True)
+    estrategia = InferenciaPorModelo(
+        "modelo/teste",
+        "rev-abc",
+        diretorio_de_cache=cache,
+        carregador_tokenizador=carregar_tok,
+        carregador_modelo=carregar_mod,
+    )
+    classificacao, confianca = estrategia.classificar("Premissa.", "Hipotese.")
+    assert classificacao == ClassificacaoFactual.SUSTENTACAO
+    assert confianca > 0.9
+    assert chamadas[-2:] == [("tok", True), ("mod", True)]
+
+
+def test_preparar_modelo_falha_com_diagnostico_quando_download_falha(tmp_path: Path) -> None:
+    def download_falho(*args, **kwargs):
+        raise ConnectionError("sem conexao com Hugging Face")
+
+    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="Falha ao baixar modelo NLI"):
+        preparar_modelo_nli_local(
+            "modelo/teste",
+            "rev-abc",
+            tmp_path / "cache",
+            carregador_tokenizador=download_falho,
+            carregador_modelo=download_falho,
+        )
+
+
+def test_validacao_indice_integral_ausente_nao_presume_download(tmp_path: Path) -> None:
+    cfg_sem_caminho = ConfiguracaoDoSistema(
+        caminho_do_banco_de_dados_sqlite=tmp_path / "banco.sqlite3",
+        modo_do_indice_vetorial="integral",
+        caminho_do_indice_vetorial_integral=None,
+    )
+    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="sem origem de download"):
+        validar_indice_vetorial_configurado(cfg_sem_caminho)
+
+    diretorio_inexistente = tmp_path / "integral_ausente"
+    cfg_ausente = ConfiguracaoDoSistema(
+        caminho_do_banco_de_dados_sqlite=tmp_path / "banco.sqlite3",
+        modo_do_indice_vetorial="integral",
+        caminho_do_indice_vetorial_integral=diretorio_inexistente,
+    )
+    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="nao possui download automatico"):
+        validar_indice_vetorial_configurado(cfg_ausente)
+
+
+def test_preparar_recursos_locais_simulado_e_cli_validam_amostra(tmp_path: Path) -> None:
+    cfg = ConfiguracaoDoSistema(
+        caminho_do_banco_de_dados_sqlite=tmp_path / "banco.sqlite3",
+        modo_do_indice_vetorial="amostra",
+        modo_de_verificacao_factual="simulado",
+        diretorio_de_cache_de_modelos=tmp_path / "cache",
+    )
+    resultado = preparar_recursos_locais(cfg)
+    assert resultado.caminho_banco.is_file()
+    assert resultado.total_de_vetores_faiss > 0
+    assert resultado.modelo_nli_preparado is False
+
+    verificador_real = construir_verificador_factual(
+        cfg.model_copy(update={"modo_de_verificacao_factual": "real"})
+    )
+    assert isinstance(verificador_real.estrategia, InferenciaPorModelo)
+    assert verificador_real.estrategia.permitir_download is False
+    assert verificador_real.estrategia.diretorio_de_cache == tmp_path / "cache"
+
+
+def test_cli_retorna_codigo_nao_zero_quando_integral_ausente(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CAMINHO_DO_BANCO_SQLITE", str(tmp_path / "banco.sqlite3"))
+    monkeypatch.setenv("CAMINHO_DO_INDICE_FAISS_INTEGRAL", str(tmp_path / "inexistente"))
+    codigo = main_preparar_recursos(["--modo-indice", "integral", "--modo-verificacao", "simulado"])
+    assert codigo == 1
+    assert "nao possui download automatico" in capsys.readouterr().err
