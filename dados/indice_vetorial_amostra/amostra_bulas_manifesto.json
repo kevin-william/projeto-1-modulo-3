@@ -1,0 +1,14 @@
+{
+  "versao_do_formato": "1.0.0",
+  "modo_do_indice": "amostra",
+  "versao_do_segmentador": "chunks-v1",
+  "identificador_do_vetorizador": "feature-hashing-bulas-1024d-v1",
+  "dimensao": 1024,
+  "tipo_de_indice": "IndexFlatIP",
+  "quantidade_de_vetores": 14,
+  "arquivo_faiss": "amostra_bulas.faiss",
+  "sha256_faiss": "34a5cc69813c668c409c4df452c8f0cdcd79ce70adcba54b1ea8f93b4e32065d",
+  "arquivo_metadados": "amostra_bulas_chunks.json",
+  "sha256_metadados": "dc430daca557c3d31ee5a8da00dd38d0e5292c35e49ecf19eee5a5632b64ea78",
+  "gerado_em_utc": "2026-12-13T21:23:46.614900+00:00"
+}

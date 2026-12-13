@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import faiss
 import numpy as np
@@ -13,6 +13,10 @@ from langchain_core.tools import BaseTool, tool
 from fonte.adaptadores.vetorizador_compativel import (
     DIMENSAO_DO_VETOR,
     VetorizadorCompativelComBulas,
+)
+from fonte.cache.manifesto_indice_faiss import (
+    ManifestoDeIndiceFaiss,
+    validar_manifesto_faiss,
 )
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
@@ -26,6 +30,10 @@ from fonte.ferramentas.transformador_de_consulta import buscar_com_transformacao
 
 class ErroDeIndiceVetorial(RuntimeError):
     """Erro explicito quando o indice FAISS solicitado esta ausente ou incompativel."""
+
+
+class ErroDeManifestoDeIndiceFaiss(ErroDeIndiceVetorial):
+    """Erro explicito quando o manifesto verificavel do indice FAISS esta invalido ou ausente."""
 
 
 def resolver_arquivos_do_indice(
@@ -70,11 +78,18 @@ class BuscadorVetorialFaiss:
         modo_do_indice: Literal["amostra", "integral"] = "amostra",
         vetorizador: VetorizadorCompativelComBulas | None = None,
         limiar_minimo_de_similaridade: float = 0.05,
+        validar_manifesto: bool = True,
+        exigir_manifesto: bool = False,
+        ao_consultar_cache: Callable[[str, str], None] | None = None,
     ) -> None:
         self._diretorio_do_indice = Path(diretorio_do_indice)
         self._modo_do_indice = modo_do_indice
         self._vetorizador = vetorizador or VetorizadorCompativelComBulas()
         self._limiar_minimo = limiar_minimo_de_similaridade
+        self._validar_manifesto = validar_manifesto
+        self._exigir_manifesto = exigir_manifesto
+        self._ao_consultar_cache = ao_consultar_cache
+        self.manifesto_validado: ManifestoDeIndiceFaiss | None = None
         self._origem = (
             OrigemDaEvidencia.ACERVO_INTEGRAL
             if modo_do_indice == "integral"
@@ -100,6 +115,34 @@ class BuscadorVetorialFaiss:
                 "Nenhum fallback silencioso foi aplicado."
             )
 
+        manifesto: ManifestoDeIndiceFaiss | None = None
+        if self._validar_manifesto:
+            resultado_manifesto = validar_manifesto_faiss(
+                self._diretorio_do_indice,
+                self._modo_do_indice,
+                caminho_faiss=caminho_faiss,
+                caminho_metadados=caminho_json,
+            )
+            if resultado_manifesto.estado == "invalido":
+                if self._ao_consultar_cache is not None:
+                    self._ao_consultar_cache("nivel_2_indice", "invalidado")
+                raise ErroDeManifestoDeIndiceFaiss(
+                    f"{resultado_manifesto.motivo} Execute scripts/preparar_recursos_locais.py "
+                    "para revalidar e atualizar o manifesto do indice."
+                )
+            if resultado_manifesto.estado == "ausente":
+                if self._ao_consultar_cache is not None:
+                    self._ao_consultar_cache("nivel_2_indice", "miss")
+                if self._exigir_manifesto:
+                    raise ErroDeManifestoDeIndiceFaiss(
+                        f"{resultado_manifesto.motivo} Execute scripts/preparar_recursos_locais.py "
+                        "para gerar o manifesto verificavel do indice."
+                    )
+            else:
+                manifesto = resultado_manifesto.manifesto
+                if self._ao_consultar_cache is not None:
+                    self._ao_consultar_cache("nivel_2_indice", "hit")
+
         try:
             indice = faiss.read_index(str(caminho_faiss))
         except Exception as erro:
@@ -121,6 +164,14 @@ class BuscadorVetorialFaiss:
             raise ErroDeIndiceVetorial(
                 f"Inconsistencia entre vetores ({indice.ntotal}) e metadados ({len(trechos)})."
             )
+        if manifesto is not None and manifesto.quantidade_de_vetores != indice.ntotal:
+            if self._ao_consultar_cache is not None:
+                self._ao_consultar_cache("nivel_2_indice", "invalidado")
+            raise ErroDeManifestoDeIndiceFaiss(
+                f"Manifesto FAISS diverge na quantidade de vetores "
+                f"({manifesto.quantidade_de_vetores} != {indice.ntotal})."
+            )
+        self.manifesto_validado = manifesto
         for posicao, trecho in enumerate(trechos):
             if not isinstance(trecho, dict):
                 raise ErroDeIndiceVetorial(f"Metadados FAISS invalidos na posicao {posicao}.")

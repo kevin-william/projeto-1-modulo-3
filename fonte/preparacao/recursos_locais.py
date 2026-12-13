@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from fonte.cache.manifesto_indice_faiss import (
+    gerar_e_salvar_manifesto_faiss,
+    validar_manifesto_faiss,
+)
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
 from fonte.ferramentas.ferramenta_busca_vetorial import (
     BuscadorVetorialFaiss,
@@ -35,8 +39,10 @@ class ResultadoDaPreparacaoDeRecursosLocais:
 
 def validar_indice_vetorial_configurado(
     configuracao: ConfiguracaoDoSistema,
+    *,
+    atualizar_manifesto: bool = True,
 ) -> tuple[Path, int]:
-    """Valida o indice FAISS e seus metadados sem presumir download para o integral."""
+    """Valida o indice FAISS e seu manifesto verificavel sem duplicar artefatos."""
     modo = configuracao.modo_do_indice_vetorial
     if modo == "integral":
         diretorio = configuracao.caminho_do_indice_vetorial_integral
@@ -52,7 +58,25 @@ def validar_indice_vetorial_configurado(
 
     caminho_faiss, caminho_json = resolver_arquivos_do_indice(diretorio, modo)
     try:
-        buscador = BuscadorVetorialFaiss(diretorio_do_indice=diretorio, modo_do_indice=modo)
+        estado_manifesto = validar_manifesto_faiss(
+            diretorio,
+            modo,
+            caminho_faiss=caminho_faiss,
+            caminho_metadados=caminho_json,
+        )
+        buscador = BuscadorVetorialFaiss(
+            diretorio_do_indice=diretorio,
+            modo_do_indice=modo,
+            validar_manifesto=(estado_manifesto.estado == "hit" or not atualizar_manifesto),
+        )
+        if estado_manifesto.estado != "hit" and atualizar_manifesto:
+            gerar_e_salvar_manifesto_faiss(
+                diretorio,
+                modo,
+                caminho_faiss=caminho_faiss,
+                caminho_metadados=caminho_json,
+                quantidade_de_vetores=buscador.total_de_vetores,
+            )
     except ErroDeIndiceVetorial as erro:
         orientacao_integral = (
             " O indice integral nao possui download automatico; disponibilize os arquivos "
@@ -158,7 +182,9 @@ def preparar_recursos_locais(
     caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
     mensagens.append(f"Banco SQLite validado e preservado em '{caminho_banco}'.")
 
-    diretorio_indice, total_vetores = validar_indice_vetorial_configurado(configuracao)
+    diretorio_indice, total_vetores = validar_indice_vetorial_configurado(
+        configuracao, atualizar_manifesto=not apenas_validar
+    )
     mensagens.append(
         f"Indice FAISS ({configuracao.modo_do_indice_vetorial}) validado em "
         f"'{diretorio_indice}' ({total_vetores} vetores)."
