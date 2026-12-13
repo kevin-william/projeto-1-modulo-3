@@ -27,6 +27,10 @@ from fonte.agente.construtor_do_agente import (
     construir_conjunto_de_ferramentas_do_agente,
 )
 from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
+from fonte.cache import (
+    RepositorioDeAnalisesVerificadasSqlite,
+    RepositorioDeCacheNliSqlite,
+)
 from fonte.configuracao.configuracao_do_sistema import (
     ConfiguracaoDoSistema,
     carregar_configuracao_do_sistema,
@@ -52,6 +56,7 @@ from fonte.observabilidade.registrador_de_execucao import (
     EstadoDeProgresso,
     EtapaDeProgresso,
     EventoDeProgresso,
+    RastreadorDeCache,
     sanitizar_texto_de_evento,
 )
 from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
@@ -380,9 +385,12 @@ class VerificadorFactualObservavel:
         self._observador = observador
 
     def verificar(
-        self, resposta: str, evidencias: Sequence[EvidenciaDocumental]
+        self,
+        resposta: str,
+        evidencias: Sequence[EvidenciaDocumental],
+        **kwargs: Any,
     ) -> ResultadoDeVerificacaoFactual:
-        resultado = self._verificador.verificar(resposta, evidencias)
+        resultado = self._verificador.verificar(resposta, evidencias, **kwargs)
         self._observador.registrar_verificacao_factual(resultado)
         return resultado
 
@@ -514,6 +522,7 @@ class ContextoDaInterface:
     nomes_das_ferramentas: list[str]
     modo_ativo: str
     origem_do_indice_vetorial: str
+    rastreador_de_cache: RastreadorDeCache | None = None
 
 
 def extrair_segredos_da_configuracao(configuracao: ConfiguracaoDoSistema) -> tuple[str, ...]:
@@ -537,11 +546,39 @@ def montar_contexto_da_interface(
         }
     )
 
+    rastreador_de_cache = RastreadorDeCache() if configuracao_efetiva.cache_habilitado else None
+    limite_bytes_cache = int(configuracao_efetiva.cache_limite_mb * 1024 * 1024)
+    repositorio_cache_nli = (
+        RepositorioDeCacheNliSqlite(
+            caminho_banco,
+            retencao_horas=configuracao_efetiva.cache_retencao_nli_horas,
+            limite_bytes=limite_bytes_cache,
+        )
+        if configuracao_efetiva.cache_habilitado
+        else None
+    )
+    repositorio_analises = (
+        RepositorioDeAnalisesVerificadasSqlite(
+            caminho_banco,
+            ttl_openfda_horas=configuracao_efetiva.cache_ttl_openfda_horas,
+            limite_bytes=limite_bytes_cache,
+        )
+        if configuracao_efetiva.cache_habilitado
+        else None
+    )
+    ao_consultar_cache = (
+        (lambda nivel, status: rastreador_de_cache.registrar(nivel, status, modo=configuracao_efetiva.modo_de_execucao_do_modelo))
+        if rastreador_de_cache is not None
+        else None
+    )
+
     if configuracao_efetiva.modo_de_execucao_do_modelo == "simulado":
         modelo_de_linguagem = ModeloSimuladoParaInterface()
         cliente_openfda = ClienteOpenFdaSimuladoLocal()
         verificador_base = construir_verificador_factual(
-            configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"})
+            configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"}),
+            repositorio_cache_nli=repositorio_cache_nli,
+            ao_consultar_cache=ao_consultar_cache,
         )
     else:
         modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao_efetiva)
@@ -552,7 +589,11 @@ def montar_contexto_da_interface(
             if configuracao_efetiva.modo_da_api_externa == "real"
             else ClienteOpenFdaSimuladoLocal()
         )
-        verificador_base = construir_verificador_factual(configuracao_efetiva)
+        verificador_base = construir_verificador_factual(
+            configuracao_efetiva,
+            repositorio_cache_nli=repositorio_cache_nli,
+            ao_consultar_cache=ao_consultar_cache,
+        )
 
     cliente_protocolo = ClienteProtocoloInternoSimuladoLocal()
     modo_do_indice = configuracao_efetiva.modo_do_indice_vetorial
@@ -571,6 +612,7 @@ def montar_contexto_da_interface(
     buscador_vetorial = BuscadorVetorialFaiss(
         diretorio_do_indice=diretorio_do_indice,
         modo_do_indice=modo_do_indice,
+        ao_consultar_cache=ao_consultar_cache,
     )
     consultor_sql = ConsultorSqlSeguroEmSqlite(caminho_banco)
     gerenciador_de_janela = GerenciadorDeJanelaComPoda()
@@ -593,6 +635,9 @@ def montar_contexto_da_interface(
     observador = ObservadorDeTurnoDaInterface(
         segredos_a_ocultar=extrair_segredos_da_configuracao(configuracao_efetiva)
     )
+    modo_cache: str = (
+        "real" if configuracao_efetiva.modo_de_execucao_do_modelo != "simulado" else "simulado"
+    )
     orquestrador = OrquestradorDeConversa(
         repositorio_de_sessoes=repositorio_de_sessoes,
         repositorio_de_memoria=repositorio_de_memoria,
@@ -602,6 +647,9 @@ def montar_contexto_da_interface(
         validador_de_coerencia=ValidadorDeCoerenciaObservavel(
             ValidadorDeCoerenciaLogica(), observador
         ),
+        repositorio_de_analises=repositorio_analises,
+        rastreador_de_cache=rastreador_de_cache,
+        modo_de_execucao=modo_cache,  # type: ignore[arg-type]
     )
 
     return ContextoDaInterface(
@@ -610,6 +658,7 @@ def montar_contexto_da_interface(
         nomes_das_ferramentas=[ferramenta.name for ferramenta in ferramentas],
         modo_ativo=configuracao_efetiva.modo_de_execucao_do_modelo,
         origem_do_indice_vetorial=origem_do_indice,
+        rastreador_de_cache=rastreador_de_cache,
     )
 
 

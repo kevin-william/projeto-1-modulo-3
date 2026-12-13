@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 from enum import Enum
 import logging
 import re
+import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
@@ -92,6 +93,55 @@ class EventoDeProgresso(BaseModel):
     )
     componente: str = ""
     mensagem_curta: str = ""
+
+
+class EventoDeCache(BaseModel):
+    """Registro observavel de hit/miss/gravacao em cache, sem dados privados ou segredos."""
+
+    nivel: Literal["nivel_1_nli", "nivel_2_indice", "nivel_3_analise"]
+    resultado: Literal["hit", "miss", "invalidado", "expirado", "gravado", "ignorado"]
+    proveniencia: str = ""
+    modo: str = ""
+    horario_utc: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+
+class RastreadorDeCache:
+    """Coletor thread-safe de metricas de acerto/erro dos tres niveis de cache."""
+
+    def __init__(self) -> None:
+        self._trava = threading.Lock()
+        self._eventos: list[EventoDeCache] = []
+
+    @property
+    def eventos(self) -> list[EventoDeCache]:
+        with self._trava:
+            return list(self._eventos)
+
+    def registrar(
+        self,
+        nivel: Literal["nivel_1_nli", "nivel_2_indice", "nivel_3_analise"],
+        resultado: Literal["hit", "miss", "invalidado", "expirado", "gravado", "ignorado"],
+        proveniencia: str = "",
+        modo: str = "",
+    ) -> None:
+        evento = EventoDeCache(
+            nivel=nivel,
+            resultado=resultado,
+            proveniencia=proveniencia,
+            modo=modo,
+        )
+        with self._trava:
+            self._eventos.append(evento)
+
+    def resumo_de_metricas(self) -> dict[str, dict[str, int]]:
+        resumo: dict[str, dict[str, int]] = {}
+        with self._trava:
+            for evento in self._eventos:
+                contadores = resumo.setdefault(evento.nivel, {})
+                contadores[evento.resultado] = contadores.get(evento.resultado, 0) + 1
+        return resumo
 
 
 ObservadorDeProgresso = Callable[[EventoDeProgresso], None]

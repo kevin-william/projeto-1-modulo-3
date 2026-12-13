@@ -1,15 +1,24 @@
-"""Orquestracao de turnos confirmados e reconstituicao do checkpoint."""
+"""Orquestracao de turnos confirmados, reconstituicao do checkpoint e roteamento de cache."""
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
+from fonte.cache.cache_analises_verificadas import (
+    AnaliseDocumentalVerificada,
+    EvidenciaDocumentalCacheada,
+    RepositorioDeAnalisesVerificadasSqlite,
+    VersoesDeProcessamento,
+    extrair_escopo_documental_da_consulta,
+)
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
+    EvidenciaDocumental,
     MensagemDaConversa,
     PapelDaMensagem,
     RegistroDeMemoria,
@@ -32,6 +41,7 @@ from fonte.observabilidade.registrador_de_execucao import (
     EtapaDeProgresso,
     EventoDeProgresso,
     ObservadorDeProgresso,
+    RastreadorDeCache,
 )
 
 
@@ -46,6 +56,10 @@ class OrquestradorDeConversa:
         verificador_factual: VerificadorFactual | None = None,
         validador_de_coerencia: ValidadorDeCoerencia | None = None,
         observador_de_progresso: ObservadorDeProgresso | None = None,
+        repositorio_de_analises: RepositorioDeAnalisesVerificadasSqlite | None = None,
+        rastreador_de_cache: RastreadorDeCache | None = None,
+        modo_de_execucao: Literal["real", "simulado"] = "simulado",
+        versoes_de_cache: VersoesDeProcessamento | None = None,
     ) -> None:
         self.sessoes = repositorio_de_sessoes
         self.memoria = repositorio_de_memoria
@@ -55,6 +69,32 @@ class OrquestradorDeConversa:
         self.verificador_factual = verificador_factual
         self.validador_de_coerencia = validador_de_coerencia
         self.observador_de_progresso = observador_de_progresso
+        self.repositorio_de_analises = repositorio_de_analises
+        self.rastreador_de_cache = rastreador_de_cache
+        self.modo_de_execucao: Literal["real", "simulado"] = modo_de_execucao
+        self._versoes_de_cache = versoes_de_cache
+
+    def _obter_versoes_de_cache(self) -> VersoesDeProcessamento:
+        if self._versoes_de_cache is not None:
+            return self._versoes_de_cache
+        verificador_interno = getattr(self.verificador_factual, "_verificador", self.verificador_factual)
+        estrategia = getattr(verificador_interno, "estrategia", None)
+        return VersoesDeProcessamento(
+            modo_de_execucao=self.modo_de_execucao,
+            modelo_utilizado=str(getattr(estrategia, "nome", "") or ""),
+            revisao_do_modelo=str(getattr(estrategia, "revisao", "") or ""),
+        )
+
+    def _registrar_evento_de_cache(
+        self,
+        nivel: Literal["nivel_1_nli", "nivel_2_indice", "nivel_3_analise"],
+        resultado: Literal["hit", "miss", "invalidado", "expirado", "gravado", "ignorado"],
+        proveniencia: str = "",
+    ) -> None:
+        if self.rastreador_de_cache is not None:
+            self.rastreador_de_cache.registrar(
+                nivel, resultado, proveniencia=proveniencia, modo=self.modo_de_execucao
+            )
 
     @staticmethod
     def _emitir_progresso(
@@ -117,6 +157,10 @@ class OrquestradorDeConversa:
             EstadoDeProgresso.INICIO,
             mensagem_curta="Preparando contexto e histórico da conversa",
         )
+        fatos: list[str] = []
+        escopo_documental = None
+        analise_em_cache: AnaliseDocumentalVerificada | None = None
+        versoes_ativas = self._obter_versoes_de_cache()
         try:
             anterior = self.sessoes.buscar_turno(*chave_do_turno)
             if anterior:
@@ -185,8 +229,39 @@ class OrquestradorDeConversa:
                     )))
                 if episodios:
                     mensagens.append(SystemMessage(content="Episodios verificados: " + " | ".join(episodios)))
+
+            # Roteamento Nivel 3: consulta analise documental estruturada e verificada antes do agente
+            if self.repositorio_de_analises is not None:
+                escopo_documental = extrair_escopo_documental_da_consulta(consulta, entidades)
+                if escopo_documental is not None:
+                    analise_em_cache = self.repositorio_de_analises.consultar(
+                        escopo=escopo_documental.escopo,
+                        medicamento_origem=escopo_documental.medicamento_origem,
+                        medicamento_destino=escopo_documental.medicamento_destino,
+                        simetrica=escopo_documental.simetrica,
+                        versoes=versoes_ativas,
+                    )
+                    if analise_em_cache is not None:
+                        self._registrar_evento_de_cache(
+                            "nivel_3_analise", "hit", proveniencia="sqlite_cache_analise"
+                        )
+                    else:
+                        self._registrar_evento_de_cache(
+                            "nivel_3_analise", "miss", proveniencia="sqlite_cache_analise"
+                        )
+
             if entidades.subperguntas_decompostas:
                 mensagens.append(SystemMessage(content="Subperguntas identificadas: " + " | ".join(entidades.subperguntas_decompostas)))
+            if analise_em_cache is not None and (fatos or historico):
+                mensagens.append(
+                    SystemMessage(
+                        content=(
+                            "Fatos documentais verificados em cache para referencia "
+                            "(considerar sempre o contexto individual do perfil): "
+                            + analise_em_cache.resumo_documental
+                        )
+                    )
+                )
             mensagens.append(HumanMessage(content=consulta))
         except Exception:
             emitir(
@@ -201,31 +276,47 @@ class OrquestradorDeConversa:
             mensagem_curta="Contexto preparado",
         )
 
-        emitir(
-            EtapaDeProgresso.EXECUCAO_AGENTE,
-            EstadoDeProgresso.INICIO,
-            mensagem_curta="Executando agente e consultando fontes",
-        )
-        try:
-            resultado = self.agente.invoke(
-                {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *mensagens]},
-                config=configuracao,
-            )
-            resposta = resultado["messages"][-1].content
-            if not isinstance(resposta, str) or not resposta.strip():
-                raise ValueError("O agente nao retornou resposta textual.")
-        except Exception:
+        evidencias_do_turno: list[EvidenciaDocumental] = []
+        usou_atalho_nivel_3 = analise_em_cache is not None and not fatos and not historico
+        if usou_atalho_nivel_3 and analise_em_cache is not None:
+            resposta_preliminar = analise_em_cache.resumo_documental
+            evidencias_do_turno = [
+                EvidenciaDocumental(
+                    identificador=ev.identificador,
+                    referencia=ev.referencia,
+                    trecho_ou_dado=ev.trecho_ou_dado,
+                    origem=ev.origem,
+                )
+                for ev in analise_em_cache.evidencias
+            ]
+            mensagens_para_verificacao: list[Any] = []
+        else:
             emitir(
                 EtapaDeProgresso.EXECUCAO_AGENTE,
-                EstadoDeProgresso.FALHA,
-                mensagem_curta="Falha durante a execução do agente",
+                EstadoDeProgresso.INICIO,
+                mensagem_curta="Executando agente e consultando fontes",
             )
-            raise
-        emitir(
-            EtapaDeProgresso.EXECUCAO_AGENTE,
-            EstadoDeProgresso.CONCLUSAO,
-            mensagem_curta="Resposta preliminar obtida",
-        )
+            try:
+                resultado = self.agente.invoke(
+                    {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *mensagens]},
+                    config=configuracao,
+                )
+                resposta_preliminar = resultado["messages"][-1].content
+                if not isinstance(resposta_preliminar, str) or not resposta_preliminar.strip():
+                    raise ValueError("O agente nao retornou resposta textual.")
+                mensagens_para_verificacao = resultado["messages"]
+            except Exception:
+                emitir(
+                    EtapaDeProgresso.EXECUCAO_AGENTE,
+                    EstadoDeProgresso.FALHA,
+                    mensagem_curta="Falha durante a execução do agente",
+                )
+                raise
+            emitir(
+                EtapaDeProgresso.EXECUCAO_AGENTE,
+                EstadoDeProgresso.CONCLUSAO,
+                mensagem_curta="Resposta preliminar obtida",
+            )
 
         emitir(
             EtapaDeProgresso.VERIFICACAO,
@@ -233,7 +324,18 @@ class OrquestradorDeConversa:
             mensagem_curta="Verificando evidências factuais e coerência lógica",
         )
         try:
-            resposta, aprovado, origem = self._verificar_resposta(resposta, resultado["messages"])
+            if usou_atalho_nivel_3:
+                resposta, aprovado, origem = self._verificar_resposta_com_evidencias(
+                    resposta_preliminar,
+                    evidencias_do_turno,
+                    identificador_do_perfil=identificador_do_perfil,
+                )
+            else:
+                resposta, aprovado, origem, evidencias_do_turno = self._verificar_resposta_detalhada(
+                    resposta_preliminar,
+                    mensagens_para_verificacao,
+                    identificador_do_perfil=identificador_do_perfil,
+                )
         except Exception:
             emitir(
                 EtapaDeProgresso.VERIFICACAO,
@@ -250,6 +352,43 @@ class OrquestradorDeConversa:
                 else "Verificação concluída: limitação aplicada"
             ),
         )
+
+        # Persiste analise documental estruturada no Nivel 3 apenas quando aprovada e independente de perfil
+        if (
+            aprovado
+            and self.repositorio_de_analises is not None
+            and escopo_documental is not None
+            and analise_em_cache is None
+            and not fatos
+            and not historico
+            and evidencias_do_turno
+        ):
+            analise_nova = AnaliseDocumentalVerificada(
+                escopo=escopo_documental.escopo,
+                medicamento_origem=escopo_documental.medicamento_origem,
+                medicamento_destino=escopo_documental.medicamento_destino,
+                simetrica=escopo_documental.simetrica,
+                resumo_documental=resposta,
+                evidencias=[
+                    EvidenciaDocumentalCacheada(
+                        identificador=ev.identificador,
+                        referencia=ev.referencia,
+                        trecho_ou_dado=ev.trecho_ou_dado,
+                        origem=ev.origem,
+                        medicamento_origem=escopo_documental.medicamento_origem,
+                        medicamento_destino=escopo_documental.medicamento_destino,
+                    )
+                    for ev in evidencias_do_turno
+                ],
+                versoes=versoes_ativas,
+                verificacao_factual_aprovada=True,
+                coerencia_aprovada=True,
+                independente_de_perfil=True,
+            )
+            if self.repositorio_de_analises.registrar(analise_nova):
+                self._registrar_evento_de_cache(
+                    "nivel_3_analise", "gravado", proveniencia="sqlite_cache_analise"
+                )
 
         emitir(
             EtapaDeProgresso.PERSISTENCIA,
@@ -307,9 +446,60 @@ class OrquestradorDeConversa:
             self.memoria.registrar_memoria(memoria)
             self.sessoes.confirmar_memoria(*chave, memoria.identificador)
 
-    def _verificar_resposta(self, resposta, mensagens):
-        evidencias = []
-        nomes_permitidos = {"buscar_trechos_de_bulas", "consultar_dados_estruturados_de_medicamentos", "consultar_bula_openfda", "consultar_protocolo_clinico_interno"}
+    def _executar_verificador_factual(
+        self,
+        resposta: str,
+        evidencias: list[EvidenciaDocumental],
+        identificador_do_perfil: str | None = None,
+    ):
+        assert self.verificador_factual is not None
+        if identificador_do_perfil is not None:
+            assinatura = inspect.signature(self.verificador_factual.verificar)
+            if "identificador_do_perfil" in assinatura.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in assinatura.parameters.values()
+            ):
+                return self.verificador_factual.verificar(
+                    resposta, evidencias, identificador_do_perfil=identificador_do_perfil
+                )
+        return self.verificador_factual.verificar(resposta, evidencias)
+
+    def _verificar_resposta_com_evidencias(
+        self,
+        resposta: str,
+        evidencias: list[EvidenciaDocumental],
+        *,
+        identificador_do_perfil: str | None = None,
+    ) -> tuple[str, bool, str]:
+        if not self.verificador_factual or not self.validador_de_coerencia:
+            return "Limitação: verificação factual e de coerência indisponível.", False, ""
+        if not evidencias:
+            return "Limitação: não foram recuperadas evidências documentais para verificar a resposta.", False, ""
+        try:
+            factual = self._executar_verificador_factual(
+                resposta, evidencias, identificador_do_perfil=identificador_do_perfil
+            )
+            coerencia = self.validador_de_coerencia.validar(resposta, evidencias)
+            if not factual.aprovado or factual.classificacao_geral.value != "sustentacao" or not coerencia.coerente:
+                return f"Limitação: resposta não confirmada (verificação factual: {factual.classificacao_geral.value}; coerência: {'aprovada' if coerencia.coerente else 'reprovada'}).", False, ""
+            origem = "verificacao:" + factual.modelo_utilizado + ":" + factual.revisao_do_modelo + ":" + ",".join(e.identificador for e in evidencias)
+            return resposta, True, origem
+        except Exception:
+            return "Limitação: verificação factual ou de coerência indisponível.", False, ""
+
+    def _verificar_resposta_detalhada(
+        self,
+        resposta: str,
+        mensagens: list[Any],
+        *,
+        identificador_do_perfil: str | None = None,
+    ) -> tuple[str, bool, str, list[EvidenciaDocumental]]:
+        evidencias: list[EvidenciaDocumental] = []
+        nomes_permitidos = {
+            "buscar_trechos_de_bulas",
+            "consultar_dados_estruturados_de_medicamentos",
+            "consultar_bula_openfda",
+            "consultar_protocolo_clinico_interno",
+        }
         for mensagem in mensagens:
             if getattr(mensagem, "type", None) != "tool" or getattr(mensagem, "name", None) not in nomes_permitidos:
                 continue
@@ -318,19 +508,14 @@ class OrquestradorDeConversa:
             except (ValueError, TypeError):
                 continue
             if resultado.estado == EstadoDaConsulta.INDISPONIVEL:
-                return "Limitação: uma fonte consultada está indisponível.", False, ""
+                return "Limitação: uma fonte consultada está indisponível.", False, "", []
             if resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS:
                 evidencias.extend(resultado.evidencias)
-        if not self.verificador_factual or not self.validador_de_coerencia:
-            return "Limitação: verificação factual e de coerência indisponível.", False, ""
-        if not evidencias:
-            return "Limitação: não foram recuperadas evidências documentais para verificar a resposta.", False, ""
-        try:
-            factual = self.verificador_factual.verificar(resposta, evidencias)
-            coerencia = self.validador_de_coerencia.validar(resposta, evidencias)
-            if not factual.aprovado or factual.classificacao_geral.value != "sustentacao" or not coerencia.coerente:
-                return f"Limitação: resposta não confirmada (verificação factual: {factual.classificacao_geral.value}; coerência: {'aprovada' if coerencia.coerente else 'reprovada'}).", False, ""
-            origem = "verificacao:" + factual.modelo_utilizado + ":" + factual.revisao_do_modelo + ":" + ",".join(e.identificador for e in evidencias)
-            return resposta, True, origem
-        except Exception:
-            return "Limitação: verificação factual ou de coerência indisponível.", False, ""
+        texto_final, aprovado, origem = self._verificar_resposta_com_evidencias(
+            resposta, evidencias, identificador_do_perfil=identificador_do_perfil
+        )
+        return texto_final, aprovado, origem, evidencias
+
+    def _verificar_resposta(self, resposta, mensagens):
+        texto, aprovado, origem, _ = self._verificar_resposta_detalhada(resposta, mensagens)
+        return texto, aprovado, origem
