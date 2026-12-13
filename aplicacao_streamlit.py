@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
+import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -45,7 +47,12 @@ from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
 from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
 from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
 from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
-from fonte.observabilidade.registrador_de_execucao import sanitizar_texto_de_evento
+from fonte.observabilidade.registrador_de_execucao import (
+    EstadoDeProgresso,
+    EtapaDeProgresso,
+    EventoDeProgresso,
+    sanitizar_texto_de_evento,
+)
 from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
 from fonte.verificacao.verificador_factual import construir_verificador_factual
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
@@ -62,6 +69,114 @@ ROTULOS_DE_ORIGEM: dict[str, str] = {
     OrigemDaEvidencia.API_EXTERNA_OPENFDA.value: "API pública openFDA Drug Label",
     OrigemDaEvidencia.REGRA_INTERNA.value: "Protocolo clínico interno",
 }
+
+ROTULOS_DE_FERRAMENTA_NO_PROGRESSO: dict[str, str] = {
+    "buscar_trechos_de_bulas": "busca em bulas (FAISS)",
+    "consultar_dados_estruturados_de_medicamentos": "catálogo estruturado (SQLite)",
+    "consultar_bula_openfda": "API openFDA",
+    "consultar_protocolo_clinico_interno": "protocolo clínico interno",
+}
+
+
+def formatar_mensagem_de_progresso(evento: EventoDeProgresso) -> str:
+    """Converte um EventoDeProgresso em texto curto e seguro, sem dados pessoais."""
+    if evento.etapa == EtapaDeProgresso.CONSULTA_FONTE:
+        nome_fonte = ROTULOS_DE_FERRAMENTA_NO_PROGRESSO.get(
+            evento.componente, evento.componente or "fonte auxiliar"
+        )
+        if evento.estado == EstadoDeProgresso.INICIO:
+            return f"Consultando {nome_fonte}..."
+        if evento.estado == EstadoDeProgresso.CONCLUSAO:
+            return f"Consulta concluída: {nome_fonte}."
+        return f"Falha ao consultar {nome_fonte}."
+
+    mapa = {
+        (EtapaDeProgresso.PREPARACAO_CONTEXTO, EstadoDeProgresso.INICIO): "Preparando contexto da conversa...",
+        (EtapaDeProgresso.PREPARACAO_CONTEXTO, EstadoDeProgresso.CONCLUSAO): "Contexto preparado.",
+        (EtapaDeProgresso.PREPARACAO_CONTEXTO, EstadoDeProgresso.FALHA): "Falha ao preparar o contexto.",
+        (EtapaDeProgresso.EXECUCAO_AGENTE, EstadoDeProgresso.INICIO): "Consultando modelo e ferramentas...",
+        (EtapaDeProgresso.EXECUCAO_AGENTE, EstadoDeProgresso.CONCLUSAO): "Resposta preliminar recebida.",
+        (EtapaDeProgresso.EXECUCAO_AGENTE, EstadoDeProgresso.FALHA): "Falha durante a execução do agente.",
+        (EtapaDeProgresso.VERIFICACAO, EstadoDeProgresso.INICIO): "Verificando evidências e coerência lógica...",
+        (EtapaDeProgresso.VERIFICACAO, EstadoDeProgresso.CONCLUSAO): "Verificação concluída.",
+        (EtapaDeProgresso.VERIFICACAO, EstadoDeProgresso.FALHA): "Falha na verificação factual ou lógica.",
+        (EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.INICIO): "Salvando turno no histórico...",
+        (EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.CONCLUSAO): "Turno salvo no histórico.",
+        (EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.FALHA): "Falha ao salvar o turno.",
+    }
+    return mapa.get((evento.etapa, evento.estado), "Processando consulta...")
+
+
+def executar_turno_com_progresso(
+    orquestrador: OrquestradorDeConversa,
+    *,
+    identificador_do_perfil: str,
+    identificador_da_sessao: str,
+    identificador_do_turno: str,
+    consulta: str,
+) -> tuple[str, list[EventoDeProgresso]]:
+    """Executa o turno em thread dedicada e consome eventos de progresso na thread Streamlit."""
+    fila_de_eventos: queue.Queue[EventoDeProgresso] = queue.Queue()
+    resultado_do_turno: dict[str, Any] = {}
+    eventos_do_turno: list[EventoDeProgresso] = []
+
+    def enfileirar_evento(evento: EventoDeProgresso) -> None:
+        if (
+            evento.identificador_do_perfil != identificador_do_perfil
+            or evento.identificador_da_sessao != identificador_da_sessao
+            or evento.identificador_do_turno != identificador_do_turno
+        ):
+            return
+        fila_de_eventos.put(evento)
+
+    def executar_em_segundo_plano() -> None:
+        try:
+            resultado_do_turno["resposta"] = orquestrador.conversar(
+                identificador_do_perfil=identificador_do_perfil,
+                identificador_da_sessao=identificador_da_sessao,
+                identificador_do_turno=identificador_do_turno,
+                consulta=consulta,
+                observador_de_progresso=enfileirar_evento,
+            )
+        except BaseException as erro:  # noqa: BLE001
+            resultado_do_turno["erro"] = erro
+
+    trabalhador = threading.Thread(target=executar_em_segundo_plano, daemon=True)
+    trabalhador.start()
+
+    with st.status("Iniciando processamento da consulta...", expanded=True) as indicador:
+        while trabalhador.is_alive() or not fila_de_eventos.empty():
+            try:
+                evento = fila_de_eventos.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            eventos_do_turno.append(evento)
+            mensagem = formatar_mensagem_de_progresso(evento)
+            indicador.update(label=mensagem, state="running")
+            st.write(f"- {mensagem}")
+
+        trabalhador.join()
+        while not fila_de_eventos.empty():
+            evento = fila_de_eventos.get_nowait()
+            eventos_do_turno.append(evento)
+            mensagem = formatar_mensagem_de_progresso(evento)
+            st.write(f"- {mensagem}")
+
+        if "erro" in resultado_do_turno:
+            indicador.update(
+                label="Não foi possível concluir a consulta.",
+                state="error",
+                expanded=True,
+            )
+            raise resultado_do_turno["erro"]
+
+        indicador.update(
+            label="Consulta concluída.",
+            state="complete",
+            expanded=False,
+        )
+
+    return str(resultado_do_turno["resposta"]), eventos_do_turno
 
 
 @dataclass
@@ -523,14 +638,17 @@ def inicializar_estado_da_sessao() -> None:
     st.session_state.setdefault("identificador_da_sessao", "sessao_principal")
     st.session_state.setdefault("inspecoes_da_visualizacao", {})
     st.session_state.setdefault("inspecoes_por_contexto", {})
+    st.session_state.setdefault("progresso_por_contexto", {})
+    st.session_state.setdefault("progresso_da_visualizacao", [])
 
 
 def selecionar_inspecoes_do_contexto(perfil: str, sessao: str, modo: str) -> None:
-    """Exibe apenas as inspeções do perfil, sessão e modo ativos."""
-    inspecoes = st.session_state["inspecoes_por_contexto"].setdefault(
-        (perfil, sessao, modo), {}
-    )
+    """Exibe apenas as inspeções e eventos de progresso do perfil, sessão e modo ativos."""
+    chave = (perfil, sessao, modo)
+    inspecoes = st.session_state["inspecoes_por_contexto"].setdefault(chave, {})
     st.session_state["inspecoes_da_visualizacao"] = inspecoes
+    progresso = st.session_state["progresso_por_contexto"].setdefault(chave, [])
+    st.session_state["progresso_da_visualizacao"] = progresso
 
 
 def formatar_origens_de_evidencia(origens: Sequence[str]) -> str:
@@ -685,7 +803,8 @@ def executar_aplicacao_streamlit() -> None:
         identificador_do_turno = f"turno_{indice_do_turno}_{uuid.uuid4().hex[:6]}"
         contexto.observador.reiniciar_turno()
         try:
-            resposta_do_agente = contexto.orquestrador.conversar(
+            resposta_do_agente, eventos_de_progresso = executar_turno_com_progresso(
+                contexto.orquestrador,
                 identificador_do_perfil=perfil_selecionado,
                 identificador_da_sessao=sessao_do_historico,
                 identificador_do_turno=identificador_do_turno,
@@ -693,7 +812,15 @@ def executar_aplicacao_streamlit() -> None:
             )
         except ErroDoProvedorDeModelo:
             st.error("O provedor do modelo não concluiu a consulta. Tente enviar a pergunta novamente.")
+        except Exception:
+            st.error(
+                "Não foi possível concluir a consulta no momento. Verifique os recursos locais "
+                "ou tente enviar a pergunta novamente."
+            )
         else:
+            chave_contexto = (perfil_selecionado, identificador_da_sessao, modo_selecionado)
+            st.session_state["progresso_por_contexto"][chave_contexto] = eventos_de_progresso
+            st.session_state["progresso_da_visualizacao"] = eventos_de_progresso
             inspecao_do_turno = contexto.observador.consolidar_inspecao(resposta_do_agente)
             historico_atualizado = contexto.orquestrador.sessoes.listar_mensagens(
                 perfil_selecionado, sessao_do_historico

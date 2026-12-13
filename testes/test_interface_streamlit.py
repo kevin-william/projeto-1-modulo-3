@@ -300,3 +300,83 @@ def test_interface_streamlit_isola_perfil_modo_nova_conversa_e_exibe_limitacao(
     assert sessao_depois != sessao_antes
     assert len(aplicacao.chat_message) == 0
     assert aplicacao.session_state["inspecoes_da_visualizacao"] == {}
+
+
+@pytest.mark.integracao_local
+def test_interface_apresenta_progresso_em_execucao_lenta_e_isola_turnos_e_perfis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from fonte.observabilidade import EstadoDeProgresso, EtapaDeProgresso, EventoDeProgresso
+
+    conversar_original = OrquestradorDeConversa.conversar
+
+    def conversar_lento_com_evento_estranho(self, **argumentos):
+        observador = argumentos.get("observador_de_progresso")
+        if observador is not None:
+            # Evento de outro perfil/turno deve ser descartado pelo filtro da interface
+            observador(
+                EventoDeProgresso(
+                    identificador_do_perfil="outro_perfil",
+                    identificador_da_sessao="outra_sessao",
+                    identificador_do_turno="outro_turno",
+                    etapa=EtapaDeProgresso.CONSULTA_FONTE,
+                    estado=EstadoDeProgresso.INICIO,
+                    componente="ferramenta_vazamento_proibido",
+                )
+            )
+        time.sleep(0.08)
+        return conversar_original(self, **argumentos)
+
+    monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_lento_com_evento_estranho)
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
+        criar_fabrica_simulada_para_teste(tmp_path / "progresso_lento.sqlite3")
+    )
+    aplicacao.run()
+    aplicacao.chat_input[0].set_value(
+        "O que diz a bula sobre interação de etoricoxibe?"
+    ).run()
+
+    assert not aplicacao.exception
+    assert len(aplicacao.status) == 1
+    indicador = aplicacao.status[0]
+    assert indicador.state == "complete"
+    assert indicador.label == "Consulta concluída."
+    textos_do_status = "\n".join(str(item.value) for item in indicador.markdown)
+    assert "Preparando contexto da conversa..." in textos_do_status
+    assert "Consultando busca em bulas (FAISS)..." in textos_do_status
+    assert "Verificando evidências e coerência lógica..." in textos_do_status
+    assert "Turno salvo no histórico." in textos_do_status
+    assert "%" not in textos_do_status
+    assert "ferramenta_vazamento_proibido" not in textos_do_status
+    assert aplicacao.session_state["progresso_da_visualizacao"]
+
+    # Troca de perfil deve isolar o estado de progresso
+    aplicacao.sidebar.selectbox[0].select("perfil_sintetico_carlos").run()
+    assert not aplicacao.exception
+    assert aplicacao.session_state["progresso_da_visualizacao"] == []
+
+
+@pytest.mark.integracao_local
+def test_interface_encerra_indicador_de_progresso_em_erro_sem_expor_segredos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def conversar_com_erro_interno(self, **argumentos):
+        raise RuntimeError("falha interna com token=sk_segredo_nao_exibir")
+
+    monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_com_erro_interno)
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
+        criar_fabrica_simulada_para_teste(tmp_path / "progresso_erro.sqlite3")
+    )
+    aplicacao.run()
+    aplicacao.chat_input[0].set_value("Consulte a bula de etoricoxibe.").run()
+
+    assert not aplicacao.exception
+    assert len(aplicacao.status) == 1
+    assert aplicacao.status[0].state == "error"
+    assert len(aplicacao.error) == 1
+    assert "tente enviar a pergunta novamente" in aplicacao.error[0].value.lower()
+    assert "sk_segredo_nao_exibir" not in extrair_textos_da_aplicacao(aplicacao)
+    assert len(aplicacao.chat_message) == 0

@@ -4,14 +4,14 @@ Plano de origem: [plano_proxima_versao.md](../plano_proxima_versao.md).
 
 Cada tarefa corresponde a um commit independente, com testes e documentação das mudanças de comportamento no mesmo commit. T07 é uma decisão documental prévia; T12 é uma suíte adicional de regressão, sem alterar produção.
 
-Progresso agregado: **3/12 tarefas concluídas (25%)**.
+Progresso agregado: **4/12 tarefas concluídas (33%)**.
 
 | Tarefa | Objetivo | Dependências | Commit | Status |
 |---|---|---|---|---|
 | [T01](T01-preparar-ambiente-reproduzivel.md) | Dependências reproduzíveis e preparação do ambiente | - | `build: preparar ambiente reproduzivel` | Concluída |
 | [T02](T02-preparar-recursos-locais-da-aplicacao.md) | Preparação e validação dos recursos locais | T01 | `build: preparar recursos locais da aplicacao` | Concluída |
 | [T03](T03-emitir-eventos-de-progresso-do-turno.md) | Eventos reais de progresso no orquestrador | T01 | `feat: emitir eventos de progresso do turno` | Concluída |
-| [T04](T04-apresentar-progresso-da-consulta.md) | Progresso visível na interface | T03 | `feat: apresentar progresso da consulta` | Não iniciada |
+| [T04](T04-apresentar-progresso-da-consulta.md) | Progresso visível na interface | T03 | `feat: apresentar progresso da consulta` | Concluída |
 | [T05](T05-listar-sessoes-persistidas-por-perfil-e-modo.md) | Listagem persistente de sessões | T01 | `feat: listar sessoes persistidas por perfil e modo` | Não iniciada |
 | [T06](T06-permitir-retomar-sessoes-na-interface.md) | Seleção e retomada de sessões | T05 | `feat: permitir retomar sessoes na interface` | Não iniciada |
 | [T07](T07-definir-politica-dos-tres-niveis-de-cache.md) | Desenho validado do cache e suas chaves | T01 | `docs: definir politica dos tres niveis de cache` | Não iniciada |
