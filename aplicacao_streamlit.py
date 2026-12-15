@@ -225,16 +225,26 @@ class ObservadorDeTurnoDaInterface:
         self.mensagens_do_ultimo_turno: list[BaseMessage] = []
         self.verificacao_factual_atual: ResultadoDeVerificacaoFactual | None = None
         self.coerencia_logica_atual: ResultadoDeCoerenciaLogica | None = None
+        self.fontes_e_referencias_da_verificacao: list[tuple[str, str]] = []
 
     def reiniciar_turno(self) -> None:
         """Limpa o estado temporário antes de executar uma nova consulta."""
         self.mensagens_do_ultimo_turno = []
         self.verificacao_factual_atual = None
         self.coerencia_logica_atual = None
+        self.fontes_e_referencias_da_verificacao = []
 
     def registrar_mensagens(self, mensagens: Sequence[BaseMessage]) -> None:
         """Registra as mensagens produzidas pela invocação do agente."""
         self.mensagens_do_ultimo_turno = list(mensagens)
+
+    def registrar_evidencias_da_verificacao(self, evidencias: Sequence[EvidenciaDocumental]) -> None:
+        self.fontes_e_referencias_da_verificacao = [
+            (item.origem.value, sanitizar_texto_de_evento(
+                item.referencia, self._segredos_a_ocultar, limite_de_caracteres=320,
+            ))
+            for item in evidencias
+        ]
 
     def registrar_verificacao_factual(self, resultado: ResultadoDeVerificacaoFactual) -> None:
         """Registra o resultado emitido pelo verificador factual."""
@@ -270,8 +280,6 @@ class ObservadorDeTurnoDaInterface:
         """Monta o registro de inspeção sanitizado a partir dos eventos do turno."""
         argumentos_por_identificador: dict[str, tuple[str, str]] = {}
         chamadas: list[RegistroDeChamadaDeFerramenta] = []
-        origens: list[str] = []
-        referencias: list[str] = []
 
         for mensagem in self.mensagens_do_ultimo_turno:
             if mensagem.type == "ai":
@@ -297,11 +305,6 @@ class ObservadorDeTurnoDaInterface:
                     conteudo_bruto=conteudo_bruto,
                 )
                 chamadas.append(registro)
-                if registro.origem_da_evidencia and registro.origem_da_evidencia not in origens:
-                    origens.append(registro.origem_da_evidencia)
-                for referencia in registro.referencias:
-                    if referencia not in referencias:
-                        referencias.append(referencia)
 
         resposta_limitada = resposta_exibida.startswith("Limitação:")
         aprovado = (
@@ -314,8 +317,12 @@ class ObservadorDeTurnoDaInterface:
         resumo = self._descrever_estado_de_verificacao(resposta_exibida, aprovado)
         return RegistroDeInspecaoDoTurno(
             chamadas_de_ferramentas=chamadas,
-            origens_das_evidencias=origens,
-            referencias_citadas=referencias,
+            origens_das_evidencias=list(dict.fromkeys(
+                origem for origem, _ in self.fontes_e_referencias_da_verificacao
+            )),
+            referencias_citadas=list(dict.fromkeys(
+                referencia for _, referencia in self.fontes_e_referencias_da_verificacao
+            )),
             verificacao_factual=self.verificacao_factual_atual,
             coerencia_logica=self.coerencia_logica_atual,
             aprovado=aprovado,
@@ -363,7 +370,8 @@ class ObservadorDeTurnoDaInterface:
                 f"coerência: aprovada; modelo: {self.verificacao_factual_atual.modelo_utilizado})"
             )
         if resposta_exibida.startswith("Limitação:"):
-            return f"Bloqueada por verificação — {resposta_exibida}"
+            limitacao = resposta_exibida.split("\n\n", 1)[0]
+            return f"Bloqueada por verificação — {limitacao}"
         return "Verificação não confirmada para este turno."
 
 
@@ -394,6 +402,7 @@ class VerificadorFactualObservavel:
         evidencias: Sequence[EvidenciaDocumental],
         **kwargs: Any,
     ) -> ResultadoDeVerificacaoFactual:
+        self._observador.registrar_evidencias_da_verificacao(evidencias)
         resultado = self._verificador.verificar(resposta, evidencias, **kwargs)
         self._observador.registrar_verificacao_factual(resultado)
         return resultado
@@ -937,9 +946,9 @@ def selecionar_inspecoes_do_contexto(perfil: str, sessao: str, modo: str) -> Non
 
 
 def formatar_origens_de_evidencia(origens: Sequence[str]) -> str:
-    """Formata lista legível das origens de evidência consultadas no turno."""
+    """Formata as origens das evidências selecionadas para o verificador."""
     if not origens:
-        return "Nenhuma evidência documental recuperada"
+        return "Nenhuma evidência documental selecionada para a verificação"
     return ", ".join(ROTULOS_DE_ORIGEM.get(origem, origem) for origem in origens)
 
 
@@ -1020,7 +1029,7 @@ def renderizar_inspecao_do_turno(
     st.caption("A verificação é automática e não garante a segurança do uso nem substitui orientação profissional.")
 
     st.caption(
-        f"Origem das evidências: {formatar_origens_de_evidencia(inspecao.origens_das_evidencias)}"
+        f"Origem das evidências avaliadas: {formatar_origens_de_evidencia(inspecao.origens_das_evidencias)}"
     )
 
     with st.expander("Inspeção de ferramentas, fontes e verificação", expanded=False):

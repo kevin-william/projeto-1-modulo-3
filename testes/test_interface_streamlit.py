@@ -296,16 +296,22 @@ def test_interacoes_respeitam_escopo_e_inspecao_no_streamlit(tmp_path: Path, cen
     assert not app.exception
     inspecao = app.session_state["inspecoes_da_visualizacao"][1]
     resposta = " ".join(item.value for item in app.chat_message[-1].markdown)
+    legenda = next(item.value for item in app.caption if item.value.startswith("Origem das evidências avaliadas"))
 
     if cenario == "perfil_com_um_medicamento":
         assert "faltam dois medicamentos distintos" in resposta
         assert not inspecao.chamadas_de_ferramentas
     elif cenario == "rotulos_isolados":
         assert "não forneceram evidência específica" in resposta
+        assert not inspecao.origens_das_evidencias
+        assert "Nenhuma evidência documental selecionada" in legenda
         assert any(chamada.referencias for chamada in inspecao.chamadas_de_ferramentas)
     else:
         assert inspecao.aprovado
         assert texto_sintetico in resposta
+        origem = OrigemDaEvidencia.ACERVO_INTEGRAL if cenario == "par_explicito" else OrigemDaEvidencia.API_EXTERNA_OPENFDA
+        assert inspecao.origens_das_evidencias == [origem.value]
+        assert len(inspecao.referencias_citadas) == 1
     if cenario != "par_explicito":
         assert all(nome in resposta for nome in nomes)
 
