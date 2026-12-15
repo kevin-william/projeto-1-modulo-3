@@ -44,6 +44,9 @@ def sanitizar_texto_de_evento(
             texto_sanitizado = texto_sanitizado.replace(segredo, "[SEGREDO_OCULTADO]")
     for padrao in PADROES_DE_SEGREDOS:
         texto_sanitizado = padrao.sub("[SEGREDO_OCULTADO]", texto_sanitizado)
+    # Caminhos absolutos podem identificar a máquina; nao alterar URLs públicas.
+    texto_sanitizado = re.sub(r"(?i)\b[a-z]:[\\/][^\s\"'|]+", "[CAMINHO_OCULTADO]", texto_sanitizado)
+    texto_sanitizado = re.sub(r"(?<![\w:/])/(?:[^\s/\"'|]+/)+[^\s\"'|]*", "[CAMINHO_OCULTADO]", texto_sanitizado)
     texto_limpo = " ".join(texto_sanitizado.split())
     if limite_de_caracteres is not None and len(texto_limpo) > limite_de_caracteres:
         return texto_limpo[:limite_de_caracteres] + "..."

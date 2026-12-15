@@ -211,7 +211,7 @@ LANGSMITH_PROJECT=agente-bulas-interacoes
    - **openFDA ao vivo:** *"Verifique na openFDA as advertências de sangramento da varfarina."*
    - **FAISS (bulas):** *"O que diz a bula sobre interação de etoricoxibe com varfarina?"*
    - **Memória CoALA:** *"Tenho alergia a dipirona."* → observe a seção **Memórias de longo prazo** na barra lateral e depois troque o perfil para confirmar o isolamento.
-5. Expanda **"Inspeção de ferramentas, fontes e verificação"** abaixo de cada resposta para ver argumentos, retornos sanitizados, origens e o selo de verificação NLI + coerência lógica.
+5. Expanda **"Inspeção de ferramentas, fontes e verificação"** abaixo de cada resposta para ver as ferramentas acionadas, os estados, as origens e o resultado da verificação. Argumentos e retornos brutos ficam ocultos para reduzir a exposição de dados declarados; as referências e os trechos documentais permanecem acessíveis.
 
 > **Dica de primeiro turno no modo real:** a primeira consulta após ativar `MODO_DE_VERIFICACAO_FACTUAL=real` pode levar alguns segundos extras enquanto o PyTorch carrega o modelo `mDeBERTa` em memória (ou baixa os pesos se o cache ainda não existir).
 

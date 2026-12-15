@@ -84,6 +84,26 @@ def test_interface_exibe_os_dois_lados_do_conflito_no_diagnostico() -> None:
     assert "credencial-ficticia" not in painel.code[1].value
 
 
+def test_inspecao_oculta_argumentos_de_perfil_e_caminhos_locais() -> None:
+    from langchain_core.messages import AIMessage, ToolMessage
+    from aplicacao_streamlit import ObservadorDeTurnoDaInterface
+    from fonte.configuracao.contratos_de_dominio import EstadoDaConsulta, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte
+
+    observador = ObservadorDeTurnoDaInterface()
+    evidencia = EvidenciaDocumental(identificador="sintetico", referencia=r"C:\privado\indice\arquivo.txt | medicamento=teste",
+                                    trecho_ou_dado="trecho sintético", origem=OrigemDaEvidencia.AMOSTRA_PORTATIL)
+    resultado = ResultadoDeConsultaDeFonte(estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL, evidencias=[evidencia])
+    observador.registrar_mensagens([
+        AIMessage(content="", tool_calls=[{"id": "1", "name": "buscar_trechos_de_bulas", "args": {"consulta": "alergia-perfil-sintetico"}}]),
+        ToolMessage(content=resultado.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="1"),
+    ])
+    inspecao = observador.consolidar_inspecao("Limitação: teste")
+    texto = str(inspecao)
+    assert "alergia-perfil-sintetico" not in texto
+    assert "C:\\\\privado" not in texto
+    assert "CAMINHO_OCULTADO" in texto
+
+
 @pytest.mark.integracao_local
 def test_montagem_streamlit_usa_http_quando_openfda_esta_em_modo_real(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

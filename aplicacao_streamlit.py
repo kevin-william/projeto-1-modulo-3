@@ -272,12 +272,9 @@ class ObservadorDeTurnoDaInterface:
                 for chamada in getattr(mensagem, "tool_calls", []) or []:
                     identificador = str(chamada.get("id") or "")
                     nome = str(chamada.get("name") or "ferramenta")
-                    argumentos_brutos = json.dumps(
-                        chamada.get("args", {}), ensure_ascii=False, sort_keys=True
-                    )
-                    argumentos_limpos = sanitizar_texto_de_evento(
-                        argumentos_brutos, self._segredos_a_ocultar, limite_de_caracteres=260
-                    )
+                    # Argumentos podem conter dados declarados no perfil ou no chat;
+                    # ocultar o conteúdo, mesmo quando nao parecem credenciais.
+                    argumentos_limpos = "[Argumentos ocultados para proteger dados declarados]"
                     argumentos_por_identificador[identificador] = (nome, argumentos_limpos)
             elif mensagem.type == "tool":
                 identificador = str(getattr(mensagem, "tool_call_id", "") or "")
@@ -322,9 +319,7 @@ class ObservadorDeTurnoDaInterface:
     def _construir_registro_de_ferramenta(
         self, nome: str, argumentos_sanitizados: str, conteudo_bruto: str
     ) -> RegistroDeChamadaDeFerramenta:
-        retorno_limpo = sanitizar_texto_de_evento(
-            conteudo_bruto, self._segredos_a_ocultar, limite_de_caracteres=320
-        )
+        retorno_limpo = "[Conteúdo bruto omitido; consulte o estado e as referências abaixo]"
         try:
             consulta = ResultadoDeConsultaDeFonte.model_validate_json(conteudo_bruto)
         except (ValueError, TypeError):
@@ -335,7 +330,10 @@ class ObservadorDeTurnoDaInterface:
                 justificativa_curta=f"Ferramenta `{nome}` executada com retorno auxiliar.",
             )
 
-        referencias = [evidencia.referencia for evidencia in consulta.evidencias]
+        referencias = [
+            sanitizar_texto_de_evento(evidencia.referencia, self._segredos_a_ocultar, limite_de_caracteres=320)
+            for evidencia in consulta.evidencias
+        ]
         origem = consulta.origem.value
         rotulo_origem = ROTULOS_DE_ORIGEM.get(origem, origem)
         justificativa = (
