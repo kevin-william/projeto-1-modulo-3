@@ -305,6 +305,8 @@ $env:HF_HOME="saida/cache_huggingface"
 
 O verificador factual utiliza a revisão fixada `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c` de [MoritzLaurer/mDeBERTa-v3-base-mnli-xnli](https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-mnli-xnli). Respostas sem evidências de ferramentas, com fonte indisponível, classificação neutra/contraditória ou reprovadas na coerência lógica são bloqueadas com mensagem explícita de limitação e não são promovidas à memória episódica.
 
+O verificador pula cabeçalhos e introduções reconhecidos como puramente estruturais e verifica as afirmações da resposta. Quando trechos de uma mesma origem recebem classificações divergentes acima do limiar, a sustentação prevalece. Sustentação e contradição entre origens distintas bloqueiam a resposta por conflito entre fontes. Uma contradição acima do limiar também bloqueia a resposta quando falta sustentação.
+
 Em conformidade com a Aula 08, o agente é construído com `create_agent` e middlewares (`ToolErrorMiddleware`, `ModelCallLimitMiddleware`, `@wrap_model_call`), enquanto `OrquestradorDeConversa`, `MemorySaver` e os repositórios SQLite cumprem os papéis associados às interfaces legadas `create_openai_tools_agent`, `AgentExecutor` e `RunnableWithMessageHistory`.
 
 ---

@@ -35,6 +35,31 @@ def retirar_negacao(texto: str) -> str:
     return " ".join(NEGACAO_EXPLICITA.sub(" ", texto).split())
 
 
+def _eh_linha_estrutural_nao_factual(texto: str) -> bool:
+    linha = texto.strip()
+    if re.fullmatch(r"(?:-{3,}|\*{3,}|_{3,})", linha):
+        return True
+    tem_marca_de_titulo = bool(
+        re.match(r"#{1,6}\s+", linha) or re.fullmatch(r"\*\*.+\*\*", linha) or linha.endswith(":")
+    )
+    titulo = re.sub(r"^#{1,6}\s+", "", linha).strip("*_ ").removesuffix(":").strip("*_ ")
+    if tem_marca_de_titulo and re.fullmatch(
+        r"(?:resumo(?: da bula)?|introdução|indicações|contraindicações|posologia|modo de uso|"
+        r"advertências(?: e precauções)?|precauções|efeitos (?:adversos|colaterais)|"
+        r"reações adversas|interações(?: medicamentosas)?|referências|fontes|"
+        r"bula(?: do medicamento)?|informações (?:da|sobre a) bula)",
+        titulo, flags=re.IGNORECASE,
+    ):
+        return True
+    return linha.rstrip("*_").endswith(":") and bool(re.fullmatch(
+        r"(?:de acordo com|segundo|conforme) (?:a bula|o rótulo)"
+        r"(?: (?:de|do|da) (?:(?:cloridrato|hemifumarato|maleato|tartarato|besilato|mesilato|"
+        r"succinato|fumarato|sulfato|fosfato|nitrato|bromidrato|acetato) de )?[\w-]+"
+        r"(?: (?:sódic[oa]|potássic[oa]|monoidratad[oa]|(?:di|tri)-?hidratad[oa]))?)?",
+        titulo, flags=re.IGNORECASE,
+    ))
+
+
 class EstrategiaDeInferencia(Protocol):
     nome: str
     revisao: str
@@ -227,7 +252,15 @@ class VerificadorFactualPorInferencia:
         *,
         identificador_do_perfil: str | None = None,
     ) -> ResultadoDeVerificacaoFactual:
-        afirmacoes = [parte.strip(" \n-•") for parte in re.split(r"(?<=[.!?])\s+|\n+", resposta) if parte.strip(" \n-•")]
+        afirmacoes = []
+        for linha in resposta.splitlines():
+            if _eh_linha_estrutural_nao_factual(linha):
+                continue
+            linha = re.sub(r"^\s*#{1,6}\s+", "", linha)
+            afirmacoes.extend(
+                parte.strip(" \n-•") for parte in re.split(r"(?<=[.!?])\s+", linha)
+                if parte.strip(" \n-•")
+            )
         if not afirmacoes or not evidencias:
             return ResultadoDeVerificacaoFactual(aprovado=False, classificacao_geral=ClassificacaoFactual.NEUTRALIDADE, motivo_de_limitacao="Nao ha afirmacoes ou evidencias verificaveis.")
         verificadas = []
@@ -244,14 +277,19 @@ class VerificadorFactualPorInferencia:
                 relevantes = [(e, c, confianca) for e, c, confianca in resultados if confianca >= self.limiar and c != ClassificacaoFactual.NEUTRALIDADE]
                 contradicoes = [(e, c, v) for e, c, v in relevantes if c == ClassificacaoFactual.CONTRADICAO]
                 sustentacoes = [(e, c, v) for e, c, v in relevantes if c == ClassificacaoFactual.SUSTENTACAO]
-                escolhidos = contradicoes or sustentacoes
+                conflito_entre_fontes = any(
+                    contra.origem != favor.origem
+                    for contra, _, _ in contradicoes
+                    for favor, _, _ in sustentacoes
+                )
+                escolhidos = contradicoes if conflito_entre_fontes else sustentacoes or contradicoes
                 classificacao = escolhidos[0][1] if escolhidos else ClassificacaoFactual.NEUTRALIDADE
                 verificadas.append(AfirmacaoVerificada(
                     afirmacao=afirmacao,
                     classificacao=classificacao,
                     confianca=max((v for _, _, v in escolhidos), default=0.0),
                     identificadores_de_evidencia=[e.identificador for e, _, _ in escolhidos],
-                    justificativa="Conflito entre fontes." if contradicoes and sustentacoes else "",
+                    justificativa="Conflito entre fontes." if conflito_entre_fontes else "",
                     comparacoes_relevantes=[
                         ComparacaoFactualComEvidencia(evidencia=e, classificacao=c, confianca=v)
                         for e, c, v in relevantes

@@ -57,7 +57,7 @@ def exibir_diagnostico_de_conflito_para_teste() -> None:
         EvidenciaDocumental(
             identificador="trecho-2", referencia="Documento B",
             trecho_ou_dado="O documento não confirma o item. credencial-ficticia.",
-            origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+            origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
         ),
     ]
     verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())

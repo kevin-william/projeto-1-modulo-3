@@ -21,11 +21,14 @@ def test_inferencia_deterministica_e_conflito():
     assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento não causa sangramento.")]).classificacao_geral == ClassificacaoFactual.CONTRADICAO
     assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento é oral.")]).classificacao_geral == ClassificacaoFactual.NEUTRALIDADE
     favoravel = evidencia("O medicamento causa sangramento.")
-    contraria = evidencia("O medicamento não causa sangramento.")
+    contraria = evidencia("O medicamento não causa sangramento.").model_copy(update={
+        "origem": OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+    })
     resultado = verificador.verificar("O medicamento causa sangramento.", [favoravel, contraria])
     assert not resultado.aprovado
     afirmacao = resultado.afirmacoes[0]
     assert afirmacao.classificacao == ClassificacaoFactual.CONTRADICAO
+    assert afirmacao.justificativa == "Conflito entre fontes."
     assert [
         (item.classificacao, item.confianca, item.evidencia)
         for item in afirmacao.comparacoes_relevantes
@@ -33,6 +36,41 @@ def test_inferencia_deterministica_e_conflito():
         (ClassificacaoFactual.SUSTENTACAO, 1.0, favoravel),
         (ClassificacaoFactual.CONTRADICAO, 1.0, contraria),
     ]
+
+
+def test_nli_prioriza_sustentacao_entre_trechos_da_mesma_origem():
+    afirmacao = "A buspirona pode causar tontura."
+    favoravel = evidencia(afirmacao)
+    outro_topico = evidencia("A bula traz informações de armazenamento.")
+
+    class InferenciaComFalsaContradicao(InferenciaDeterministica):
+        def classificar(self, premissa, hipotese):
+            assert hipotese == afirmacao
+            if premissa == favoravel.trecho_ou_dado:
+                return ClassificacaoFactual.SUSTENTACAO, 0.90
+            return ClassificacaoFactual.CONTRADICAO, 0.99
+
+    verificador = VerificadorFactualPorInferencia(InferenciaComFalsaContradicao())
+    introducao = "## Reações adversas\n\nDe acordo com a bula do cloridrato de buspirona:\n---"
+    resultado = verificador.verificar(f"{introducao}\n- {afirmacao}", [outro_topico, favoravel])
+    assert resultado.aprovado
+    assert [item.afirmacao for item in resultado.afirmacoes] == [afirmacao]
+    assert len(resultado.afirmacoes[0].comparacoes_relevantes) == 2
+    assert not verificador.verificar(introducao, [favoravel]).aprovado
+
+
+@pytest.mark.parametrize("declaracao", [
+    "O medicamento é contraindicado:",
+    "## O medicamento é contraindicado",
+    "De acordo com a bula, o medicamento é contraindicado:",
+])
+def test_nli_verifica_declaracao_em_formato_de_cabecalho(declaracao):
+    verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())
+    resultado = verificador.verificar(
+        f"{declaracao}\nO medicamento é oral.", [evidencia("O medicamento é oral.")]
+    )
+    assert not resultado.aprovado
+    assert len(resultado.afirmacoes) == 2
 
 
 def test_coerencia_detecta_negacao_e_risco():
