@@ -69,6 +69,7 @@ def validar_indice_vetorial_configurado(
             diretorio_do_indice=diretorio,
             modo_do_indice=modo,
             validar_manifesto=(estado_manifesto.estado == "hit" or not atualizar_manifesto),
+            exigir_manifesto=not atualizar_manifesto,
         )
         if estado_manifesto.estado != "hit" and atualizar_manifesto:
             gerar_e_salvar_manifesto_faiss(

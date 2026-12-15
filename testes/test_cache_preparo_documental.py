@@ -34,6 +34,15 @@ def _copiar_amostra(destino: Path) -> Path:
     return destino
 
 
+def test_validacao_offline_exige_manifesto(tmp_path: Path) -> None:
+    diretorio = _copiar_amostra(tmp_path / "sem_manifesto")
+    cfg = ConfiguracaoDoSistema(caminho_do_indice_vetorial_amostra=diretorio)
+    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="[Mm]anifesto"):
+        validar_indice_vetorial_configurado(cfg, atualizar_manifesto=False)
+    validar_indice_vetorial_configurado(cfg, atualizar_manifesto=True)
+    assert validar_indice_vetorial_configurado(cfg, atualizar_manifesto=False)[1] == 14
+
+
 @pytest.mark.integracao_local
 def test_manifesto_valido_reaproveita_indice_sem_duplicar_arquivos(tmp_path: Path) -> None:
     diretorio = _copiar_amostra(tmp_path / "amostra")

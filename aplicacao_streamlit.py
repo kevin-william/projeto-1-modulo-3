@@ -603,6 +603,7 @@ def montar_contexto_da_interface(
     buscador_vetorial = BuscadorVetorialFaiss(
         diretorio_do_indice=diretorio_do_indice,
         modo_do_indice=modo_do_indice,
+        exigir_manifesto=True,
         ao_consultar_cache=ao_consultar_cache,
     )
     consultor_sql = ConsultorSqlSeguroEmSqlite(caminho_banco)
