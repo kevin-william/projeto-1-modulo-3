@@ -507,6 +507,9 @@ class OrquestradorDeConversa:
                 resposta, evidencias, identificador_do_perfil=identificador_do_perfil
             )
             coerencia = self.validador_de_coerencia.validar(resposta, evidencias)
+            if factual.classificacao_geral.value == "indisponivel":
+                return ("Limitação: o verificador factual está indisponível; "
+                        "não foi possível confirmar a resposta. Verifique os recursos locais e tente novamente."), False, ""
             if not factual.aprovado or factual.classificacao_geral.value != "sustentacao" or not coerencia.coerente:
                 return f"Limitação: resposta não confirmada (verificação factual: {factual.classificacao_geral.value}; coerência: {'aprovada' if coerencia.coerente else 'reprovada'}).", False, ""
             origem = "verificacao:" + factual.modelo_utilizado + ":" + factual.revisao_do_modelo + ":" + ",".join(e.identificador for e in evidencias)

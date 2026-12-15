@@ -220,3 +220,31 @@ def test_cli_retorna_codigo_nao_zero_quando_integral_ausente(
     codigo = main_preparar_recursos(["--modo-indice", "integral", "--modo-verificacao", "simulado"])
     assert codigo == 1
     assert "nao possui download automatico" in capsys.readouterr().err
+
+
+def test_carregamento_nli_localiza_snapshot_hub_sem_rede(tmp_path: Path) -> None:
+    revisao = "a" * 40
+    cache = tmp_path / "cache"
+    snapshot = cache / "hub" / "models--modelo--teste" / "snapshots" / revisao
+    snapshot.mkdir(parents=True)
+    chamadas = []
+
+    def carregar(nome, **kwargs):
+        chamadas.append((nome, kwargs))
+        return _tokenizador_falso if len(chamadas) == 1 else _ModeloNliFalso()
+
+    estrategia = InferenciaPorModelo("modelo/teste", revisao, cache, carregador_tokenizador=carregar, carregador_modelo=carregar)
+    resultado, _ = estrategia.classificar("Premissa", "Hipótese")
+    assert resultado == ClassificacaoFactual.SUSTENTACAO
+    assert all(nome == str(snapshot) and argumentos["local_files_only"] for nome, argumentos in chamadas)
+    chamadas_validacao = []
+
+    def carregar_validacao(nome, **kwargs):
+        chamadas_validacao.append((nome, kwargs))
+        return object()
+
+    preparar_modelo_nli_local("modelo/teste", revisao, cache, apenas_validar=True,
+                             carregador_tokenizador=carregar_validacao,
+                             carregador_modelo=carregar_validacao)
+    assert len(chamadas_validacao) == 2
+    assert all(nome == str(snapshot) and argumentos["local_files_only"] for nome, argumentos in chamadas_validacao)

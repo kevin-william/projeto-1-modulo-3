@@ -11,6 +11,7 @@ from fonte.cache.manifesto_indice_faiss import (
     validar_manifesto_faiss,
 )
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+from fonte.configuracao.cache_de_modelos import localizar_snapshot_local
 from fonte.ferramentas.ferramenta_busca_vetorial import (
     BuscadorVetorialFaiss,
     ErroDeIndiceVetorial,
@@ -145,14 +146,16 @@ def preparar_modelo_nli_local(
 
     # Validacao obrigatoria de integridade por carregamento estritamente local
     try:
+        snapshot = localizar_snapshot_local(nome_do_modelo, revisao, cache)
+        origem_local = str(snapshot) if snapshot is not None else nome_do_modelo
         tokenizador = carregador_tok(
-            nome_do_modelo,
+            origem_local,
             revision=revisao,
             cache_dir=str(cache),
             local_files_only=True,
         )
         modelo = carregador_mod(
-            nome_do_modelo,
+            origem_local,
             revision=revisao,
             cache_dir=str(cache),
             local_files_only=True,

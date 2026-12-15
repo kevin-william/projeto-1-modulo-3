@@ -137,6 +137,35 @@ def test_exibicao_e_promocao(classificacao, incluir, aprovado):
     assert sessoes.listar_mensagens("perfil", "sessao")[-1].conteudo == resposta
 
 
+def test_verificador_indisponivel_tem_mensagem_distinta_sem_alegar_ausencia_de_risco():
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteComEvidencia(),
+        verificador_factual=DubleDeVerificadorFactual(ClassificacaoFactual.INDISPONIVEL),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    resposta = fluxo.conversar("perfil", "sessao", "1", "Existe interação?")
+    assert "verificador factual está indisponível" in resposta
+    assert "não foi possível confirmar" in resposta
+    assert "sem risco" not in resposta
+
+
+def test_falha_de_inferencia_nao_expoe_detalhes_internos():
+    class InferenciaComErro:
+        nome = "teste"
+        revisao = "sintetica"
+
+        def classificar(self, premissa, hipotese):
+            raise RuntimeError("caminho-privado-e-segredo-ficticio")
+
+    resultado = VerificadorFactualPorInferencia(InferenciaComErro()).verificar(
+        "Afirmação sintética.", [evidencia("Evidência sintética.")]
+    )
+    assert resultado.classificacao_geral == ClassificacaoFactual.INDISPONIVEL
+    assert "RuntimeError" in resultado.motivo_de_limitacao
+    assert "segredo-ficticio" not in resultado.motivo_de_limitacao
+
+
 @pytest.mark.parametrize("pergunta", [
     "Busque bula sobre ansitec", "ansitec", "bula de ansitec",
     "Use a ferramenta buscar_trechos_de_bulas para consultar ansitec",

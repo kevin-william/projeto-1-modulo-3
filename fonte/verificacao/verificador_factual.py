@@ -10,6 +10,7 @@ from fonte.cache.cache_decisoes_nli import (
     VERSAO_PREPROCESSAMENTO_NLI,
     RepositorioDeCacheNliSqlite,
 )
+from fonte.configuracao.cache_de_modelos import localizar_snapshot_local
 
 from fonte.configuracao.contratos_de_dominio import (
     AfirmacaoVerificada,
@@ -129,9 +130,11 @@ class InferenciaPorModelo:
             carregador_mod = carregador_mod or AutoModelForSequenceClassification.from_pretrained
 
         argumentos = self._argumentos_de_carregamento()
+        snapshot = localizar_snapshot_local(self.nome, self.revisao, self.diretorio_de_cache)
+        origem = str(snapshot) if snapshot is not None and not self.permitir_download else self.nome
         try:
-            self._tokenizador = carregador_tok(self.nome, **argumentos)
-            self._modelo = carregador_mod(self.nome, **argumentos)
+            self._tokenizador = carregador_tok(origem, **argumentos)
+            self._modelo = carregador_mod(origem, **argumentos)
             self._modelo.eval()
         except Exception as erro:
             self._tokenizador = None
