@@ -557,15 +557,8 @@ def montar_contexto_da_interface(
         if configuracao_efetiva.cache_habilitado
         else None
     )
-    repositorio_analises = (
-        RepositorioDeAnalisesVerificadasSqlite(
-            caminho_banco,
-            ttl_openfda_horas=configuracao_efetiva.cache_ttl_openfda_horas,
-            limite_bytes=limite_bytes_cache,
-        )
-        if configuracao_efetiva.cache_habilitado
-        else None
-    )
+    # N3 suspenso: respostas livres nao sao compartilhadas entre perfis.
+    repositorio_analises = None
     ao_consultar_cache = (
         (lambda nivel, status: rastreador_de_cache.registrar(nivel, status, modo=configuracao_efetiva.modo_de_execucao_do_modelo))
         if rastreador_de_cache is not None

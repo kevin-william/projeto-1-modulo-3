@@ -100,16 +100,16 @@ def test_fluxo_integrado_preparo_manifesto_progresso_sessoes_e_cache(tmp_path: P
     )
     assert any(e.etapa == EtapaDeProgresso.CONSULTA_FONTE for e in eventos_t1)
 
-    # 6. Segundo turno em outra sessao com par invertido -> hit N3 + hit N1 com mesma resposta!
+    # 6. A mesma consulta em outra sessao pode reutilizar N1; N3 continua suspenso.
     resposta_2 = contexto.orquestrador.conversar(
         identificador_do_perfil="perfil_sintetico_ana",
         identificador_da_sessao="streamlit:simulado:sessao_doc_2",
         identificador_do_turno="t1",
-        consulta="O que diz a bula sobre a interação entre varfarina e etoricoxibe?",
+        consulta=consulta_doc,
     )
     assert resposta_2 == resposta_1
     metricas = contexto.rastreador_de_cache.resumo_de_metricas()
-    assert metricas["nivel_3_analise"]["hit"] == 1
+    assert "nivel_3_analise" not in metricas
     assert metricas["nivel_1_nli"]["hit"] >= 1
 
     # 7. Listagem de sessoes exibe apenas sessoes do modo atual, preservando a legada no banco

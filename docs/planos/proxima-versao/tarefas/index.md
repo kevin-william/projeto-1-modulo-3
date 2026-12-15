@@ -6,6 +6,8 @@ Cada tarefa corresponde a um commit independente, com testes e documentação da
 
 Progresso agregado: **12/12 tarefas concluídas (100%)**.
 
+**Revisão posterior:** o reaproveitamento do Nível 3 foi suspenso por riscos de escopo, privacidade e validade das fontes. A conclusão anterior de T10–T12 não comprova que esse comportamento esteja disponível ou homologado na versão atual.
+
 | Tarefa | Objetivo | Dependências | Commit | Status |
 |---|---|---|---|---|
 | [T01](T01-preparar-ambiente-reproduzivel.md) | Dependências reproduzíveis e preparação do ambiente | - | `build: preparar ambiente reproduzivel` | Concluída |

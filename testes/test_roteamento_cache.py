@@ -110,7 +110,7 @@ def test_roteamento_reduz_trabalho_mantem_equivalencia_e_rastreia_metricas(tmp_p
     assert r1 == resposta_sem
     assert agente_com.chamadas == 1
 
-    # 2a consulta em nova sessao com ordem invertida do par -> hit em N3 (0 chamadas extras ao agente) + hit em N1!
+    # Uma nova pergunta passa novamente pelo agente; apenas o NLI e reutilizado.
     r2 = orq_com.conversar(
         "perfil_sintetico_ana",
         "s2",
@@ -118,12 +118,10 @@ def test_roteamento_reduz_trabalho_mantem_equivalencia_e_rastreia_metricas(tmp_p
         "Qual a interação entre ibuprofeno e varfarina?",
     )
     assert r2 == resposta_sem
-    assert agente_com.chamadas == 1
+    assert agente_com.chamadas == 2
 
     metricas = rastreador.resumo_de_metricas()
-    assert metricas["nivel_3_analise"]["miss"] == 1
-    assert metricas["nivel_3_analise"]["gravado"] == 1
-    assert metricas["nivel_3_analise"]["hit"] == 1
+    assert "nivel_3_analise" not in metricas
     assert metricas["nivel_1_nli"]["miss"] == 1
     assert metricas["nivel_1_nli"]["hit"] == 1
 
@@ -131,6 +129,14 @@ def test_roteamento_reduz_trabalho_mantem_equivalencia_e_rastreia_metricas(tmp_p
     serializado = " ".join(e.model_dump_json() for e in rastreador.eventos)
     assert "varfarina" not in serializado.lower()
     assert "ibuprofeno" not in serializado.lower()
+
+    # Perguntas pessoais ou com outro escopo jamais usam resposta compartilhada.
+    orq_com.conversar("perfil_sintetico_carlos", "s3", "t1",
+                      "Estou grávida: qual a interação entre varfarina e ibuprofeno?")
+    orq_com.conversar("perfil_sintetico_carlos", "s4", "t1",
+                      "Quais são as doses seguras na interação entre varfarina e ibuprofeno?")
+    assert agente_com.chamadas == 4
+    assert repo_analises.contar_entradas() == 0
 
 
 @pytest.mark.integracao_local

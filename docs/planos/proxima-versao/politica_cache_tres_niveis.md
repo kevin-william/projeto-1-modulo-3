@@ -120,3 +120,6 @@
 | Resposta personalizada / dependente de perfil | N3 | Rejeitada para cache compartilhado | T10 |
 | Limite de armazenamento (500 MB) excedido | N1/N3 | Remove expirados primeiro, depois LRU, só em tabelas de cache | T08/T10 |
 | Equivalência com e sem cache + hit/miss observável | N1–N3 | Mesmo resultado validado com métricas sem PII | T11/T12 |
+# Revisão de segurança
+
+O uso do Nível 3 no orquestrador está suspenso. A implementação anterior reutilizava respostas livres sem comprovar o escopo da pergunta, a independência do perfil e a versão das fontes. As regras abaixo descrevem o desenho pretendido e não devem ser interpretadas como funcionalidade atualmente habilitada. A retomada exige um contrato estruturado com proveniência e testes de isolamento e invalidação.

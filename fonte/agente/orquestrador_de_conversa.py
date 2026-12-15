@@ -96,7 +96,9 @@ class OrquestradorDeConversa:
         self.verificador_factual = verificador_factual
         self.validador_de_coerencia = validador_de_coerencia
         self.observador_de_progresso = observador_de_progresso
-        self.repositorio_de_analises = repositorio_de_analises
+        # Respostas livres nao comprovam independencia de contexto nem validade
+        # das fontes. Suspender o N3 ate existir uma analise estruturada segura.
+        self.repositorio_de_analises = None
         self.rastreador_de_cache = rastreador_de_cache
         self.modo_de_execucao: Literal["real", "simulado"] = modo_de_execucao
         self._versoes_de_cache = versoes_de_cache
