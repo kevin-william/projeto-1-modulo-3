@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -34,6 +36,87 @@ class ErroDeIndiceVetorial(RuntimeError):
 
 class ErroDeManifestoDeIndiceFaiss(ErroDeIndiceVetorial):
     """Erro explicito quando o manifesto verificavel do indice FAISS esta invalido ou ausente."""
+
+
+def _normalizar_nome_exato(texto: str) -> str:
+    texto = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode().casefold()
+    return " ".join(re.sub(r"[^a-z0-9+\-]+", " ", texto).split())
+
+
+_PREFIXO_DE_SAL = re.compile(
+    r"^(?:cloridrato|hemifumarato|maleato|tartarato|besilato|mesilato|succinato|"
+    r"fumarato|sulfato|fosfato|nitrato|bromidrato|acetato) de "
+)
+_SUFIXO_DE_SAL = re.compile(
+    r" (?:sodic[oa]|potassic[oa]|monoidratad[oa]|(?:di|tri)-?hidratad[oa]|"
+    r"anidr[oa]|magnesic[oa]|calcic[oa])$"
+)
+_BASES_MONOCOMPONENTES_COM_ESPACOS = {
+    "acido acetilsalicilico", "polimixina b", "tenofovir desoproxila",
+}
+_TERMOS_GERAIS = {"sangramento", "interacoes", "interacao", "alergia", "dor", "febre"}
+_NOMES_DE_FERRAMENTAS = re.compile(
+    r"\b(?:buscar_trechos_de_bulas|consultar_bula_openfda|"
+    r"consultar_dados_estruturados_de_medicamentos|consultar_protocolo_clinico_interno)\b",
+    re.IGNORECASE,
+)
+
+
+def normalizar_consulta_de_bula(consulta: str) -> str:
+    return _normalizar_nome_exato(_NOMES_DE_FERRAMENTAS.sub(" ", consulta))
+
+
+def _extrair_principio_base_sem_sal(nome_normalizado: str) -> str:
+    """Remove formas farmacêuticas conhecidas nas extremidades do nome."""
+    base = _PREFIXO_DE_SAL.sub("", nome_normalizado)
+    while sufixo := _SUFIXO_DE_SAL.search(base):
+        base = base[:sufixo.start()]
+    return base
+
+
+def _base_monocomponente(nome: str) -> str | None:
+    base = _extrair_principio_base_sem_sal(nome)
+    # O índice não distingue associações sem separador de nomes com várias palavras.
+    if re.fullmatch(r"[a-z]+(?:-[a-z]+)*", base) or base in _BASES_MONOCOMPONENTES_COM_ESPACOS:
+        return base
+    return None
+
+
+def extrair_nomes_solicitados(consulta: str) -> list[str] | None:
+    """Extrai os nomes em pedidos explícitos, incluindo instruções de ferramenta."""
+    pedido = re.search(
+        r"\b(?:sobre\s+|bulas?\s+(?:de|do|da)\s+|bulas?\s+(?!sobre\b)|medicamentos?\s+)(.+)$",
+        normalizar_consulta_de_bula(consulta),
+    )
+    ferramenta = _NOMES_DE_FERRAMENTAS.search(consulta)
+    if pedido:
+        termo = pedido.group(1)
+    elif ferramenta:
+        termo = _normalizar_nome_exato(consulta[ferramenta.end():])
+        termo = re.sub(r"^(?:para )?(?:consultar |buscar |consulte |busque )?", "", termo)
+    else:
+        return None
+    if not termo:
+        return None
+    termo = re.sub(r"^(?:o |a |os |as )?(?:medicamentos? |remedios? )?", "", termo)
+    partes = []
+    for parte in termo.split(" e "):
+        parte = re.sub(r"^(?:o |a |os |as )", "", parte)
+        parte = re.sub(
+            r"^(?:interacao|interacoes|alertas|advertencias|efeitos|informacoes|bula) (?:de|do|da|sobre) ",
+            "", parte,
+        )
+        partes.append(parte)
+    return partes
+
+
+def extrair_interacao_explicita(texto: str) -> tuple[str, str] | None:
+    """Extrai produto principal e termo mencionado, sem inferir equivalencia."""
+    normalizado = _normalizar_nome_exato(texto)
+    encontro = re.search(r"\bsobre (?:a )?interacao (?:de|entre) (.+?) (?:com|e) (.+)$", normalizado)
+    if not encontro:
+        return None
+    return encontro.group(1).strip(), encontro.group(2).strip()
 
 
 def resolver_arquivos_do_indice(
@@ -96,6 +179,62 @@ class BuscadorVetorialFaiss:
             else OrigemDaEvidencia.AMOSTRA_PORTATIL
         )
         self._indice, self._trechos = self._carregar_e_validar()
+        self._nomes_do_indice = {
+            _normalizar_nome_exato(trecho["medicamento_normalizado"]) for trecho in self._trechos
+        }
+        self._nomes_por_base: dict[str, set[str]] = {}
+        for nome in self._nomes_do_indice:
+            if base := _base_monocomponente(nome):
+                self._nomes_por_base.setdefault(base, set()).add(nome)
+
+    def _resolver_nome_solicitado(self, nome: str) -> set[str]:
+        if nome in self._nomes_do_indice:
+            return {nome}
+        base = _base_monocomponente(nome)
+        return self._nomes_por_base.get(base, set()) if base else set()
+
+    def _escopo_da_consulta(self, consulta: str) -> tuple[set[str], bool]:
+        """Retorna nomes exatos e se o escopo explicito nao pode ser resolvido."""
+        texto = normalizar_consulta_de_bula(consulta)
+        interacao = extrair_interacao_explicita(consulta)
+        if interacao:
+            nomes = self._resolver_nome_solicitado(interacao[0])
+            return nomes, not nomes
+        if nomes := self._resolver_nome_solicitado(texto):
+            return nomes, False
+        palavras_gerais = {
+            "a", "as", "o", "os", "um", "uma", "de", "do", "da", "dos", "das", "e", "em", "no", "na", "para", "com",
+            "qual", "quais", "como", "ha", "existe", "existem", "informacoes", "remedio", "remedios", "medicamento", "medicamentos",
+            "bula", "bulas", "interacao", "interacoes", "sangramento", "alergia", "dor", "dores", "febre", "risco", "riscos",
+            "afinar", "sangue", "joelho", "cabeca", "estomago", "pressao", "alta", "alerta", "alertas", "advertencia", "advertencias",
+            "uso", "usar", "tomar", "posso", "tenho", "diz", "que", "efeitos", "cyp2c19", "consulte", "buscar", "busque", "trechos",
+            "use", "ferramenta", "consultar", "sobre",
+        }
+        partes = extrair_nomes_solicitados(consulta)
+        if partes is not None:
+            if len(partes) == 1 and partes[0] in _TERMOS_GERAIS:
+                return set(), False
+            resolvidos = [self._resolver_nome_solicitado(parte) for parte in partes]
+            return (set().union(*resolvidos), False) if all(resolvidos) else (set(), True)
+        encontrados = {nome for nome in self._nomes_do_indice | self._nomes_por_base.keys()
+                       if nome and re.search(r"(?<!\w)" + re.escape(nome) + r"(?!\w)", texto)}
+        # Nomes longos prevalecem sobre nomes inteiros contidos neles; nao fazem alias.
+        encontrados = {nome for nome in encontrados if not any(
+            nome != outro and re.search(r"(?<!\w)" + re.escape(nome) + r"(?!\w)", outro)
+            for outro in encontrados
+        )}
+        if re.fullmatch(r"[a-z0-9 ]+ e [a-z0-9 ]+", texto) and (encontrados or len(texto.split()) <= 5):
+            partes = texto.split(" e ")
+            if all(parte in _TERMOS_GERAIS for parte in partes):
+                return set(), False
+            resolvidos = [self._resolver_nome_solicitado(parte) for parte in partes]
+            return (set().union(*resolvidos), False) if all(resolvidos) else (set(), True)
+        restante = texto
+        for nome in sorted(encontrados, key=len, reverse=True):
+            restante = re.sub(r"(?<!\w)" + re.escape(nome) + r"(?!\w)", " ", restante)
+        if not texto or any(palavra not in palavras_gerais for palavra in restante.split()):
+            return set(), True
+        return set().union(*(self._resolver_nome_solicitado(nome) for nome in encontrados)), False
 
     @property
     def total_de_vetores(self) -> int:
@@ -192,6 +331,8 @@ class BuscadorVetorialFaiss:
         self,
         consulta: str,
         quantidade_de_resultados: int = 4,
+        *, nomes_permitidos: set[str] | None = None,
+        termo_no_trecho: str | None = None,
     ) -> list[tuple[float, dict[str, Any]]]:
         """Executa busca vetorial retornando pares `(pontuacao, metadados_do_trecho)`."""
         if not consulta.strip() or quantidade_de_resultados <= 0:
@@ -199,7 +340,7 @@ class BuscadorVetorialFaiss:
         vetor_consulta = np.asarray(
             [self._vetorizador.embed_query(consulta)], dtype=np.float32
         )
-        quantidade_efetiva = min(quantidade_de_resultados, self._indice.ntotal)
+        quantidade_efetiva = self._indice.ntotal if nomes_permitidos else min(quantidade_de_resultados, self._indice.ntotal)
         pontuacoes, posicoes = self._indice.search(vetor_consulta, quantidade_efetiva)
 
         resultados: list[tuple[float, dict[str, Any]]] = []
@@ -209,7 +350,14 @@ class BuscadorVetorialFaiss:
             valor_pontuacao = float(pontuacao)
             if valor_pontuacao < self._limiar_minimo:
                 continue
-            resultados.append((valor_pontuacao, self._trechos[int(posicao)]))
+            trecho = self._trechos[int(posicao)]
+            if nomes_permitidos and _normalizar_nome_exato(trecho["medicamento_normalizado"]) not in nomes_permitidos:
+                continue
+            if termo_no_trecho and not re.search(r"(?<!\w)" + re.escape(termo_no_trecho) + r"(?!\w)", _normalizar_nome_exato(trecho["texto"])):
+                continue
+            resultados.append((valor_pontuacao, trecho))
+            if len(resultados) >= quantidade_de_resultados:
+                break
         return resultados
 
     def buscar_trechos(
@@ -218,15 +366,27 @@ class BuscadorVetorialFaiss:
         quantidade_de_resultados: int = 4,
     ) -> ResultadoDeConsultaDeFonte:
         """Implementa `BuscadorVetorialDeBulas` identificando a origem em cada evidencia."""
-        itens = self.buscar_trechos_com_pontuacao(consulta, quantidade_de_resultados)
+        return self.buscar_trechos_com_escopo(consulta, consulta, quantidade_de_resultados)
+
+    def buscar_trechos_com_escopo(
+        self, consulta: str, consulta_original: str, quantidade_de_resultados: int = 4,
+    ) -> ResultadoDeConsultaDeFonte:
+        nomes, nao_resolvido = self._escopo_da_consulta(consulta_original)
+        if nao_resolvido:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=self._origem,
+                mensagem_de_diagnostico="Não foi possível identificar com segurança o medicamento solicitado no índice. Confira o nome ou esclareça a consulta.",
+            )
+        interacao = extrair_interacao_explicita(consulta_original)
+        itens = self.buscar_trechos_com_pontuacao(consulta, quantidade_de_resultados, nomes_permitidos=nomes or None,
+                                                  termo_no_trecho=interacao[1] if interacao else None)
         if not itens:
             return ResultadoDeConsultaDeFonte(
                 estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
                 origem=self._origem,
                 evidencias=[],
                 mensagem_de_diagnostico=(
-                    f"Nenhum trecho acima do limiar encontrado ({self._modo_do_indice}) "
-                    f"para '{consulta}'."
+                    f"Nenhum trecho pertinente foi encontrado no índice ({self._modo_do_indice})."
                 ),
             )
 
@@ -240,12 +400,14 @@ class BuscadorVetorialFaiss:
             )
             arquivo = str(trecho["nome_arquivo"])
             medicamento = str(trecho["medicamento_normalizado"])
+            id_bula = trecho.get("id_bula")
+            referencia_bula = f" | id_bula={id_bula}" if id_bula is not None and str(id_bula).strip() else ""
             evidencias.append(
                 EvidenciaDocumental(
                     identificador=identificador,
                     referencia=(
                         f"FAISS ({etiqueta_origem}) | {arquivo} | "
-                        f"medicamento={medicamento} | similaridade={pontuacao:.3f}"
+                        f"medicamento={medicamento}{referencia_bula} | similaridade={pontuacao:.3f}"
                     ),
                     trecho_ou_dado=str(trecho["texto"]),
                     origem=self._origem,

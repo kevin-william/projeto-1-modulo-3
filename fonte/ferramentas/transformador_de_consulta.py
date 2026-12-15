@@ -90,7 +90,12 @@ def buscar_com_transformacao_de_consulta(
     resultados: list[ResultadoDeConsultaDeFonte] = []
 
     for consulta in transformacao.consultas_multi_query:
-        resultado = buscador.buscar_trechos(consulta, quantidade_de_resultados)
+        busca_com_escopo = getattr(buscador, "buscar_trechos_com_escopo", None)
+        resultado = (
+            busca_com_escopo(consulta, consulta_original, quantidade_de_resultados)
+            if callable(busca_com_escopo)
+            else buscador.buscar_trechos(consulta, quantidade_de_resultados)
+        )
         resultados.append(resultado)
         identificadores_da_variante: set[str] = set()
         for posicao, evidencia in enumerate(resultado.evidencias, start=1):

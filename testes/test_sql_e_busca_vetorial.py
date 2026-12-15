@@ -154,7 +154,7 @@ def test_buscador_faiss_amostra_portatil_identifica_origem_e_funciona_em_copia_l
     assert isinstance(buscador, BuscadorVetorialDeBulas)
     assert buscador.total_de_vetores >= 10
 
-    resultado = buscador.buscar_trechos("omeprazol clopidogrel CYP2C19", 3)
+    resultado = buscador.buscar_trechos("omeprazol etoricoxibe", 3)
     assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
     assert resultado.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL
     assert all(ev.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL for ev in resultado.evidencias)
@@ -326,3 +326,57 @@ def test_pytest_exclui_faiss_integral_por_padrao_e_seleciona_por_marcador() -> N
 
     assert "test_buscador_faiss_consulta_acervo_integral_existente" not in coleta_padrao
     assert "test_buscador_faiss_consulta_acervo_integral_existente" in coleta_marcador
+
+
+def test_busca_respeita_produto_e_nao_converte_marca_em_principio_ativo(monkeypatch, tmp_path) -> None:
+    from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
+
+    class Indice:
+        ntotal = 6
+        def search(self, vetor, quantidade):
+            import numpy as np
+            return (np.array([[0.99, 0.95, 0.90, 0.85, 0.70, 0.60]], dtype="float32")[:, :quantidade],
+                    np.array([[0, 4, 1, 5, 2, 3]])[:, :quantidade])
+
+    class Vetorizador:
+        def embed_query(self, _consulta):
+            return [0.0] * 1024
+
+    trechos = [
+        {"nome_arquivo": "a", "medicamento_normalizado": "outro", "texto": "outro produto", "posicao_faiss": 0},
+        {"nome_arquivo": "b", "medicamento_normalizado": "cloridrato de buspirona", "texto": "produto B", "posicao_faiss": 1},
+        {"nome_arquivo": "c", "medicamento_normalizado": "dipirona", "texto": "produto C", "posicao_faiss": 2, "id_bula": "bula-1"},
+        {"nome_arquivo": "d", "medicamento_normalizado": "dípirona", "texto": "variante escrita", "posicao_faiss": 3, "id_bula": "bula-2"},
+        {"nome_arquivo": "e", "medicamento_normalizado": "butilbrometo de escopolamina dipirona sodica", "texto": "associação", "posicao_faiss": 4},
+        {"nome_arquivo": "f", "medicamento_normalizado": "hemifumarato de quetiapina", "texto": "produto F", "posicao_faiss": 5},
+    ]
+    monkeypatch.setattr(BuscadorVetorialFaiss, "_carregar_e_validar", lambda self: (Indice(), trechos))
+    buscador = BuscadorVetorialFaiss(tmp_path, vetorizador=Vetorizador())
+    ansitec = buscador.buscar_trechos("use a ferramenta para buscar_trechos_de_bulas sobre ansitec")
+    assert ansitec.estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+    assert not ansitec.evidencias
+    assert buscador.buscar_trechos("sobre ansitec e dipirona").estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+    assert buscador.buscar_trechos("dipirona e produto_inexistente").estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+    assert buscador.buscar_trechos("interação ansitec com dipirona").estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+    assert buscador.buscar_trechos("ansitec riscos sangramento").estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+    dipirona = buscador.buscar_trechos("sobre dipirona", 4)
+    assert len(dipirona.evidencias) == 2
+    assert [e.trecho_ou_dado for e in dipirona.evidencias] == ["produto C", "variante escrita"]
+    assert "id_bula=bula-1" in dipirona.evidencias[0].referencia
+    assert "id_bula=bula-2" in dipirona.evidencias[1].referencia
+    quetiapina = buscador.buscar_trechos("use a ferramenta para buscar_trechos_de_bulas sobre quetiapina")
+    assert quetiapina.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert ["produto F"] == [e.trecho_ou_dado for e in quetiapina.evidencias]
+    assert "medicamento=hemifumarato de quetiapina" in quetiapina.evidencias[0].referencia
+    assert "id_bula=" not in quetiapina.evidencias[0].referencia
+    assert len(buscador.buscar_trechos("dor e febre", 2).evidencias) == 2
+    mistura = buscador.buscar_trechos("sobre dipirona e cloridrato de buspirona", 4)
+    assert len(mistura.evidencias) == 3
+    assert all("outro produto" not in e.trecho_ou_dado for e in mistura.evidencias)
+    transformado, consultas = buscar_com_transformacao_de_consulta(buscador, "dipirona dor no joelho", 4)
+    assert len(consultas.consultas_multi_query) > 1
+    assert len(transformado.evidencias) == 2
+    assert all("outro produto" not in e.trecho_ou_dado and "produto B" not in e.trecho_ou_dado for e in transformado.evidencias)
+    trechos[:] = [trechos[4]] * 6
+    apenas_associacao = BuscadorVetorialFaiss(tmp_path, vetorizador=Vetorizador())
+    assert apenas_associacao.buscar_trechos("dipirona").estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
