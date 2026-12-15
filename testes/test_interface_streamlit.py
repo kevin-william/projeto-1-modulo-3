@@ -209,6 +209,107 @@ def extrair_textos_da_aplicacao(aplicacao: AppTest) -> str:
     return "\n".join(partes)
 
 
+@pytest.mark.integracao_local
+@pytest.mark.parametrize("cenario", ["rotulos_isolados", "evidencia_do_par", "par_explicito", "perfil_com_um_medicamento"])
+def test_interacoes_respeitam_escopo_e_inspecao_no_streamlit(tmp_path: Path, cenario: str) -> None:
+    import json
+
+    from langchain_core.messages import AIMessage, ToolMessage
+    from aplicacao_streamlit import AgenteObservavel
+    from fonte.configuracao.contratos_de_dominio import (
+        EstadoDaConsulta, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte,
+    )
+    from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
+
+    banco = inicializar_banco_de_dados(tmp_path / "interacao.sqlite3")
+    nomes = ["hemifumarato de quetiapina", "oxalato de escitalopram"]
+    if cenario == "perfil_com_um_medicamento":
+        nomes.pop()
+    with sqlite3.connect(banco) as conexao:
+        conexao.executemany(
+            "INSERT OR IGNORE INTO catalogo_de_medicamentos_para_perfis "
+            "(nome_do_medicamento, origem_do_catalogo) VALUES (?, 'legado_sqlite')",
+            [(nome,) for nome in nomes],
+        )
+    perfil = RepositorioDePerfisSqlite(banco).criar_perfil(
+        "Perfil de teste", "", "", [(nome, "") for nome in nomes],
+    )
+    consulta_mista = "Quais são meus medicamentos cadastrados e há alguma interação entre eles?"
+    consulta_explicita = "Tenho alergia a dipirona. O que diz a bula sobre interação de etoricoxibe com varfarina?"
+    texto_sintetico = "O trecho sintético descreve etoricoxibe e varfarina."
+    if cenario == "evidencia_do_par":
+        texto_sintetico = "O trecho sintético descreve quetiapina e escitalopram."
+
+    def mensagem(ferramenta, origem, referencia="", texto=""):
+        evidencias = [EvidenciaDocumental(
+            identificador=referencia, referencia=referencia, trecho_ou_dado=texto, origem=origem,
+        )] if referencia else []
+        resultado = ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.DADOS_ENCONTRADOS if evidencias else EstadoDaConsulta.AUSENCIA_DE_DADOS,
+            origem=origem, evidencias=evidencias,
+        )
+        return ToolMessage(content=resultado.model_dump_json(), name=ferramenta, tool_call_id=referencia or ferramenta)
+
+    class AgenteDoTeste:
+        def invoke(self, entrada, config):
+            assert cenario != "perfil_com_um_medicamento", "Um perfil sem par não exige consulta ao agente"
+            ultima = entrada["messages"][-1].content
+            mensagens = [
+                mensagem("consultar_protocolo_clinico_interno", OrigemDaEvidencia.REGRA_INTERNA),
+                mensagem("consultar_dados_estruturados_de_medicamentos", OrigemDaEvidencia.CATALOGO_SQLITE,
+                         "SQLite | par incompleto", json.dumps({
+                             "medicamento_origem": "etoricoxibe" if cenario == "par_explicito" else "quetiapina",
+                             "medicamento_destino": "dipirona", "resumo_clinico": "Advertência de teste.",
+                         })),
+            ]
+            if cenario == "par_explicito":
+                assert ultima == consulta_explicita
+                mensagens.append(mensagem(
+                    "buscar_trechos_de_bulas", OrigemDaEvidencia.ACERVO_INTEGRAL,
+                    "FAISS | medicamento=etoricoxibe", texto_sintetico,
+                ))
+            else:
+                assert ultima == "O que diz a bula sobre interação de hemifumarato de quetiapina com oxalato de escitalopram?"
+                assert any(all(nome in m.content for nome in nomes) for m in entrada["messages"])
+                mensagens.extend([
+                    mensagem("buscar_trechos_de_bulas", OrigemDaEvidencia.ACERVO_INTEGRAL),
+                    mensagem("consultar_bula_openfda", OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                             "openFDA | termo=quetiapine | generic_name=QUETIAPINE", "Advertência isolada de quetiapina."),
+                    mensagem("consultar_bula_openfda", OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                             "openFDA | termo=escitalopram | generic_name=ESCITALOPRAM",
+                             texto_sintetico if cenario == "evidencia_do_par" else "Advertência isolada de escitalopram."),
+                ])
+            return {"messages": [*mensagens, AIMessage(content=texto_sintetico)]}
+
+    app = criar_app_teste_com_banco(banco)
+    fabrica = criar_fabrica_simulada_para_teste(banco)
+
+    def montar(modo):
+        contexto = fabrica(modo)
+        contexto.orquestrador.agente = AgenteObservavel(AgenteDoTeste(), contexto.observador)
+        return contexto
+
+    app.session_state["fabrica_de_contexto_da_interface"] = montar
+    app.session_state["perfil_pendente_de_selecao"] = perfil
+    app.run()
+    app.chat_input[0].set_value(consulta_explicita if cenario == "par_explicito" else consulta_mista).run()
+    assert not app.exception
+    inspecao = app.session_state["inspecoes_da_visualizacao"][1]
+    resposta = " ".join(item.value for item in app.chat_message[-1].markdown)
+
+    if cenario == "perfil_com_um_medicamento":
+        assert "faltam dois medicamentos distintos" in resposta
+        assert not inspecao.chamadas_de_ferramentas
+    elif cenario == "rotulos_isolados":
+        assert "não forneceram evidência específica" in resposta
+        assert any(chamada.referencias for chamada in inspecao.chamadas_de_ferramentas)
+    else:
+        assert inspecao.aprovado
+        assert texto_sintetico in resposta
+    if cenario != "par_explicito":
+        assert all(nome in resposta for nome in nomes)
+
+
 def test_falha_de_inicializacao_nao_expoe_detalhes_internos(tmp_path: Path) -> None:
     aplicacao = criar_app_teste_com_banco(tmp_path / "inicializacao.sqlite3")
 

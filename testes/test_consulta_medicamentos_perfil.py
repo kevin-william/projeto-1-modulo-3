@@ -3,7 +3,10 @@ import pytest
 from fonte.agente.orquestrador_de_conversa import ErroDeContextoDePerfil, OrquestradorDeConversa
 from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
 from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
-from fonte.memoria.reconhecedor_de_intencao import consulta_exclusiva_de_medicamentos_cadastrados
+from fonte.memoria.reconhecedor_de_intencao import (
+    consulta_exclusiva_de_medicamentos_cadastrados,
+    consulta_interacao_dos_medicamentos_do_perfil,
+)
 from fonte.memoria.repositorio_de_perfis import RepositorioDePerfisSqlite
 from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
@@ -13,6 +16,8 @@ from testes.test_memoria_e_chatbot import AgenteDuble
 @pytest.mark.parametrize('pergunta,esperado', [
     ('quais são meus medicamentos cadastrados?', True),
     ('Quais são os meus remédios?', True),
+    ('qual minha lista de remédios cadastrados?', False),
+    ('Quais são meus medicamentos cadastrados e há alguma interação entre eles?', False),
     ('Mostre meus medicamentos e suas posologias', True),
     ('Quais são meus medicamentos cadastrados e suas interações?', False),
     ('Quais são meus medicamentos cadastrados? Posso tomar ibuprofeno?', False),
@@ -22,6 +27,15 @@ from testes.test_memoria_e_chatbot import AgenteDuble
 ])
 def test_roteamento_restrito(pergunta, esperado):
     assert consulta_exclusiva_de_medicamentos_cadastrados(pergunta) is esperado
+
+
+@pytest.mark.parametrize("pergunta,esperado", [
+    ("Há interação entre eles?", True),
+    ("Quais são meus medicamentos cadastrados e há alguma interação entre eles?", True),
+    ("Uso varfarina e ibuprofeno. Há interação entre eles?", False),
+])
+def test_referencia_a_interacao_do_perfil(pergunta, esperado):
+    assert consulta_interacao_dos_medicamentos_do_perfil(pergunta) is esperado
 
 
 def test_listagem_fiel_isolada_sem_modelo_ou_verificacao(tmp_path):

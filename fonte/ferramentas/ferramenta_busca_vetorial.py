@@ -45,7 +45,7 @@ def _normalizar_nome_exato(texto: str) -> str:
 
 _PREFIXO_DE_SAL = re.compile(
     r"^(?:cloridrato|hemifumarato|maleato|tartarato|besilato|mesilato|succinato|"
-    r"fumarato|sulfato|fosfato|nitrato|bromidrato|acetato) de "
+    r"fumarato|sulfato|fosfato|nitrato|bromidrato|acetato|oxalato) de "
 )
 _SUFIXO_DE_SAL = re.compile(
     r" (?:sodic[oa]|potassic[oa]|monoidratad[oa]|(?:di|tri)-?hidratad[oa]|"
@@ -85,7 +85,8 @@ def _base_monocomponente(nome: str) -> str | None:
 def extrair_nomes_solicitados(consulta: str) -> list[str] | None:
     """Extrai os nomes em pedidos explícitos, incluindo instruções de ferramenta."""
     pedido = re.search(
-        r"\b(?:sobre\s+|bulas?\s+(?:de|do|da)\s+|bulas?\s+(?!sobre\b)|medicamentos?\s+)(.+)$",
+        r"\b(?:sobre\s+|bulas?\s+(?:de|do|da)\s+|bulas?\s+(?!sobre\b)|"
+        r"medicamentos?\s+(?!(?:cadastrad[oa]s?|registrad[oa]s?|no cadastro|do perfil|no perfil)\b))(.+)$",
         normalizar_consulta_de_bula(consulta),
     )
     ferramenta = _NOMES_DE_FERRAMENTAS.search(consulta)

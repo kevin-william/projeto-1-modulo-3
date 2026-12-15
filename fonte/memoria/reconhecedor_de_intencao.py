@@ -25,6 +25,20 @@ def consulta_exclusiva_de_medicamentos_cadastrados(consulta: str) -> bool:
     return re.fullmatch(padrao, texto) is not None
 
 
+def consulta_interacao_dos_medicamentos_do_perfil(consulta: str) -> bool:
+    """Identifica a referência contextual a interações entre medicamentos."""
+    texto = " ".join(normalizar(consulta).split()).rstrip("?!.")
+    referencia = r"(?:interac(?:ao|oes)|interagem) entre (?:eles|elas|si)"
+    if not re.search(rf"\b{referencia}\b", texto):
+        return False
+    if re.search(r"\b(?:medicamentos|remedios) (?:cadastrados|registrados|no cadastro|do perfil|no perfil)\b", texto):
+        return True
+    return bool(re.fullmatch(
+        rf"(?:(?:ha|existe)(?: alguma)? |qual (?:e )?a |quais (?:sao )?as )?{referencia}",
+        texto,
+    ))
+
+
 class ReconhecedorDeIntencao:
     def reconhecer(self, consulta: str) -> EntidadesExtraidasDaConsulta:
         texto = normalizar(consulta)

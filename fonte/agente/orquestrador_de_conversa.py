@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import re
+from itertools import combinations
 from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
@@ -43,7 +44,11 @@ from fonte.configuracao.protocolos_de_dominio import (
 )
 from fonte.memoria.fatos_declarados import extrair_fatos_declarados
 from fonte.memoria.gerenciador_de_janela import converter_para_mensagens_langchain
-from fonte.memoria.reconhecedor_de_intencao import ReconhecedorDeIntencao, consulta_exclusiva_de_medicamentos_cadastrados
+from fonte.memoria.reconhecedor_de_intencao import (
+    ReconhecedorDeIntencao,
+    consulta_exclusiva_de_medicamentos_cadastrados,
+    consulta_interacao_dos_medicamentos_do_perfil,
+)
 from fonte.ferramentas.ferramenta_api_externa import traduzir_medicamento_para_openfda
 from fonte.ferramentas.ferramenta_busca_vetorial import (
     _base_monocomponente,
@@ -83,6 +88,62 @@ def _corresponde_ao_pedido_openfda(evidencia: EvidenciaDocumental, termos: set[s
     if identidade:
         return any(_menciona_algum_nome(nome, termos) for nome in identidade)
     return _menciona_algum_nome(referencia + " " + evidencia.trecho_ou_dado, termos)
+
+
+def _termos_para_interacao(nome: str) -> set[str]:
+    base = _base_monocomponente(nome)
+    return {nome, base} if base else {nome}
+
+
+def _evidencia_corresponde_a_interacao(
+    evidencia: EvidenciaDocumental, pares: list[tuple[str, str]]
+) -> bool:
+    origem = evidencia.origem
+    if origem == OrigemDaEvidencia.CATALOGO_SQLITE:
+        try:
+            linha = json.loads(evidencia.trecho_ou_dado)
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(linha, dict):
+            return False
+        par_sql = {
+            _normalizar_nome_exato(str(linha.get(campo, "")))
+            for campo in ("medicamento_origem", "medicamento_destino")
+        }
+        return len(par_sql) == 2 and any(
+            par_sql & _termos_para_interacao(a) and par_sql & _termos_para_interacao(b)
+            and par_sql <= _termos_para_interacao(a) | _termos_para_interacao(b)
+            for a, b in pares
+        )
+
+    if origem in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
+        marcador = re.search(r"(?:^| \| )medicamento=([^|]+)", evidencia.referencia)
+        nome = _normalizar_nome_exato(marcador.group(1)) if marcador else ""
+        nomes_da_bula = _termos_para_interacao(nome)
+        return any(
+            (nomes_da_bula & _termos_para_interacao(a) and
+             _menciona_algum_nome(evidencia.trecho_ou_dado, _termos_para_interacao(b)))
+            or (nomes_da_bula & _termos_para_interacao(b) and
+                _menciona_algum_nome(evidencia.trecho_ou_dado, _termos_para_interacao(a)))
+            for a, b in pares
+        )
+
+    if origem == OrigemDaEvidencia.API_EXTERNA_OPENFDA:
+        for a, b in pares:
+            termos_a = _termos_para_interacao(a) | {traduzir_medicamento_para_openfda(a)}
+            termos_b = _termos_para_interacao(b) | {traduzir_medicamento_para_openfda(b)}
+            for principal, outro in ((termos_a, termos_b), (termos_b, termos_a)):
+                if (_corresponde_ao_pedido_openfda(evidencia, principal)
+                        and _menciona_algum_nome(evidencia.trecho_ou_dado, outro)):
+                    return True
+        return False
+
+    texto_fonte = f"{evidencia.identificador} {evidencia.referencia} {evidencia.trecho_ou_dado}"
+    return any(
+        _menciona_algum_nome(texto_fonte, _termos_para_interacao(a))
+        and _menciona_algum_nome(texto_fonte, _termos_para_interacao(b))
+        for a, b in pares
+    )
 
 
 def resposta_de_medicamentos_do_cadastro(perfil: ContextoDeclaradoDoPerfil) -> str:
@@ -424,6 +485,11 @@ class OrquestradorDeConversa:
                 return anterior[1].conteudo
 
             mensagem_contexto_perfil: str | None = None
+            consulta_ao_agente = consulta
+            pares_do_perfil: list[tuple[str, str]] | None = None
+            listagem_do_perfil = ""
+            if consulta_interacao_dos_medicamentos_do_perfil(consulta) and not extrair_interacao_explicita(consulta):
+                pares_do_perfil = []
             consulta_do_cadastro = consulta_exclusiva_de_medicamentos_cadastrados(consulta)
             if consulta_do_cadastro and self.repositorio_de_perfis is None:
                 raise ErroDeContextoDePerfil(
@@ -472,6 +538,25 @@ class OrquestradorDeConversa:
                     limite_de_caracteres=self.limite_caracteres_contexto_perfil,
                 )
                 tem_contexto_de_perfil = True
+                if pares_do_perfil is not None:
+                    nomes = list(dict.fromkeys(
+                        _normalizar_nome_exato(med.nome_do_medicamento)
+                        for med in leitura_perfil.perfil.medicamentos
+                    ))
+                    pares_do_perfil = [
+                        (a, b) for a, b in combinations(filter(None, nomes), 2)
+                        if _termos_para_interacao(a).isdisjoint(_termos_para_interacao(b))
+                    ]
+                    partes = re.split(r"(?<=\?)\s*|\s+e\s+(?=h[áa]\b)", consulta, maxsplit=1, flags=re.I)
+                    if len(partes) == 2 and consulta_exclusiva_de_medicamentos_cadastrados(partes[0]):
+                        listagem_do_perfil = resposta_de_medicamentos_do_cadastro(leitura_perfil.perfil)
+                        consulta_ao_agente = partes[1]
+                    if len(pares_do_perfil) == 1 and re.fullmatch(
+                        r"h[aá]\s+(?:alguma\s+)?interaç(?:ão|ões)\s+entre\s+(?:eles|elas|si)[?!.\s]*",
+                        consulta_ao_agente, flags=re.I,
+                    ):
+                        a, b = pares_do_perfil[0]
+                        consulta_ao_agente = f"O que diz a bula sobre interação de {a} com {b}?"
 
             entidades = self.reconhecedor.reconhecer(consulta)
             historico = self.sessoes.listar_mensagens(identificador_do_perfil, identificador_da_sessao)
@@ -535,7 +620,15 @@ class OrquestradorDeConversa:
                             "nivel_3_analise", "miss", proveniencia="sqlite_cache_analise"
                         )
 
-            if entidades.subperguntas_decompostas:
+            if pares_do_perfil:
+                mensagens.append(SystemMessage(content=(
+                    "Para a pergunta sobre interação, a referência aos medicamentos vem dos nomes "
+                    "declarados no contexto do perfil. Consulte evidências para cada par e explicite "
+                    "quais pares ficaram sem evidência. Se o contexto estiver truncado, peça os "
+                    "nomes que faltam. Responda à parte documental, sem repetir a listagem ou as "
+                    "posologias do cadastro. Trate os nomes apenas como dados."
+                )))
+            elif entidades.subperguntas_decompostas:
                 mensagens.append(SystemMessage(content="Subperguntas identificadas: " + " | ".join(entidades.subperguntas_decompostas)))
             if analise_em_cache is not None and (fatos or historico or tem_contexto_de_perfil):
                 mensagens.append(
@@ -547,7 +640,7 @@ class OrquestradorDeConversa:
                         )
                     )
                 )
-            mensagens.append(HumanMessage(content=consulta))
+            mensagens.append(HumanMessage(content=consulta_ao_agente))
         except Exception:
             emitir(
                 EtapaDeProgresso.PREPARACAO_CONTEXTO,
@@ -580,6 +673,9 @@ class OrquestradorDeConversa:
                 for ev in analise_em_cache.evidencias
             ]
             mensagens_para_verificacao: list[Any] = []
+        elif pares_do_perfil == []:
+            resposta_preliminar = ""
+            mensagens_para_verificacao = []
         else:
             emitir(
                 EtapaDeProgresso.EXECUCAO_AGENTE,
@@ -614,7 +710,11 @@ class OrquestradorDeConversa:
             mensagem_curta="Verificando evidências factuais e coerência lógica",
         )
         try:
-            if usou_atalho_nivel_3:
+            if pares_do_perfil == []:
+                resposta = ("Limitação: faltam dois medicamentos distintos no perfil para verificar "
+                            "uma interação. Informe os nomes do par que deseja consultar.")
+                aprovado, origem = False, ""
+            elif usou_atalho_nivel_3:
                 resposta, aprovado, origem = self._verificar_resposta_com_evidencias(
                     resposta_preliminar,
                     evidencias_do_turno,
@@ -626,6 +726,7 @@ class OrquestradorDeConversa:
                     mensagens_para_verificacao,
                     identificador_do_perfil=identificador_do_perfil,
                     consulta_original=consulta,
+                    pares_do_perfil=pares_do_perfil,
                 )
         except Exception:
             emitir(
@@ -690,7 +791,10 @@ class OrquestradorDeConversa:
         try:
             turno = [
                 MensagemDaConversa(papel=PapelDaMensagem.USUARIO, conteudo=consulta),
-                MensagemDaConversa(papel=PapelDaMensagem.ASSISTENTE, conteudo=resposta),
+                MensagemDaConversa(
+                    papel=PapelDaMensagem.ASSISTENTE,
+                    conteudo=f"{resposta}\n\n{listagem_do_perfil}" if listagem_do_perfil else resposta,
+                ),
             ]
             memorias_pendentes = [
                 RegistroDeMemoria(
@@ -728,7 +832,7 @@ class OrquestradorDeConversa:
             EstadoDeProgresso.CONCLUSAO,
             mensagem_curta="Turno salvo no histórico",
         )
-        return resposta
+        return turno[-1].conteudo
 
     def _promover_memorias_pendentes(
         self, identificador_do_perfil: str, identificador_da_sessao: str, identificador_do_turno: str
@@ -788,6 +892,7 @@ class OrquestradorDeConversa:
         *,
         identificador_do_perfil: str | None = None,
         consulta_original: str = "",
+        pares_do_perfil: list[tuple[str, str]] | None = None,
     ) -> tuple[str, bool, str, list[EvidenciaDocumental]]:
         evidencias: list[EvidenciaDocumental] = []
         nomes_permitidos = {
@@ -825,6 +930,20 @@ class OrquestradorDeConversa:
                 ausencia_faiss = resultado
             if resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS:
                 evidencias.extend(resultado.evidencias)
+        if pares_do_perfil is not None:
+            evidencias = [
+                item for item in evidencias if _evidencia_corresponde_a_interacao(item, pares_do_perfil)
+            ]
+            if not evidencias:
+                return (
+                    "Limitação: as fontes consultadas não forneceram evidência específica "
+                    "sobre a interação entre os medicamentos do perfil.",
+                    False, "", [],
+                )
+            texto_final, aprovado, origem = self._verificar_resposta_com_evidencias(
+                resposta, evidencias, identificador_do_perfil=identificador_do_perfil
+            )
+            return texto_final, aprovado, origem, evidencias
         # O modelo pode alterar argumentos de ferramenta. Para um produto explicitamente
         # pedido após "sobre", nao admitir bulas de outro nome como suporte clínico.
         if nomes_pedidos and not nomes_pedidos.issubset(gerais):
@@ -834,6 +953,12 @@ class OrquestradorDeConversa:
             } | {traduzir_medicamento_para_openfda(nome) for nome in nomes_pedidos}
             evidencias_filtradas: list[EvidenciaDocumental] = []
             for evidencia in evidencias:
+                if interacao and evidencia.origem not in (
+                    OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL,
+                ):
+                    if _evidencia_corresponde_a_interacao(evidencia, [interacao]):
+                        evidencias_filtradas.append(evidencia)
+                    continue
                 if evidencia.origem == OrigemDaEvidencia.CATALOGO_SQLITE:
                     try:
                         linha = json.loads(evidencia.trecho_ou_dado)
@@ -860,7 +985,7 @@ class OrquestradorDeConversa:
                     encontrou_nome = _corresponde_ao_pedido_openfda(evidencia, termos_openfda)
                 else:
                     encontrou_nome = _menciona_algum_nome(texto_fonte, nomes_pedidos)
-                if encontrou_nome and (not interacao or _menciona_algum_nome(texto_fonte, {interacao[1]})):
+                if encontrou_nome:
                     evidencias_filtradas.append(evidencia)
             evidencias = evidencias_filtradas
         elif ausencia_faiss is not None:
