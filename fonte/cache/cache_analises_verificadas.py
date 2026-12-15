@@ -21,6 +21,7 @@ from fonte.configuracao.contratos_de_dominio import (
 )
 from fonte.ferramentas.ferramentas_fixas import normalizar_texto_de_medicamento
 from fonte.memoria.fatos_declarados import extrair_fatos_declarados
+from fonte.cache.limite_compartilhado import aplicar_limite_compartilhado
 
 RelogioUtc = Callable[[], datetime]
 EscopoDeAnaliseDocumental = Literal["interacao_par_simetrica", "consulta_direcional_bula"]
@@ -318,7 +319,7 @@ class RepositorioDeAnalisesVerificadasSqlite:
                     tamanho_bytes,
                 ),
             )
-            self._aplicar_limite_de_armazenamento(conexao, agora_iso)
+            aplicar_limite_compartilhado(conexao, self.limite_bytes, agora_iso)
         return True
 
     def consultar(

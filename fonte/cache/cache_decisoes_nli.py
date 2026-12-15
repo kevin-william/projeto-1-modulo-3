@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Literal
 
 from fonte.configuracao.contratos_de_dominio import ClassificacaoFactual
+from fonte.cache.limite_compartilhado import aplicar_limite_compartilhado
 
 VERSAO_PREPROCESSAMENTO_NLI = "nli-preproc-v1"
 RelogioUtc = Callable[[], datetime]
@@ -224,7 +225,7 @@ class RepositorioDeCacheNliSqlite:
                     tamanho_bytes,
                 ),
             )
-            self._aplicar_limite_de_armazenamento(conexao, agora_iso)
+            aplicar_limite_compartilhado(conexao, self.limite_bytes, agora_iso)
         return True
 
     def _aplicar_limite_de_armazenamento(
