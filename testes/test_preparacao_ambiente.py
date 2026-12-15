@@ -23,6 +23,15 @@ from scripts.preparar_ambiente import (
 RAIZ_DO_PROJETO = Path(__file__).resolve().parent.parent
 
 
+def test_cli_inicia_sem_pacotes_de_terceiros() -> None:
+    import sys
+    resultado = subprocess.run(
+        [sys.executable, "-S", str(RAIZ_DO_PROJETO / "scripts/preparar_ambiente.py"), "--help"],
+        capture_output=True, text=True,
+    )
+    assert resultado.returncode == 0, resultado.stderr
+
+
 def _criar_venv_simulado(caminho_venv: Path) -> None:
     executavel = obter_executavel_python_do_venv(caminho_venv)
     executavel.parent.mkdir(parents=True, exist_ok=True)

@@ -15,9 +15,6 @@ RAIZ_DO_PROJETO = Path(__file__).resolve().parent.parent
 if str(RAIZ_DO_PROJETO) not in sys.path:
     sys.path.insert(0, str(RAIZ_DO_PROJETO))
 
-from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
-from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
-
 VERSAO_PYTHON_SUPORTADA = (3, 12)
 ARQUIVO_LOCK_PADRAO = "requirements.lock.txt"
 ARQUIVO_REQUISITOS_PADRAO = "requirements.txt"
@@ -203,6 +200,36 @@ def preparar_ambiente(
         if env_criado
         else "Arquivo '.env' existente preservado."
     )
+
+    try:
+        from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
+        from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
+    except ModuleNotFoundError:
+        # O interpretador inicial pode ser um Python limpo; as dependencias ja
+        # foram instaladas no venv, que deve finalizar a preparacao.
+        if Path(sys.executable).resolve() == python_do_venv.resolve():
+            raise ErroDePreparacaoDoAmbiente(
+                "Dependencias ausentes no ambiente virtual; execute a preparacao sem --pular-instalacao."
+            )
+        comando = [str(python_do_venv), str(RAIZ_DO_PROJETO / "scripts/preparar_ambiente.py"),
+                   "--caminho-venv", str(alvo_venv), "--pular-instalacao"]
+        if caminho_banco is not None:
+            comando.extend(["--caminho-banco", str(caminho_banco)])
+        if ignorar_versao_python:
+            comando.append("--ignorar-versao-python")
+        resultado = subprocess.run(comando, cwd=str(raiz), capture_output=True, text=True)
+        if resultado.returncode != 0:
+            raise ErroDePreparacaoDoAmbiente(
+                "Falha ao finalizar preparacao no ambiente virtual: " + (resultado.stderr or "erro desconhecido")
+            )
+        # O caminho padrao e lido pelo processo filho, a partir do .env.
+        banco_linha = next((linha for linha in resultado.stdout.splitlines()
+                            if "Banco SQLite preparado de forma idempotente em '" in linha), None)
+        if banco_linha is None:
+            raise ErroDePreparacaoDoAmbiente("O ambiente virtual nao informou o banco preparado.")
+        banco_pronto = Path(banco_linha.split(" em '", 1)[1].rsplit("'.", 1)[0])
+        return ResultadoDaPreparacaoDoAmbiente(alvo_venv, python_do_venv, venv_criado,
+            alvo_dependencias, dependencias_instaladas, env_criado, banco_pronto, mensagens + [banco_linha])
 
     alvo_banco = caminho_banco
     if alvo_banco is None:
