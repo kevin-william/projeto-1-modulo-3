@@ -237,3 +237,37 @@ def test_concorrencia_entre_turnos_com_cache_ativo(tmp_path: Path) -> None:
 
     assert len(set(respostas)) == 1
     assert "sangramento" in respostas[0].lower()
+
+
+@pytest.mark.integracao_local
+def test_nivel_3_permanece_suspenso_e_nao_compartilha_quando_ha_contexto_de_perfil(
+    tmp_path: Path,
+) -> None:
+    from fonte.memoria.repositorio_de_perfis import RepositorioDePerfisSqlite
+
+    banco = inicializar_banco_de_dados(tmp_path / "isolamento_n3_perfil.sqlite3")
+    repo_analises = RepositorioDeAnalisesVerificadasSqlite(banco)
+    repo_perfis = RepositorioDePerfisSqlite(banco)
+    agente = _AgenteDocumentalContabilizado()
+
+    orq = OrquestradorDeConversa(
+        RepositorioDeSessoesSqlite(banco),
+        MemoriaDeLongoPrazoSqlite(banco),
+        GerenciadorDeJanelaComPoda(),
+        agente,
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+        repositorio_de_analises=repo_analises,
+        repositorio_de_perfis=repo_perfis,
+        modo_de_execucao="simulado",
+    )
+    # Nivel 3 continua desativado por padrao
+    assert orq.repositorio_de_analises is None
+
+    # Mesmo se reativado manualmente em teste, presenca de contexto de perfil bloqueia atalho e gravacao
+    orq.repositorio_de_analises = repo_analises
+    pergunta = "Qual a interação entre varfarina e ibuprofeno?"
+    orq.conversar("perfil_sintetico_ana", "s1", "t1", pergunta)
+    orq.conversar("perfil_sintetico_carlos", "s2", "t1", pergunta)
+    assert agente.chamadas == 2
+    assert repo_analises.contar_entradas() == 0

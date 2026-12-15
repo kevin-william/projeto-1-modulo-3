@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sqlite3
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from fonte.adaptadores import ErroDoProvedorDeModelo
 from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
 from fonte.ferramentas import ClienteOpenFdaDrugLabel
+from fonte.memoria.repositorio_de_perfis import RepositorioDePerfisSqlite
 
 
 CAMINHO_DA_APLICACAO = Path(__file__).resolve().parent.parent / "aplicacao_streamlit.py"
@@ -26,9 +28,11 @@ CAMINHO_DA_APLICACAO = Path(__file__).resolve().parent.parent / "aplicacao_strea
 def test_interface_obtem_modo_da_configuracao_sem_seletor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modo: str,
 ) -> None:
+    caminho_banco = tmp_path / "modo.sqlite3"
     monkeypatch.setenv("MODO_DE_EXECUCAO_DO_MODELO", modo)
+    monkeypatch.setenv("CAMINHO_DO_BANCO_SQLITE", str(caminho_banco))
     modos_recebidos: list[str] = []
-    fabrica = criar_fabrica_simulada_para_teste(tmp_path / "modo.sqlite3")
+    fabrica = criar_fabrica_simulada_para_teste(caminho_banco)
 
     def registrar_modo(modo_configurado: str) -> ContextoDaInterface:
         modos_recebidos.append(modo_configurado)
@@ -145,22 +149,39 @@ def test_montagem_streamlit_usa_http_quando_openfda_esta_em_modo_real(
     assert any("id=bula-http" in referencia for referencia in inspecao.referencias_citadas)
 
 
+def criar_configuracao_simulada_para_teste(caminho_do_banco: Path) -> ConfiguracaoDoSistema:
+    """Cria configuração offline apontando para o banco temporário do teste."""
+    return ConfiguracaoDoSistema(
+        modo_de_execucao_do_modelo="simulado",
+        caminho_do_banco_de_dados_sqlite=caminho_do_banco,
+        modo_do_indice_vetorial="amostra",
+        modo_da_api_externa="simulado",
+        modo_de_verificacao_factual="simulado",
+    )
+
+
 def criar_fabrica_simulada_para_teste(caminho_do_banco: Path):
     """Cria fábrica explícita e offline para injeção nos testes de interface."""
 
     def montar(modo_selecionado: str) -> ContextoDaInterface:
-        configuracao = ConfiguracaoDoSistema(
-            modo_de_execucao_do_modelo="simulado",
-            caminho_do_banco_de_dados_sqlite=caminho_do_banco,
-            modo_do_indice_vetorial="amostra",
-            modo_da_api_externa="simulado",
-            modo_de_verificacao_factual="simulado",
-        )
+        configuracao = criar_configuracao_simulada_para_teste(caminho_do_banco)
         contexto = montar_contexto_da_interface(configuracao)
         contexto.modo_ativo = modo_selecionado
         return contexto
 
     return montar
+
+
+def criar_app_teste_com_banco(caminho_do_banco: Path) -> AppTest:
+    """Instancia `AppTest` com configuração e fábrica apontando para o mesmo banco."""
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["configuracao_da_interface"] = criar_configuracao_simulada_para_teste(
+        caminho_do_banco
+    )
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
+        criar_fabrica_simulada_para_teste(caminho_do_banco)
+    )
+    return aplicacao
 
 
 def extrair_textos_da_aplicacao(aplicacao: AppTest) -> str:
@@ -188,16 +209,26 @@ def extrair_textos_da_aplicacao(aplicacao: AppTest) -> str:
     return "\n".join(partes)
 
 
+def test_falha_de_inicializacao_nao_expoe_detalhes_internos(tmp_path: Path) -> None:
+    aplicacao = criar_app_teste_com_banco(tmp_path / "inicializacao.sqlite3")
+
+    def fabrica_com_falha(_modo: str) -> ContextoDaInterface:
+        raise RuntimeError("credencial-ficticia-nao-exibir")
+
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = fabrica_com_falha
+    aplicacao.run()
+    textos = extrair_textos_da_aplicacao(aplicacao)
+    assert "Não foi possível iniciar a conversa" in textos
+    assert "credencial-ficticia-nao-exibir" not in textos
+
+
 @pytest.mark.integracao_local
 def test_interface_streamlit_executa_conversa_multiturno_com_inspecao_e_selo(
     tmp_path: Path,
 ) -> None:
     """Cenário positivo: conversa multi-turno exibe resposta, ferramentas, memória e selo."""
     caminho_banco = tmp_path / "streamlit_positivo.sqlite3"
-    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
-        criar_fabrica_simulada_para_teste(caminho_banco)
-    )
+    aplicacao = criar_app_teste_com_banco(caminho_banco)
     aplicacao.run()
     assert not aplicacao.exception
 
@@ -218,7 +249,8 @@ def test_interface_streamlit_executa_conversa_multiturno_com_inspecao_e_selo(
 
     assert len(aplicacao.chat_message) == 4
     textos_visiveis = extrair_textos_da_aplicacao(aplicacao)
-    assert "Verificada e aprovada" in textos_visiveis
+    assert "Verificação automática concluída" in textos_visiveis
+    assert "não garante a segurança do uso" in textos_visiveis
     assert "buscar_trechos_de_bulas" in textos_visiveis
     assert "consultar_dados_estruturados_de_medicamentos" in textos_visiveis
     assert "Amostra portátil de bulas (FAISS)" in textos_visiveis
@@ -245,10 +277,7 @@ def test_interface_exibe_falha_do_provedor_e_permite_nova_tentativa(
         return conversar(self, **argumentos)
 
     monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_com_falha_temporaria)
-    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
-        criar_fabrica_simulada_para_teste(tmp_path / "falha_provedor.sqlite3")
-    )
+    aplicacao = criar_app_teste_com_banco(tmp_path / "falha_provedor.sqlite3")
     aplicacao.run()
     aplicacao.chat_input[0].set_value(consulta).run()
     assert len(aplicacao.chat_message) == 2
@@ -271,10 +300,7 @@ def test_interface_streamlit_isola_perfil_modo_nova_conversa_e_exibe_limitacao(
 ) -> None:
     """Cenário negativo/fronteira: troca de perfil, modo, nova conversa e bloqueio da T09."""
     caminho_banco = tmp_path / "streamlit_fronteira.sqlite3"
-    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
-        criar_fabrica_simulada_para_teste(caminho_banco)
-    )
+    aplicacao = criar_app_teste_com_banco(caminho_banco)
     aplicacao.run()
     assert not aplicacao.exception
 
@@ -349,10 +375,7 @@ def test_interface_apresenta_progresso_em_execucao_lenta_e_isola_turnos_e_perfis
         return conversar_original(self, **argumentos)
 
     monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_lento_com_evento_estranho)
-    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
-        criar_fabrica_simulada_para_teste(tmp_path / "progresso_lento.sqlite3")
-    )
+    aplicacao = criar_app_teste_com_banco(tmp_path / "progresso_lento.sqlite3")
     aplicacao.run()
     aplicacao.chat_input[0].set_value(
         "O que diz a bula sobre interação de etoricoxibe?"
@@ -386,10 +409,7 @@ def test_interface_encerra_indicador_de_progresso_em_erro_sem_expor_segredos(
         raise RuntimeError("falha interna com token=sk_segredo_nao_exibir")
 
     monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_com_erro_interno)
-    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
-        criar_fabrica_simulada_para_teste(tmp_path / "progresso_erro.sqlite3")
-    )
+    aplicacao = criar_app_teste_com_banco(tmp_path / "progresso_erro.sqlite3")
     aplicacao.run()
     aplicacao.chat_input[0].set_value("Consulte a bula de etoricoxibe.").run()
 
@@ -407,11 +427,9 @@ def test_interface_lista_e_retoma_sessoes_apos_reinicio_e_troca_de_perfil(
     tmp_path: Path,
 ) -> None:
     caminho_banco = tmp_path / "retomada_sessoes.sqlite3"
-    fabrica = criar_fabrica_simulada_para_teste(caminho_banco)
 
     # Primeira instancia: grava duas sessoes para Ana e uma para Carlos
-    app_inicial = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    app_inicial.session_state["fabrica_de_contexto_da_interface"] = fabrica
+    app_inicial = criar_app_teste_com_banco(caminho_banco)
     app_inicial.run()
     assert len(app_inicial.sidebar.radio) == 0
 
@@ -449,8 +467,7 @@ def test_interface_lista_e_retoma_sessoes_apos_reinicio_e_troca_de_perfil(
     assert len(app_inicial.sidebar.radio) == 0
 
     # Simula reinicio completo do Streamlit (nova instancia AppTest no mesmo SQLite)
-    app_reiniciada = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    app_reiniciada.session_state["fabrica_de_contexto_da_interface"] = fabrica
+    app_reiniciada = criar_app_teste_com_banco(caminho_banco)
     app_reiniciada.run()
     assert not app_reiniciada.exception
     assert len(app_reiniciada.sidebar.radio) == 1
@@ -484,10 +501,7 @@ def test_interface_trata_falha_ao_listar_sessoes_sem_interromper_tela(
         raise RuntimeError("falha simulada de leitura sqlite segredo_interno")
 
     monkeypatch.setattr(RepositorioDeSessoesSqlite, "listar_sessoes", listar_com_falha)
-    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
-    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
-        criar_fabrica_simulada_para_teste(tmp_path / "falha_listagem.sqlite3")
-    )
+    aplicacao = criar_app_teste_com_banco(tmp_path / "falha_listagem.sqlite3")
     aplicacao.run()
     assert not aplicacao.exception
     assert any(
@@ -495,3 +509,671 @@ def test_interface_trata_falha_ao_listar_sessoes_sem_interromper_tela(
         for aviso in aplicacao.sidebar.warning
     )
     assert "segredo_interno" not in extrair_textos_da_aplicacao(aplicacao)
+
+
+@pytest.mark.integracao_local
+def test_interface_cadastra_perfil_com_multiplos_medicamentos_remocao_e_reinicio(
+    tmp_path: Path,
+) -> None:
+    caminho_banco = tmp_path / "cadastro_multiplo.sqlite3"
+    aplicacao = criar_app_teste_com_banco(caminho_banco)
+    aplicacao.run()
+    assert not aplicacao.exception
+
+    # Rotulo do seletor nao deve expor dados clinicos
+    seletor_inicial = aplicacao.sidebar.selectbox(key="perfil_selecionado")
+    assert seletor_inicial.format_func("perfil_sintetico_ana") == "Ana Sintetica"
+    assert "varfarina" not in seletor_inicial.format_func("perfil_sintetico_ana").lower()
+
+    # Preenche dados e adiciona tres linhas; remove a linha do meio preservando as demais
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Helena Sintetica").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_alergias").set_value("sulfa").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_condicoes").set_value("arritmia").run()
+
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    assert not aplicacao.exception
+    assert aplicacao.session_state["cadastro_perfil_nome"] == "Helena Sintetica"
+    assert aplicacao.session_state["cadastro_perfil_linhas_ids"] == [0, 1, 2]
+
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").select("varfarina").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_0").set_value("5 mg noite").run()
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_1").select("ibuprofeno").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_1").set_value("400 mg").run()
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_2").select("losartana").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_2").set_value("50 mg manha").run()
+
+    # Remove linha 1 e verifica preservacao dos demais campos e linhas
+    aplicacao.sidebar.button(key="cadastro_perfil_remover_1").click().run()
+    assert not aplicacao.exception
+    assert aplicacao.session_state["cadastro_perfil_nome"] == "Helena Sintetica"
+    assert aplicacao.session_state["cadastro_perfil_alergias"] == "sulfa"
+    assert aplicacao.session_state["cadastro_perfil_condicoes"] == "arritmia"
+    assert aplicacao.session_state["cadastro_perfil_linhas_ids"] == [0, 2]
+    assert aplicacao.session_state["cadastro_perfil_med_0"] == "varfarina"
+    assert aplicacao.session_state["cadastro_perfil_pos_0"] == "5 mg noite"
+    assert aplicacao.session_state["cadastro_perfil_med_2"] == "losartana"
+    assert aplicacao.session_state["cadastro_perfil_pos_2"] == "50 mg manha"
+
+    # Salva perfil e verifica selecao imediata, limpeza do formulario e persistencia no SQLite
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    novo_id = aplicacao.session_state["perfil_selecionado"]
+    assert novo_id not in ("perfil_sintetico_ana", "perfil_sintetico_carlos")
+    assert aplicacao.session_state["cadastro_perfil_nome"] == ""
+    assert aplicacao.session_state["cadastro_perfil_linhas_ids"] == []
+    assert any(
+        "Perfil sintético cadastrado e selecionado." in str(item.value)
+        for item in aplicacao.sidebar.success
+    )
+
+    conexao = sqlite3.connect(caminho_banco)
+    try:
+        perfil_row = conexao.execute(
+            """
+            SELECT nome_sintetico, alergias_declaradas, condicoes_declaradas
+            FROM perfis_de_pacientes
+            WHERE identificador_do_perfil = ?;
+            """,
+            (novo_id,),
+        ).fetchone()
+        meds_rows = conexao.execute(
+            """
+            SELECT nome_padronizado_do_medicamento, posologia_informada
+            FROM medicamentos_do_paciente
+            WHERE identificador_do_perfil = ?
+            ORDER BY nome_padronizado_do_medicamento;
+            """,
+            (novo_id,),
+        ).fetchall()
+    finally:
+        conexao.close()
+
+    assert perfil_row == ("Helena Sintetica", "sulfa", "arritmia")
+    assert meds_rows == [
+        ("losartana", "50 mg manha"),
+        ("varfarina", "5 mg noite"),
+    ]
+
+    # Envia conversa no perfil novo e reinicia a aplicacao para verificar retomada e isolamento
+    aplicacao.sidebar.text_input(key="identificador_da_sessao").set_value("sessao_helena").run()
+    aplicacao.chat_input[0].set_value(
+        "O que diz a bula sobre interação de etoricoxibe?"
+    ).run()
+    assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 2
+
+    # Troca para Ana e confirma isolamento de historico e inspecoes
+    aplicacao.sidebar.selectbox(key="perfil_selecionado").select("perfil_sintetico_ana").run()
+    assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 0
+    assert aplicacao.session_state["inspecoes_da_visualizacao"] == {}
+
+    # Reinicia AppTest com o mesmo banco e recupera o novo perfil e sua sessao
+    app_reiniciada = criar_app_teste_com_banco(caminho_banco)
+    app_reiniciada.run()
+    assert not app_reiniciada.exception
+    seletor_reiniciado = app_reiniciada.sidebar.selectbox(key="perfil_selecionado")
+    assert "Helena Sintetica" in seletor_reiniciado.options
+    seletor_reiniciado.select(novo_id).run()
+    assert not app_reiniciada.exception
+    assert app_reiniciada.session_state["perfil_selecionado"] == novo_id
+    app_reiniciada.sidebar.radio[0].set_value("sessao_helena").run()
+    assert not app_reiniciada.exception
+    assert len(app_reiniciada.chat_message) == 2
+    assert "etoricoxibe" in extrair_textos_da_aplicacao(app_reiniciada).lower()
+
+
+@pytest.mark.integracao_local
+def test_interface_cadastra_perfil_sem_medicamentos_e_nomes_repetidos_com_isolamento(
+    tmp_path: Path,
+) -> None:
+    caminho_banco = tmp_path / "cadastro_sem_med_e_homonimo.sqlite3"
+    aplicacao = criar_app_teste_com_banco(caminho_banco)
+    aplicacao.run()
+    assert not aplicacao.exception
+
+    # Adiciona uma linha vazia (deve ser descartada) e cadastra sem medicamentos
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Joao Sintetico").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    primeiro_id = aplicacao.session_state["perfil_selecionado"]
+
+    conexao = sqlite3.connect(caminho_banco)
+    try:
+        meds = conexao.execute(
+            "SELECT * FROM medicamentos_do_paciente WHERE identificador_do_perfil = ?;",
+            (primeiro_id,),
+        ).fetchall()
+    finally:
+        conexao.close()
+    assert meds == []
+
+    # Envia conversa para o primeiro Joao
+    aplicacao.sidebar.text_input(key="identificador_da_sessao").set_value("sessao_comum").run()
+    aplicacao.chat_input[0].set_value(
+        "O que diz a bula sobre interação de etoricoxibe?"
+    ).run()
+    assert len(aplicacao.chat_message) == 2
+
+    # Cadastra segundo perfil com o mesmo nome
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Joao Sintetico").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    segundo_id = aplicacao.session_state["perfil_selecionado"]
+
+    assert segundo_id != primeiro_id
+    assert len(aplicacao.chat_message) == 0
+    assert aplicacao.session_state["inspecoes_da_visualizacao"] == {}
+
+    # Alterna de volta para o primeiro Joao e confirma historico preservado
+    aplicacao.sidebar.selectbox(key="perfil_selecionado").select(primeiro_id).run()
+    assert not aplicacao.exception
+    assert len(aplicacao.chat_message) == 2
+
+
+@pytest.mark.integracao_local
+def test_interface_valida_entradas_invalidas_e_preserva_selecao_em_falha_de_escrita(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caminho_banco = tmp_path / "cadastro_validacoes.sqlite3"
+    aplicacao = criar_app_teste_com_banco(caminho_banco)
+    aplicacao.run()
+    assert not aplicacao.exception
+    perfil_inicial = aplicacao.session_state["perfil_selecionado"]
+    total_inicial = len(RepositorioDePerfisSqlite(caminho_banco).listar_perfis())
+
+    # 1. Nome em branco
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("   ").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    assert aplicacao.session_state["perfil_selecionado"] == perfil_inicial
+    assert len(aplicacao.sidebar.error) == 1
+    assert len(RepositorioDePerfisSqlite(caminho_banco).listar_perfis()) == total_inicial
+
+    # 2. Posologia sem medicamento
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Perfil Teste").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_0").set_value("10 mg").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    assert aplicacao.session_state["perfil_selecionado"] == perfil_inicial
+    assert aplicacao.session_state["cadastro_perfil_nome"] == "Perfil Teste"
+    assert len(aplicacao.sidebar.error) == 1
+    assert len(RepositorioDePerfisSqlite(caminho_banco).listar_perfis()) == total_inicial
+
+    # 3. Medicamento duplicado
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").select("varfarina").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_1").select("varfarina").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    assert aplicacao.session_state["perfil_selecionado"] == perfil_inicial
+    assert len(aplicacao.sidebar.error) == 1
+    assert len(RepositorioDePerfisSqlite(caminho_banco).listar_perfis()) == total_inicial
+
+    # 4. Falha controlada de escrita no banco
+    aplicacao.sidebar.button(key="cadastro_perfil_remover_1").click().run()
+
+    def falhar_gravacao(self, nome, alergias, condicoes, medicamentos):
+        raise RuntimeError("erro_interno_sqlite_segredo_nao_exibir")
+
+    monkeypatch.setattr(RepositorioDePerfisSqlite, "criar_perfil", falhar_gravacao)
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    assert aplicacao.session_state["perfil_selecionado"] == perfil_inicial
+    assert aplicacao.session_state["cadastro_perfil_nome"] == "Perfil Teste"
+    assert not aplicacao.sidebar.success
+    assert any(
+        "Não foi possível salvar o perfil no momento." in str(item.value)
+        for item in aplicacao.sidebar.error
+    )
+    assert "erro_interno_sqlite_segredo_nao_exibir" not in extrair_textos_da_aplicacao(aplicacao)
+    assert len(RepositorioDePerfisSqlite(caminho_banco).listar_perfis()) == total_inicial
+
+
+@pytest.mark.integracao_local
+def test_interface_trata_lista_vazia_id_obsoleto_e_erro_de_leitura(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. ID obsoleto em session_state deve selecionar o primeiro perfil disponivel
+    caminho_obsoleto = tmp_path / "id_obsoleto.sqlite3"
+    app_obsoleto = criar_app_teste_com_banco(caminho_obsoleto)
+    app_obsoleto.session_state["perfil_selecionado"] = "id_inexistente_legado"
+    app_obsoleto.run()
+    assert not app_obsoleto.exception
+    assert app_obsoleto.session_state["perfil_selecionado"] == "perfil_sintetico_ana"
+
+    # 2. Lista vazia apos inicializacao permite cadastro sem executar fluxo dependente
+    caminho_vazio = tmp_path / "lista_vazia.sqlite3"
+    listar_original = RepositorioDePerfisSqlite.listar_perfis
+    estado_simulacao = {"vazio": True}
+
+    def listar_condicional(self):
+        if estado_simulacao["vazio"]:
+            return []
+        return listar_original(self)
+
+    monkeypatch.setattr(RepositorioDePerfisSqlite, "listar_perfis", listar_condicional)
+    app_vazia = criar_app_teste_com_banco(caminho_vazio)
+    app_vazia.run()
+    assert not app_vazia.exception
+    assert len(app_vazia.sidebar.selectbox) == 0
+    assert len(app_vazia.chat_input) == 0
+    assert any(
+        "Nenhum perfil cadastrado" in str(item.value)
+        for item in app_vazia.sidebar.info
+    )
+
+    # Cadastra perfil a partir do estado vazio
+    estado_simulacao["vazio"] = False
+    app_vazia.sidebar.text_input(key="cadastro_perfil_nome").set_value("Primeiro Perfil").run()
+    app_vazia.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not app_vazia.exception
+    assert len(app_vazia.sidebar.selectbox) == 1
+    assert len(app_vazia.chat_input) == 1
+
+    # 3. Erro de leitura bloqueia fluxo dependente sem expor detalhes internos
+    def falhar_leitura(self):
+        raise RuntimeError("detalhe_sensivel_leitura_banco")
+
+    monkeypatch.setattr(RepositorioDePerfisSqlite, "listar_perfis", falhar_leitura)
+    app_erro = criar_app_teste_com_banco(tmp_path / "erro_leitura.sqlite3")
+    app_erro.run()
+    assert not app_erro.exception
+    assert len(app_erro.error) == 1
+    assert "Não foi possível inicializar ou consultar o banco de dados de perfis." in app_erro.error[0].value
+    assert "detalhe_sensivel_leitura_banco" not in extrair_textos_da_aplicacao(app_erro)
+    assert len(app_erro.chat_input) == 0
+
+
+def _criar_indice_fixture_para_interface(
+    diretorio: Path,
+    medicamentos: list[str],
+    *,
+    gerar_manifesto: bool = True,
+) -> Path:
+    import json
+
+    import faiss
+    import numpy as np
+
+    from fonte.adaptadores.vetorizador_compativel import DIMENSAO_DO_VETOR
+    from fonte.cache.manifesto_indice_faiss import gerar_e_salvar_manifesto_faiss
+    from fonte.ferramentas.ferramenta_busca_vetorial import resolver_arquivos_do_indice
+
+    diretorio.mkdir(parents=True, exist_ok=True)
+    caminho_faiss, caminho_json = resolver_arquivos_do_indice(diretorio, "amostra")
+
+    indice = faiss.IndexFlatIP(DIMENSAO_DO_VETOR)
+    vetores = np.zeros((len(medicamentos), DIMENSAO_DO_VETOR), dtype=np.float32)
+    vetores[:, 0] = 1.0
+    indice.add(vetores)
+    faiss.write_index(indice, str(caminho_faiss))
+
+    trechos = [
+        {
+            "posicao_faiss": posicao,
+            "texto": f"Trecho sintetico da bula de {nome}.",
+            "nome_arquivo": f"bula_{posicao}.txt",
+            "medicamento_normalizado": nome,
+        }
+        for posicao, nome in enumerate(medicamentos)
+    ]
+    caminho_json.write_text(
+        json.dumps({"chunks": trechos}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    if gerar_manifesto:
+        gerar_e_salvar_manifesto_faiss(
+            diretorio,
+            "amostra",
+            caminho_faiss=caminho_faiss,
+            caminho_metadados=caminho_json,
+            quantidade_de_vetores=len(medicamentos),
+        )
+    return diretorio
+
+
+@pytest.mark.integracao_local
+def test_interface_sincroniza_fixture_cadastra_medicamentos_novos_e_atualiza_catalogo(
+    tmp_path: Path,
+) -> None:
+    caminho_banco = tmp_path / "interface_catalogo_faiss.sqlite3"
+    dir_indice_v1 = _criar_indice_fixture_para_interface(
+        tmp_path / "indice_v1",
+        ["ácido fólico", "noctal"],
+    )
+
+    def criar_app(dir_indice: Path) -> AppTest:
+        app = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+        app.session_state["configuracao_da_interface"] = ConfiguracaoDoSistema(
+            modo_de_execucao_do_modelo="simulado",
+            caminho_do_banco_de_dados_sqlite=caminho_banco,
+            modo_do_indice_vetorial="amostra",
+            caminho_do_indice_vetorial_amostra=dir_indice,
+            modo_da_api_externa="simulado",
+            modo_de_verificacao_factual="simulado",
+        )
+        app.session_state["fabrica_de_contexto_da_interface"] = (
+            criar_fabrica_simulada_para_teste(caminho_banco)
+        )
+        return app
+
+    aplicacao = criar_app(dir_indice_v1)
+    aplicacao.run()
+    assert not aplicacao.exception
+    assert not aplicacao.sidebar.warning
+
+    # Seleciona dois medicamentos novos do indice com posologias distintas
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Marina Sintetica").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+
+    opcoes_seletor = aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").options
+    assert "ácido fólico" in opcoes_seletor
+    assert "noctal" in opcoes_seletor
+    assert "varfarina" in opcoes_seletor
+
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").select("ácido fólico").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_0").set_value("5 mg pela manhã").run()
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_1").select("noctal").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_1").set_value("1 comprimido à noite").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+
+    id_marina = aplicacao.session_state["perfil_selecionado"]
+    assert id_marina not in ("perfil_sintetico_ana", "perfil_sintetico_carlos")
+
+    # Conversa no novo perfil e troca para Ana para validar isolamento e preservacao
+    aplicacao.sidebar.text_input(key="identificador_da_sessao").set_value("sessao_marina").run()
+    aplicacao.chat_input[0].set_value("O que diz a bula sobre interação de etoricoxibe?").run()
+    assert len(aplicacao.chat_message) == 2
+
+    aplicacao.sidebar.selectbox(key="perfil_selecionado").select("perfil_sintetico_ana").run()
+    assert len(aplicacao.chat_message) == 0
+
+    # Verifica persistencia no SQLite (uma linha por medicamento, sem inventar linha em `medicamentos`)
+    conexao = sqlite3.connect(caminho_banco)
+    try:
+        meds_marina = conexao.execute(
+            """
+            SELECT nome_padronizado_do_medicamento, posologia_informada
+            FROM medicamentos_do_paciente
+            WHERE identificador_do_perfil = ?
+            ORDER BY nome_padronizado_do_medicamento;
+            """,
+            (id_marina,),
+        ).fetchall()
+        novos_em_medicamentos_clinicos = conexao.execute(
+            "SELECT COUNT(*) FROM medicamentos WHERE nome_padronizado IN ('ácido fólico', 'noctal');"
+        ).fetchone()[0]
+    finally:
+        conexao.close()
+
+    assert meds_marina == [
+        ("noctal", "1 comprimido à noite"),
+        ("ácido fólico", "5 mg pela manhã"),
+    ]
+    assert novos_em_medicamentos_clinicos == 0
+
+    # Atualiza indice sem rede (v2 com novo medicamento) e reabre AppTest
+    dir_indice_v2 = _criar_indice_fixture_para_interface(
+        tmp_path / "indice_v2",
+        ["xultophy"],
+    )
+    app_reaberta = criar_app(dir_indice_v2)
+    app_reaberta.run()
+    assert not app_reaberta.exception
+    app_reaberta.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    opcoes_v2 = app_reaberta.sidebar.selectbox(key="cadastro_perfil_med_0").options
+    assert "xultophy" in opcoes_v2
+    assert "noctal" in opcoes_v2  # preservado por estar vinculado a Marina
+    assert "ácido fólico" in opcoes_v2  # preservado por estar vinculado a Marina
+
+    # Seleciona Marina e retoma historico preservado
+    app_reaberta.sidebar.selectbox(key="perfil_selecionado").select(id_marina).run()
+    app_reaberta.sidebar.radio[0].set_value("sessao_marina").run()
+    assert len(app_reaberta.chat_message) == 2
+
+
+@pytest.mark.integracao_local
+def test_interface_exibe_aviso_em_erro_de_sincronizacao_e_permite_selecao_legada(
+    tmp_path: Path,
+) -> None:
+    caminho_banco = tmp_path / "interface_erro_sync.sqlite3"
+    dir_sem_manifesto = _criar_indice_fixture_para_interface(
+        tmp_path / "sem_manifesto",
+        ["medicamento_bloqueado"],
+        gerar_manifesto=False,
+    )
+
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["configuracao_da_interface"] = ConfiguracaoDoSistema(
+        modo_de_execucao_do_modelo="simulado",
+        caminho_do_banco_de_dados_sqlite=caminho_banco,
+        modo_do_indice_vetorial="amostra",
+        caminho_do_indice_vetorial_amostra=dir_sem_manifesto,
+        modo_da_api_externa="simulado",
+        modo_de_verificacao_factual="simulado",
+    )
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
+        criar_fabrica_simulada_para_teste(caminho_banco)
+    )
+    aplicacao.run()
+    assert not aplicacao.exception
+
+    avisos = [str(item.value) for item in aplicacao.sidebar.warning]
+    assert any("catálogo legado" in aviso.lower() for aviso in avisos)
+
+    # Ainda permite cadastrar perfil usando medicamento legado
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Perfil Legado Fallback").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    opcoes = aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").options
+    assert "varfarina" in opcoes
+    assert "medicamento_bloqueado" not in opcoes
+
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").select("varfarina").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_0").set_value("5 mg").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    assert any(
+        "Perfil sintético cadastrado e selecionado." in str(item.value)
+        for item in aplicacao.sidebar.success
+    )
+
+
+@pytest.mark.integracao_local
+def test_interface_cadastra_envia_contexto_de_perfil_retoma_e_nao_vaza_na_inspecao(
+    tmp_path: Path,
+) -> None:
+    caminho_banco = tmp_path / "interface_contexto_perfil.sqlite3"
+    configuracao = ConfiguracaoDoSistema(
+        modo_de_execucao_do_modelo="simulado",
+        caminho_do_banco_de_dados_sqlite=caminho_banco,
+        modo_do_indice_vetorial="amostra",
+        modo_da_api_externa="simulado",
+        modo_de_verificacao_factual="simulado",
+    )
+
+    mensagens_recebidas: list[list[str]] = []
+
+    def fabrica_monitorada(_modo: str) -> ContextoDaInterface:
+        contexto = montar_contexto_da_interface(configuracao)
+        assert contexto.orquestrador.repositorio_de_perfis is not None
+        assert contexto.orquestrador.repositorio_de_analises is None
+        agente_original = contexto.orquestrador.agente
+
+        class _AgenteEspiao:
+            def invoke(self, entrada, config=None):
+                mensagens_recebidas.append(
+                    [
+                        str(m.content)
+                        for m in entrada.get("messages", [])
+                        if getattr(m, "type", None) == "system"
+                    ]
+                )
+                return agente_original.invoke(entrada, config=config)
+
+        contexto.orquestrador.agente = _AgenteEspiao()
+        return contexto
+
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["configuracao_da_interface"] = configuracao
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = fabrica_monitorada
+    aplicacao.run()
+    assert not aplicacao.exception
+
+    # Cadastra perfil com alergia, condicao e medicamento/posologia
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Lucia Sintetica").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_alergias").set_value("alergia_exclusiva_lucia").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_condicoes").set_value("condicao_exclusiva_lucia").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").select("varfarina").run()
+    aplicacao.sidebar.text_input(key="cadastro_perfil_pos_0").set_value("7,5 mg a noite").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+
+    id_lucia = aplicacao.session_state["perfil_selecionado"]
+    aplicacao.sidebar.text_input(key="identificador_da_sessao").set_value("sessao_lucia").run()
+    aplicacao.chat_input[0].set_value("Qual a interação entre varfarina e ibuprofeno?").run()
+    assert not aplicacao.exception
+    assert len(mensagens_recebidas) == 1
+    contexto_enviado = "\n".join(mensagens_recebidas[0])
+    assert "alergia_exclusiva_lucia" in contexto_enviado
+    assert "condicao_exclusiva_lucia" in contexto_enviado
+    assert "7,5 mg a noite" in contexto_enviado
+
+    # Inspecao e eventos de progresso nao vazam campos declarados do perfil
+    inspecoes = aplicacao.session_state["inspecoes_da_visualizacao"]
+    assert inspecoes
+    texto_inspecao = str(inspecoes)
+    assert "alergia_exclusiva_lucia" not in texto_inspecao
+    assert "condicao_exclusiva_lucia" not in texto_inspecao
+    progresso = str(aplicacao.session_state["progresso_da_visualizacao"])
+    assert "alergia_exclusiva_lucia" not in progresso
+
+    # Retomada em nova instancia da aplicacao mantem historico e envia contexto no novo turno
+    app_retomada = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    app_retomada.session_state["configuracao_da_interface"] = configuracao
+    app_retomada.session_state["fabrica_de_contexto_da_interface"] = fabrica_monitorada
+    app_retomada.run()
+    app_retomada.sidebar.selectbox(key="perfil_selecionado").select(id_lucia).run()
+    app_retomada.sidebar.radio[0].set_value("sessao_lucia").run()
+    assert len(app_retomada.chat_message) == 2
+    app_retomada.chat_input[0].set_value("Consulte a interação entre varfarina e ibuprofeno.").run()
+    assert len(mensagens_recebidas) == 2
+    assert "alergia_exclusiva_lucia" in "\n".join(mensagens_recebidas[1])
+
+
+@pytest.mark.integracao_local
+def test_interface_exibe_estado_identificacao_sem_validacao_clinica_e_alerta_desatualizado(
+    tmp_path: Path,
+) -> None:
+    from fonte.memoria.conciliador_medicamentos_snapshot import (
+        conciliar_catalogo_com_snapshot_ativo,
+        importar_snapshot_anvisa_csv,
+    )
+    from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
+
+    caminho_banco = tmp_path / "interface_identificacao.sqlite3"
+    inicializar_banco_de_dados(caminho_banco)
+
+    caminho_csv = tmp_path / "anvisa_ui.csv"
+    caminho_csv.write_text(
+        "TIPO_PRODUTO;NOME_PRODUTO;NUMERO_REGISTRO_PRODUTO;SITUACAO_REGISTRO;PRINCIPIO_ATIVO\n"
+        '"MEDICAMENTO";"VARFARINA";"100000001";"Ativo";"varfarina sodica"\n'
+        '"MEDICAMENTO";"PARACETAMOL";"100000002";"Ativo";"paracetamol"\n'
+        '"MEDICAMENTO";"PARACETAMOL";"100000003";"Ativo";"paracetamol"\n'
+        '"MEDICAMENTO";"LOSARTANA";"100000004";"Inativo";"losartana potassica"\n',
+        encoding="latin-1",
+    )
+    importar_snapshot_anvisa_csv(caminho_banco, caminho_csv, versao_ou_data="2026-12-11")
+    conciliar_catalogo_com_snapshot_ativo(
+        caminho_banco,
+        identificadores_verificados={
+            "varfarina": "100000001",
+            "losartana": "100000004",
+        },
+    )
+
+    configuracao = ConfiguracaoDoSistema(
+        modo_de_execucao_do_modelo="simulado",
+        caminho_do_banco_de_dados_sqlite=caminho_banco,
+        modo_do_indice_vetorial="amostra",
+        modo_da_api_externa="simulado",
+        modo_de_verificacao_factual="simulado",
+    )
+    aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
+    aplicacao.session_state["configuracao_da_interface"] = configuracao
+    aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
+        criar_fabrica_simulada_para_teste(caminho_banco)
+    )
+    aplicacao.run()
+    assert not aplicacao.exception
+
+    # Perfil Ana (varfarina identificada): mostra identificacao regulatoria + fonte/data, sem chamar de validado clinicamente
+    textos_ana = extrair_textos_da_aplicacao(aplicacao)
+    assert "varfarina [identificação regulatória · anvisa_dados_abertos, 2026-12-11]" in textos_ana
+    assert "não constitui validação clínica" in textos_ana.lower()
+    assert not aplicacao.sidebar.warning
+
+    # Permite cadastrar perfil com item ambiguo (paracetamol) sem bloquear declaracao sintetica
+    aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Perfil Ambiguo").run()
+    aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
+    aplicacao.sidebar.selectbox(key="cadastro_perfil_med_0").select("paracetamol").run()
+    assert "Estado de identificação: paracetamol [ambíguo · anvisa_dados_abertos, 2026-12-11]" in extrair_textos_da_aplicacao(aplicacao)
+    aplicacao.sidebar.button(key="cadastro_perfil_salvar").click().run()
+    assert not aplicacao.exception
+    textos_ambiguo = extrair_textos_da_aplicacao(aplicacao)
+    assert "paracetamol [ambíguo · anvisa_dados_abertos, 2026-12-11]" in textos_ambiguo
+
+    # Troca para Carlos (losartana desatualizada): exibe alerta explicito de registro desatualizado
+    aplicacao.sidebar.selectbox(key="perfil_selecionado").select("perfil_sintetico_carlos").run()
+    textos_carlos = extrair_textos_da_aplicacao(aplicacao)
+    assert "losartana [desatualizado · anvisa_dados_abertos, 2026-12-11]" in textos_carlos
+    avisos = [str(w.value) for w in aplicacao.sidebar.warning]
+    assert any("desatualizado" in aviso.lower() for aviso in avisos)
+
+@pytest.mark.integracao_local
+def test_interface_lista_medicamentos_do_perfil_sem_consulta_clinica(tmp_path: Path) -> None:
+    caminho = tmp_path / "cadastro_teste.sqlite3"
+    aplicacao = criar_app_teste_com_banco(caminho)
+    aplicacao.run()
+    repositorio = RepositorioDePerfisSqlite(caminho)
+    perfil = repositorio.criar_perfil("Perfil sintético", "", "", [("varfarina", "5 mg"), ("omeprazol", "")])
+    aplicacao.run()
+    aplicacao.sidebar.selectbox(key="perfil_selecionado").select(perfil).run()
+    aplicacao.chat_input[0].set_value("quais são meus medicamentos cadastrados?").run()
+    textos = extrair_textos_da_aplicacao(aplicacao)
+    assert "varfarina" in textos and "5 mg" in textos and "omeprazol" in textos
+    assert "Fonte: cadastro do perfil sintético" in textos
+    assert "Esta listagem não é uma verificação clínica" in textos
+    assert not aplicacao.exception
+    inspecoes = aplicacao.session_state["inspecoes_da_visualizacao"]
+    assert not inspecoes[1].chamadas_de_ferramentas
+    aplicacao.sidebar.selectbox(key="perfil_selecionado").select("perfil_sintetico_carlos").run()
+    assert "5 mg" not in extrair_textos_da_aplicacao(aplicacao)
+    aplicacao.sidebar.selectbox(key="perfil_selecionado").select(perfil).run()
+    assert "5 mg" in extrair_textos_da_aplicacao(aplicacao)
+    retomada = criar_app_teste_com_banco(caminho)
+    retomada.run()
+    retomada.sidebar.selectbox(key="perfil_selecionado").select(perfil).run()
+    textos_retomados = extrair_textos_da_aplicacao(retomada)
+    assert "5 mg" in textos_retomados
+    assert "Fonte: cadastro do perfil sintético" in textos_retomados
+
+@pytest.mark.integracao_local
+def test_interface_bula_de_nome_nao_encontrado_nao_confirma_outro_produto(tmp_path: Path) -> None:
+    aplicacao = criar_app_teste_com_banco(tmp_path / "indice_nao_encontrado.sqlite3")
+    aplicacao.run()
+    aplicacao.chat_input[0].set_value("Busque a bula sobre ansitec.").run()
+    assert not aplicacao.exception
+    textos = extrair_textos_da_aplicacao(aplicacao)
+    assert "Limitação:" in textos
+    inspecao = aplicacao.session_state["inspecoes_da_visualizacao"][1]
+    assert not inspecao.aprovado
+    assert not inspecao.referencias_citadas
+    assert "piloto_jev_chunks.json" not in textos

@@ -11,6 +11,20 @@ def normalizar(texto: str) -> str:
     return unicodedata.normalize("NFKD", texto.lower()).encode("ascii", "ignore").decode()
 
 
+def consulta_exclusiva_de_medicamentos_cadastrados(consulta: str) -> bool:
+    """Reconhece apenas formas fechadas, sem classificar perguntas clinicas mistas."""
+    texto = " ".join(normalizar(consulta).strip().rstrip("?!.").split())
+    padrao = (
+        r"(?:quais (?:sao )?|listar? |liste |mostre |mostrar? |"
+        r"quero (?:ver|saber) |qual (?:e )?)"
+        r"(?:(?:os |as )?meus |(?:os |as )?do meu perfil )"
+        r"(?:medicamentos|remedios)"
+        r"(?: (?:cadastrados|registrados|no cadastro|do perfil|no perfil))?"
+        r"(?: e (?:as |suas |as suas )?posologias)?"
+    )
+    return re.fullmatch(padrao, texto) is not None
+
+
 class ReconhecedorDeIntencao:
     def reconhecer(self, consulta: str) -> EntidadesExtraidasDaConsulta:
         texto = normalizar(consulta)

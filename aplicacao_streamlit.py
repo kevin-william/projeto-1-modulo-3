@@ -26,7 +26,10 @@ from fonte.agente.construtor_do_agente import (
     construir_agente_react,
     construir_conjunto_de_ferramentas_do_agente,
 )
-from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
+from fonte.agente.orquestrador_de_conversa import (
+    ErroDeContextoDePerfil,
+    OrquestradorDeConversa,
+)
 from fonte.cache import (
     RepositorioDeAnalisesVerificadasSqlite,
     RepositorioDeCacheNliSqlite,
@@ -37,6 +40,7 @@ from fonte.configuracao.configuracao_do_sistema import (
 )
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
+    EstadoDaLeituraDePerfil,
     EvidenciaDocumental,
     OrigemDaEvidencia,
     PapelDaMensagem,
@@ -45,12 +49,19 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeConsultaDeFonte,
     ResultadoDeVerificacaoFactual,
     ResumoDeSessao,
+    StatusDeIdentificacaoDeMedicamento,
 )
 from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
+from fonte.memoria.catalogo_medicamentos_faiss import (
+    ResultadoDaSincronizacaoDoCatalogo,
+    sincronizar_catalogo_com_tolerancia_a_falha,
+)
+from fonte.memoria.reconhecedor_de_intencao import consulta_exclusiva_de_medicamentos_cadastrados
 from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
 from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
+from fonte.memoria.repositorio_de_perfis import RepositorioDePerfisSqlite
 from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
 from fonte.observabilidade.registrador_de_execucao import (
     EstadoDeProgresso,
@@ -62,11 +73,6 @@ from fonte.observabilidade.registrador_de_execucao import (
 from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
 from fonte.verificacao.verificador_factual import construir_verificador_factual
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
-
-PERFIS_DISPONIVEIS: tuple[tuple[str, str], ...] = (
-    ("perfil_sintetico_ana", "Ana Sintética (uso contínuo de varfarina; alergia a dipirona)"),
-    ("perfil_sintetico_carlos", "Carlos Sintético (uso contínuo de losartana; hipertensão)"),
-)
 
 ROTULOS_DE_ORIGEM: dict[str, str] = {
     OrigemDaEvidencia.ACERVO_INTEGRAL.value: "Acervo integral de bulas (FAISS)",
@@ -353,7 +359,7 @@ class ObservadorDeTurnoDaInterface:
     def _descrever_estado_de_verificacao(self, resposta_exibida: str, aprovado: bool) -> str:
         if aprovado and self.verificacao_factual_atual is not None:
             return (
-                f"Verificada e aprovada (factual: {self.verificacao_factual_atual.classificacao_geral.value}; "
+                f"Verificação automática concluída (resultado factual: {self.verificacao_factual_atual.classificacao_geral.value}; "
                 f"coerência: aprovada; modelo: {self.verificacao_factual_atual.modelo_utilizado})"
             )
         if resposta_exibida.startswith("Limitação:"):
@@ -610,6 +616,7 @@ def montar_contexto_da_interface(
     gerenciador_de_janela = GerenciadorDeJanelaComPoda()
     repositorio_de_sessoes = RepositorioDeSessoesSqlite(caminho_banco)
     repositorio_de_memoria = MemoriaDeLongoPrazoSqlite(caminho_banco)
+    repositorio_de_perfis = RepositorioDePerfisSqlite(caminho_banco)
 
     ferramentas = construir_conjunto_de_ferramentas_do_agente(
         modelo_de_linguagem=modelo_de_linguagem,
@@ -642,6 +649,7 @@ def montar_contexto_da_interface(
         repositorio_de_analises=repositorio_analises,
         rastreador_de_cache=rastreador_de_cache,
         modo_de_execucao=modo_cache,  # type: ignore[arg-type]
+        repositorio_de_perfis=repositorio_de_perfis,
     )
 
     return ContextoDaInterface(
@@ -674,14 +682,249 @@ def obter_ou_criar_contexto_da_interface(configuracao: ConfiguracaoDoSistema) ->
     return contexto
 
 
+def montar_rotulos_de_perfis(perfis: Sequence[tuple[str, str]]) -> dict[str, str]:
+    """Mapeia cada ID para o nome do perfil, desambiguando homônimos pelo prefixo do ID."""
+    contagem_por_nome: dict[str, int] = {}
+    for _, nome in perfis:
+        contagem_por_nome[nome] = contagem_por_nome.get(nome, 0) + 1
+
+    rotulos: dict[str, str] = {}
+    for identificador, nome in perfis:
+        if contagem_por_nome[nome] > 1:
+            rotulos[identificador] = f"{nome} ({identificador[:6]})"
+        else:
+            rotulos[identificador] = nome
+    return rotulos
+
+
 def inicializar_estado_da_sessao() -> None:
     """Garante chaves iniciais de estado em `st.session_state`."""
-    st.session_state.setdefault("perfil_selecionado", PERFIS_DISPONIVEIS[0][0])
     st.session_state.setdefault("identificador_da_sessao", "sessao_principal")
     st.session_state.setdefault("inspecoes_da_visualizacao", {})
     st.session_state.setdefault("inspecoes_por_contexto", {})
     st.session_state.setdefault("progresso_por_contexto", {})
     st.session_state.setdefault("progresso_da_visualizacao", [])
+    st.session_state.setdefault("cadastro_perfil_nome", "")
+    st.session_state.setdefault("cadastro_perfil_alergias", "")
+    st.session_state.setdefault("cadastro_perfil_condicoes", "")
+    st.session_state.setdefault("cadastro_perfil_linhas_ids", [])
+    st.session_state.setdefault("cadastro_perfil_proximo_id_linha", 0)
+
+
+def validar_e_preparar_linhas_de_medicamentos(
+    linhas_brutas: Sequence[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Descarta linhas inteiramente vazias e valida posologia isolada ou duplicatas."""
+    medicamentos_preparados: list[tuple[str, str]] = []
+    nomes_vistos: set[str] = set()
+    for nome_medicamento, posologia in linhas_brutas:
+        medicamento_limpo = nome_medicamento.strip()
+        posologia_limpa = posologia.strip()
+        if not medicamento_limpo and not posologia_limpa:
+            continue
+        if not medicamento_limpo:
+            raise ValueError(
+                "Selecione um medicamento do catálogo para cada posologia informada."
+            )
+        if medicamento_limpo in nomes_vistos:
+            raise ValueError("Não é permitido repetir o mesmo medicamento no perfil.")
+        nomes_vistos.add(medicamento_limpo)
+        medicamentos_preparados.append((medicamento_limpo, posologia_limpa))
+    return medicamentos_preparados
+
+
+def adicionar_linha_de_medicamento_no_cadastro() -> None:
+    """Adiciona uma nova linha de medicamento preservando os demais campos do cadastro."""
+    proximo_id = int(st.session_state.get("cadastro_perfil_proximo_id_linha", 0))
+    linhas_ids = list(st.session_state.get("cadastro_perfil_linhas_ids", []))
+    linhas_ids.append(proximo_id)
+    st.session_state["cadastro_perfil_linhas_ids"] = linhas_ids
+    st.session_state["cadastro_perfil_proximo_id_linha"] = proximo_id + 1
+
+
+def remover_linha_de_medicamento_no_cadastro(identificador_da_linha: int) -> None:
+    """Remove uma linha específica de medicamento preservando as demais entradas."""
+    linhas_ids = [
+        linha_id
+        for linha_id in st.session_state.get("cadastro_perfil_linhas_ids", [])
+        if linha_id != identificador_da_linha
+    ]
+    st.session_state["cadastro_perfil_linhas_ids"] = linhas_ids
+    st.session_state.pop(f"cadastro_perfil_med_{identificador_da_linha}", None)
+    st.session_state.pop(f"cadastro_perfil_pos_{identificador_da_linha}", None)
+
+
+def limpar_campos_de_cadastro_de_perfil() -> None:
+    """Limpa os campos do cadastro após gravação confirmada."""
+    for linha_id in st.session_state.get("cadastro_perfil_linhas_ids", []):
+        st.session_state.pop(f"cadastro_perfil_med_{linha_id}", None)
+        st.session_state.pop(f"cadastro_perfil_pos_{linha_id}", None)
+    st.session_state["cadastro_perfil_linhas_ids"] = []
+    st.session_state["cadastro_perfil_nome"] = ""
+    st.session_state["cadastro_perfil_alergias"] = ""
+    st.session_state["cadastro_perfil_condicoes"] = ""
+
+
+ROTULOS_DE_STATUS_IDENTIFICACAO: dict[str, str] = {
+    StatusDeIdentificacaoDeMedicamento.IDENTIFICADO.value: "identificação regulatória",
+    StatusDeIdentificacaoDeMedicamento.PENDENTE.value: "pendente",
+    StatusDeIdentificacaoDeMedicamento.AMBIGUO.value: "ambíguo",
+    StatusDeIdentificacaoDeMedicamento.SEM_CORRESPONDENCIA.value: "sem correspondência",
+    StatusDeIdentificacaoDeMedicamento.DESATUALIZADO.value: "desatualizado",
+}
+
+
+def formatar_rotulo_identificacao_medicamento(
+    nome: str,
+    info_identificacao: dict[str, str] | None,
+) -> str:
+    """Formata o nome do medicamento com seu estado de identificacao e fonte/data sem alegar validacao clinica."""
+    if not info_identificacao:
+        return f"{nome} [pendente · sem conciliação regulatória]"
+    status = info_identificacao.get("status") or StatusDeIdentificacaoDeMedicamento.PENDENTE.value
+    rotulo_status = ROTULOS_DE_STATUS_IDENTIFICACAO.get(status, status)
+    fonte = (info_identificacao.get("fonte") or "").strip()
+    data_ref = (info_identificacao.get("data_referencia") or "").strip()
+    if fonte and data_ref:
+        detalhe_fonte = f"{fonte}, {data_ref}"
+    elif fonte:
+        detalhe_fonte = fonte
+    else:
+        detalhe_fonte = "sem conciliação regulatória"
+    return f"{nome} [{rotulo_status} · {detalhe_fonte}]"
+
+
+def renderizar_cadastro_de_perfil_na_barra_lateral(
+    repositorio_de_perfis: RepositorioDePerfisSqlite,
+    catalogo_de_medicamentos: Sequence[str],
+    *,
+    expandido: bool = False,
+    resultado_sincronizacao: ResultadoDaSincronizacaoDoCatalogo | None = None,
+    estados_identificacao: dict[str, dict[str, str]] | None = None,
+) -> None:
+    """Renderiza o cadastro de perfis sintéticos com lista dinâmica de medicamentos."""
+    if st.session_state.pop("cadastro_perfil_limpar_campos", False):
+        limpar_campos_de_cadastro_de_perfil()
+
+    if st.session_state.pop("cadastro_perfil_sucesso", False):
+        st.success("Perfil sintético cadastrado e selecionado.")
+
+    with st.expander("Novo usuário / perfil", expanded=expandido):
+        st.caption(
+            "Cadastre apenas perfis sintéticos para demonstração acadêmica. "
+            "Não utilize dados reais de saúde."
+        )
+        st.text_input("Nome do perfil *", key="cadastro_perfil_nome")
+        st.text_input("Alergias declaradas (opcional)", key="cadastro_perfil_alergias")
+        st.text_input("Condições clínicas declaradas (opcional)", key="cadastro_perfil_condicoes")
+
+        st.markdown("**Medicamentos contínuos (opcional)**")
+        st.caption(
+            "Digite para buscar e selecione medicamentos do catálogo, informando a posologia "
+            "própria quando desejar. Os dados declarados do perfil sintético ativo são considerados "
+            "em cada novo turno como contexto declarado (não como evidência clínica); se houver "
+            "conflito com o chat, o agente deve apontar a divergência e pedir esclarecimento. "
+            "Nomes importados do catálogo FAISS não são clinicamente validados."
+        )
+
+        if resultado_sincronizacao is not None:
+            if resultado_sincronizacao.status == "falha_com_catalogo_anterior":
+                st.warning(
+                    "Não foi possível atualizar o catálogo com o índice FAISS configurado. "
+                    f"Lista limitada à versão sincronizada anteriormente "
+                    f"({resultado_sincronizacao.quantidade_total_catalogo} opções; modo "
+                    f"`{resultado_sincronizacao.modo_do_indice}`). Execute "
+                    "`scripts/preparar_recursos_locais.py` para revalidar o índice."
+                )
+            elif resultado_sincronizacao.status == "falha_com_catalogo_legado":
+                st.warning(
+                    "Não foi possível sincronizar o índice FAISS configurado. "
+                    f"Lista limitada ao catálogo legado ({resultado_sincronizacao.quantidade_total_catalogo} opções). "
+                    "Execute `scripts/preparar_recursos_locais.py` para validar o índice."
+                )
+            else:
+                st.caption(
+                    f"Catálogo disponível: {len(catalogo_de_medicamentos)} opções "
+                    f"(índice FAISS `{resultado_sincronizacao.modo_do_indice}` + catálogo legado)."
+                )
+
+        linhas_ids = list(st.session_state.get("cadastro_perfil_linhas_ids", []))
+        opcoes_medicamentos = ["", *catalogo_de_medicamentos]
+        opcoes_medicamentos_set = set(opcoes_medicamentos)
+        for posicao, linha_id in enumerate(linhas_ids, start=1):
+            chave_med = f"cadastro_perfil_med_{linha_id}"
+            if (
+                chave_med in st.session_state
+                and st.session_state[chave_med] not in opcoes_medicamentos_set
+            ):
+                st.session_state[chave_med] = ""
+            selecionado_linha = st.selectbox(
+                f"Medicamento #{posicao}",
+                options=opcoes_medicamentos,
+                format_func=lambda valor: "Selecione um medicamento..." if valor == "" else valor,
+                key=chave_med,
+            )
+            if selecionado_linha:
+                st.caption(
+                    "Estado de identificação: "
+                    + formatar_rotulo_identificacao_medicamento(
+                        selecionado_linha,
+                        (estados_identificacao or {}).get(selecionado_linha),
+                    )
+                )
+            st.text_input(
+                f"Posologia #{posicao} (opcional)",
+                key=f"cadastro_perfil_pos_{linha_id}",
+            )
+            st.button(
+                f"Remover medicamento #{posicao}",
+                key=f"cadastro_perfil_remover_{linha_id}",
+                on_click=remover_linha_de_medicamento_no_cadastro,
+                args=(linha_id,),
+            )
+
+        st.button(
+            "Adicionar medicamento",
+            key="cadastro_perfil_adicionar_medicamento",
+            on_click=adicionar_linha_de_medicamento_no_cadastro,
+            use_container_width=True,
+        )
+
+        if st.button(
+            "Salvar perfil",
+            key="cadastro_perfil_salvar",
+            type="primary",
+            use_container_width=True,
+        ):
+            nome = str(st.session_state.get("cadastro_perfil_nome", ""))
+            alergias = str(st.session_state.get("cadastro_perfil_alergias", ""))
+            condicoes = str(st.session_state.get("cadastro_perfil_condicoes", ""))
+            linhas_brutas = [
+                (
+                    str(st.session_state.get(f"cadastro_perfil_med_{linha_id}", "")),
+                    str(st.session_state.get(f"cadastro_perfil_pos_{linha_id}", "")),
+                )
+                for linha_id in st.session_state.get("cadastro_perfil_linhas_ids", [])
+            ]
+            try:
+                if not nome.strip():
+                    raise ValueError("Informe um nome para o perfil sintético.")
+                medicamentos_preparados = validar_e_preparar_linhas_de_medicamentos(linhas_brutas)
+                novo_identificador = repositorio_de_perfis.criar_perfil(
+                    nome=nome,
+                    alergias=alergias,
+                    condicoes=condicoes,
+                    medicamentos=medicamentos_preparados,
+                )
+            except ValueError as erro_validacao:
+                st.error(str(erro_validacao))
+            except Exception:
+                st.error("Não foi possível salvar o perfil no momento. Tente novamente.")
+            else:
+                st.session_state["perfil_pendente_de_selecao"] = novo_identificador
+                st.session_state["cadastro_perfil_limpar_campos"] = True
+                st.session_state["cadastro_perfil_sucesso"] = True
+                st.rerun()
 
 
 def selecionar_inspecoes_do_contexto(perfil: str, sessao: str, modo: str) -> None:
@@ -700,6 +943,50 @@ def formatar_origens_de_evidencia(origens: Sequence[str]) -> str:
     return ", ".join(ROTULOS_DE_ORIGEM.get(origem, origem) for origem in origens)
 
 
+def renderizar_identificacao_do_perfil_na_barra_lateral(
+    repositorio_de_perfis: RepositorioDePerfisSqlite,
+    identificador_do_perfil: str,
+) -> None:
+    """Exibe o estado de identificacao regulatoria dos medicamentos do perfil ativo."""
+    leitura = repositorio_de_perfis.obter_contexto_do_perfil(identificador_do_perfil)
+    if leitura.estado != EstadoDaLeituraDePerfil.ENCONTRADO or leitura.perfil is None:
+        return
+    medicamentos = leitura.perfil.medicamentos
+    with st.expander("Identificação dos medicamentos do perfil", expanded=False):
+        st.caption(
+            "O estado abaixo indica apenas conciliação regulatória com snapshot offline "
+            "(não constitui validação clínica). Itens pendentes ou ambíguos continuam "
+            "utilizáveis como declaração sintética, sem inferência de ingredientes."
+        )
+        st.caption(
+            "Pendente: aguarda identificação. Ambíguo: há mais de uma possibilidade. "
+            "Sem correspondência: nenhum registro foi encontrado na fonte consultada. "
+            "Desatualizado: a identificação precisa ser revista. Identificação regulatória "
+            "indica vínculo com um registro, não adequação para uma pessoa."
+        )
+        if not medicamentos:
+            st.caption("Nenhum medicamento contínuo declarado neste perfil.")
+            return
+        possui_desatualizado = False
+        for med in medicamentos:
+            rotulo = formatar_rotulo_identificacao_medicamento(
+                med.nome_do_medicamento,
+                {
+                    "status": med.status_identificacao.value,
+                    "fonte": med.fonte_identificacao,
+                    "data_referencia": med.data_referencia_identificacao,
+                },
+            )
+            st.markdown(f"- {rotulo}")
+            if med.status_identificacao == StatusDeIdentificacaoDeMedicamento.DESATUALIZADO:
+                possui_desatualizado = True
+        if possui_desatualizado:
+            st.warning(
+                "Há medicamento(s) com registro desatualizado ou alterado em relação ao snapshot "
+                "oficial vigente. Revise a conciliação offline antes de confiar no registro."
+            )
+
+
 def renderizar_memorias_na_barra_lateral(memorias: Sequence[RegistroDeMemoria]) -> None:
     """Exibe as memórias de longo prazo recuperadas para o perfil selecionado."""
     st.subheader("Memórias de longo prazo")
@@ -712,20 +999,25 @@ def renderizar_memorias_na_barra_lateral(memorias: Sequence[RegistroDeMemoria]) 
 
 
 def renderizar_inspecao_do_turno(
-    resposta: str, inspecao: RegistroDeInspecaoDoTurno | None
+    resposta: str, inspecao: RegistroDeInspecaoDoTurno | None, *, consulta_cadastral: bool = False
 ) -> None:
     """Renderiza o selo de verificação, origens e painel de ferramentas do turno."""
+    if consulta_cadastral and resposta.startswith("Dados declarados no cadastro do perfil sintético:"):
+        st.caption("Fonte: cadastro do perfil sintético. Esta listagem não é uma verificação clínica.")
+        return
     if inspecao is None:
         if resposta.startswith("Limitação:"):
-            st.warning("Selo de verificação: Limitada / Não confirmada (histórico persistido)")
+            st.warning("Verificação automática: limitada ou não confirmada na conversa salva.")
         else:
-            st.info("Selo de verificação: Turno carregado do histórico persistido")
+            st.info("Conversa salva: os detalhes da verificação deste turno não estão disponíveis.")
         return
 
     if inspecao.aprovado:
-        st.success(f"Selo de verificação: {inspecao.resumo_da_verificacao}")
+        st.success(f"{inspecao.resumo_da_verificacao}")
     else:
-        st.warning(f"Selo de verificação: {inspecao.resumo_da_verificacao}")
+        st.warning(f"{inspecao.resumo_da_verificacao}")
+
+    st.caption("A verificação é automática e não garante a segurança do uso nem substitui orientação profissional.")
 
     st.caption(
         f"Origem das evidências: {formatar_origens_de_evidencia(inspecao.origens_das_evidencias)}"
@@ -842,37 +1134,77 @@ def executar_aplicacao_streamlit() -> None:
             st.session_state["configuracao_da_interface"] = carregar_configuracao_do_sistema()
         configuracao = st.session_state["configuracao_da_interface"]
         modo_selecionado = configuracao.modo_de_execucao_do_modelo
-    except Exception as erro:
-        st.error(f"Não foi possível carregar a configuração: {erro}")
+    except Exception:
+        st.error("Não foi possível carregar a configuração do sistema.")
         return
 
-    st.title("Agente Cognitivo de Bulas Médicas e Interações Medicamentosas")
+    try:
+        caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
+        resultado_sincronizacao_catalogo = sincronizar_catalogo_com_tolerancia_a_falha(
+            configuracao,
+            caminho_banco=caminho_banco,
+        )
+        repositorio_de_perfis = RepositorioDePerfisSqlite(caminho_banco)
+        perfis_persistidos = repositorio_de_perfis.listar_perfis()
+        catalogo_de_medicamentos = repositorio_de_perfis.listar_medicamentos()
+        estados_identificacao_catalogo = (
+            repositorio_de_perfis.obter_estados_de_identificacao_do_catalogo()
+        )
+    except Exception:
+        st.error("Não foi possível inicializar ou consultar o banco de dados de perfis.")
+        return
+
+    st.title("Consulta de bulas e interações medicamentosas")
     st.caption(
-        "Assistente informativo conectado ao OrquestradorDeConversa com memória CoALA e "
-        "verificação factual e lógica. Não substitui orientação médica ou farmacêutica."
+        "Demonstração acadêmica para consultar informações sobre medicamentos. "
+        "Use apenas dados sintéticos. As respostas não substituem orientação médica ou farmacêutica."
     )
 
+    perfil_selecionado: str | None = None
+    identificador_da_sessao = "sessao_principal"
     with st.sidebar:
         st.header("Controles da conversa")
-        ids_perfis = [item[0] for item in PERFIS_DISPONIVEIS]
-        rotulos_perfis = dict(PERFIS_DISPONIVEIS)
-        perfil_selecionado = st.selectbox(
-            "Perfil sintético",
-            options=ids_perfis,
-            format_func=lambda identificador: rotulos_perfis[identificador],
-            key="perfil_selecionado",
+        if perfis_persistidos:
+            ids_perfis = [identificador for identificador, _ in perfis_persistidos]
+            rotulos_por_id = montar_rotulos_de_perfis(perfis_persistidos)
+            identificador_pendente = st.session_state.pop("perfil_pendente_de_selecao", None)
+            if identificador_pendente in rotulos_por_id:
+                st.session_state["perfil_selecionado"] = identificador_pendente
+            elif st.session_state.get("perfil_selecionado") not in rotulos_por_id:
+                st.session_state["perfil_selecionado"] = ids_perfis[0]
+
+            perfil_selecionado = st.selectbox(
+                "Perfil sintético",
+                options=ids_perfis,
+                format_func=lambda identificador: rotulos_por_id[identificador],
+                key="perfil_selecionado",
+            )
+
+            identificador_da_sessao = st.text_input(
+                "Nome da conversa",
+                key="identificador_da_sessao",
+            ).strip() or "sessao_principal"
+
+            st.button(
+                "Nova conversa",
+                use_container_width=True,
+                on_click=iniciar_nova_conversa,
+            )
+        else:
+            st.session_state.pop("perfil_selecionado", None)
+            st.info("Nenhum perfil cadastrado. Crie um perfil sintético abaixo para iniciar.")
+
+        renderizar_cadastro_de_perfil_na_barra_lateral(
+            repositorio_de_perfis,
+            catalogo_de_medicamentos,
+            expandido=perfil_selecionado is None,
+            resultado_sincronizacao=resultado_sincronizacao_catalogo,
+            estados_identificacao=estados_identificacao_catalogo,
         )
 
-        identificador_da_sessao = st.text_input(
-            "Identificador da sessão",
-            key="identificador_da_sessao",
-        ).strip() or "sessao_principal"
-
-        st.button(
-            "Nova conversa",
-            use_container_width=True,
-            on_click=iniciar_nova_conversa,
-        )
+    if perfil_selecionado is None:
+        st.info("Cadastre um perfil sintético na barra lateral para iniciar uma conversa.")
+        return
 
     selecionar_inspecoes_do_contexto(
         perfil_selecionado, identificador_da_sessao, modo_selecionado
@@ -881,8 +1213,8 @@ def executar_aplicacao_streamlit() -> None:
 
     try:
         contexto = obter_ou_criar_contexto_da_interface(configuracao)
-    except Exception as erro:
-        st.error(f"Não foi possível inicializar o modo `{modo_selecionado}`: {erro}")
+    except Exception:
+        st.error("Não foi possível iniciar a conversa. Verifique a configuração e os recursos locais.")
         return
 
     consulta_do_usuario = st.chat_input(
@@ -904,6 +1236,8 @@ def executar_aplicacao_streamlit() -> None:
                 identificador_do_turno=identificador_do_turno,
                 consulta=consulta_do_usuario.strip(),
             )
+        except ErroDeContextoDePerfil as erro_perfil:
+            st.error(erro_perfil.mensagem_para_usuario)
         except ErroDoProvedorDeModelo:
             st.error("O provedor do modelo não concluiu a consulta. Tente enviar a pergunta novamente.")
         except Exception:
@@ -936,6 +1270,11 @@ def executar_aplicacao_streamlit() -> None:
 
     with st.sidebar:
         st.divider()
+        renderizar_identificacao_do_perfil_na_barra_lateral(
+            repositorio_de_perfis,
+            perfil_selecionado,
+        )
+        st.divider()
         renderizar_sessoes_salvas_na_barra_lateral(
             contexto.orquestrador.sessoes,
             perfil_selecionado,
@@ -955,8 +1294,8 @@ def executar_aplicacao_streamlit() -> None:
 
     if not historico:
         st.info(
-            "Inicie uma conversa abaixo. O histórico é lido diretamente do "
-            "OrquestradorDeConversa e permanece isolado por perfil, sessão e modo."
+            "Faça uma pergunta para iniciar a conversa. O histórico fica associado "
+            "ao perfil, à conversa e ao modo selecionados."
         )
     else:
         inspecoes = st.session_state.get("inspecoes_da_visualizacao", {})
@@ -965,7 +1304,11 @@ def executar_aplicacao_streamlit() -> None:
             with st.chat_message(papel_chat):
                 st.write(mensagem.conteudo)
                 if mensagem.papel == PapelDaMensagem.ASSISTENTE:
-                    renderizar_inspecao_do_turno(mensagem.conteudo, inspecoes.get(indice))
+                    pergunta_anterior = historico[indice - 1].conteudo if indice > 0 else ""
+                    renderizar_inspecao_do_turno(
+                        mensagem.conteudo, inspecoes.get(indice),
+                        consulta_cadastral=consulta_exclusiva_de_medicamentos_cadastrados(pergunta_anterior),
+                    )
 
 
 if __name__ == "__main__":
