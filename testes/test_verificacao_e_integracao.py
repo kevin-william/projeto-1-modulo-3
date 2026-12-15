@@ -99,6 +99,135 @@ def test_exibicao_e_promocao(classificacao, incluir, aprovado):
     assert sessoes.listar_mensagens("perfil", "sessao")[-1].conteudo == resposta
 
 
+@pytest.mark.parametrize("pergunta", [
+    "Busque bula sobre ansitec", "ansitec", "bula de ansitec",
+    "Use a ferramenta buscar_trechos_de_bulas para consultar ansitec",
+])
+def test_agente_nao_pode_trocar_produto_solicitado_por_outro_no_faiss(pergunta):
+    class AgenteQueTrocaProduto:
+        def invoke(self, entrada, config):
+            trecho = EvidenciaDocumental(
+                identificador="trecho", referencia="FAISS | medicamento=outro produto | similaridade=0.990",
+                trecho_ou_dado="Outro produto é indicado para condição sintética.",
+                origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+            )
+            resultado = ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+                origem=OrigemDaEvidencia.AMOSTRA_PORTATIL, evidencias=[trecho],
+            )
+            return {"messages": [ToolMessage(content=resultado.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="1"),
+                                 AIMessage(content="Afirmação sintética.")]}
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteQueTrocaProduto(),
+        verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    resposta = fluxo.conversar("perfil", "sessao", "1", pergunta)
+    assert "não corresponde ao medicamento solicitado" in resposta
+
+
+def test_ausencia_de_bula_nao_e_compensada_por_catalogo_generico():
+    class AgenteComCatalogoGenerico:
+        def invoke(self, entrada, config):
+            ausencia = ResultadoDeConsultaDeFonte(estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL)
+            item = EvidenciaDocumental(
+                identificador="linha", referencia="SQLite",
+                trecho_ou_dado='{"nome_padronizado":"varfarina"}', origem=OrigemDaEvidencia.CATALOGO_SQLITE,
+            )
+            generico = ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=OrigemDaEvidencia.CATALOGO_SQLITE,
+                evidencias=[item],
+            )
+            return {"messages": [ToolMessage(content=ausencia.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="1"),
+                                 ToolMessage(content=generico.model_dump_json(), name="consultar_dados_estruturados_de_medicamentos", tool_call_id="2"),
+                                 AIMessage(content="Afirmação sintética.")]}
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteComCatalogoGenerico(),
+        verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    assert "não foi encontrada bula pertinente" in fluxo.conversar("perfil", "sessao", "1", "Busque bula sobre ansitec")
+
+
+@pytest.mark.parametrize(("nome_generico", "aprovado"), [
+    ("BUSPIRONE HYDROCHLORIDE", True),
+    ("QUETIAPINE FUMARATE", False),
+])
+def test_openfda_pertinente_pode_compensar_ausencia_no_faiss(nome_generico, aprovado):
+    import httpx
+    from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
+
+    afirmacao = "A bula contém advertências sobre o produto."
+
+    def responder(requisicao):
+        assert 'generic_name:"buspirone"' in requisicao.url.params["search"]
+        return httpx.Response(200, json={"results": [{
+            "id": "rotulo-sintetico",
+            "openfda": {"generic_name": [nome_generico]},
+            "warnings": [afirmacao + " Buspirone hydrochloride."],
+        }]})
+
+    class AgenteComOpenFda:
+        def invoke(self, entrada, config):
+            ausencia = ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+            )
+            with httpx.Client(transport=httpx.MockTransport(responder)) as http:
+                dados = ClienteOpenFdaDrugLabel("real", cliente_http=http).consultar_bula("cloridrato de buspirona")
+            referencia = dados.evidencias[0].referencia
+            assert "termo=buspirone" in referencia
+            assert f"generic_name={nome_generico}" in referencia
+            return {"messages": [
+                ToolMessage(content=ausencia.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="1"),
+                ToolMessage(content=dados.model_dump_json(), name="consultar_bula_openfda", tool_call_id="2"),
+                AIMessage(content=afirmacao),
+            ]}
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteComOpenFda(),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    resposta = fluxo.conversar(
+        "perfil", "sessao", "1",
+        "Use a ferramenta consultar_bula_openfda para consultar informações sobre cloridrato de buspirona",
+    )
+    assert (resposta == afirmacao) is aprovado
+    if not aprovado:
+        assert "não foi encontrada bula pertinente" in resposta
+
+
+def test_catalogo_generico_de_outro_produto_nao_confirma_a_consulta():
+    class AgenteComCatalogo:
+        def invoke(self, entrada, config):
+            item = EvidenciaDocumental(identificador="linha", referencia="SQLite", trecho_ou_dado='{"nome_padronizado":"varfarina"}', origem=OrigemDaEvidencia.CATALOGO_SQLITE)
+            dados = ResultadoDeConsultaDeFonte(estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=OrigemDaEvidencia.CATALOGO_SQLITE, evidencias=[item])
+            return {"messages": [ToolMessage(content=dados.model_dump_json(), name="consultar_dados_estruturados_de_medicamentos", tool_call_id="1"), AIMessage(content="Afirmação sintética.")]}
+
+    fluxo = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+                                   DubleDeGerenciadorDeJanelaDeContexto(), AgenteComCatalogo(),
+                                   verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia())
+    assert fluxo.conversar("perfil", "sessao", "1", "Busque informações sobre ansitec").startswith("Limitação:")
+
+
+def test_ambiguidade_de_bulas_e_explicada_sem_confirmacao():
+    class AgenteComBulasAmbiguas:
+        def invoke(self, entrada, config):
+            resultado = ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+                mensagem_de_diagnostico="O nome corresponde a mais de uma bula no índice.",
+            )
+            return {"messages": [ToolMessage(content=resultado.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="1"), AIMessage(content="Afirmação sintética.")]}
+
+    fluxo = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+                                   DubleDeGerenciadorDeJanelaDeContexto(), AgenteComBulasAmbiguas(),
+                                   verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia())
+    assert "mais de uma bula" in fluxo.conversar("perfil", "sessao", "1", "Busque sobre nome sintetico")
+
+
 @pytest.mark.integracao_local
 @pytest.mark.parametrize("falhar_depois_de_gravar", [False, True])
 def test_retentativa_repara_promocao_sem_executar_agente_novamente(

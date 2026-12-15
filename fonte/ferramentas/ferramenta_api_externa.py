@@ -14,6 +14,10 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeConsultaDeFonte,
 )
 from fonte.configuracao.protocolos_de_dominio import ClienteApiExternaDeBulas
+from fonte.ferramentas.ferramenta_busca_vetorial import (
+    _extrair_principio_base_sem_sal,
+    _normalizar_nome_exato,
+)
 from fonte.ferramentas.ferramentas_fixas import normalizar_texto_de_medicamento
 
 URL_PADRAO_OPENFDA_DRUG_LABEL = "https://api.fda.gov/drug/label.json"
@@ -29,6 +33,17 @@ MAPEAMENTO_PARA_TERMO_OPENFDA: dict[str, str] = {
     "etoricoxibe": "etoricoxib",
     "desloratadina": "desloratadine",
     "losartana": "losartan",
+    "buspirona": "buspirone",
+    "quetiapina": "quetiapine",
+    "sertralina": "sertraline",
+    "fluoxetina": "fluoxetine",
+    "clonazepam": "clonazepam",
+    "alprazolam": "alprazolam",
+    "metformina": "metformin",
+    "atorvastatina": "atorvastatin",
+    "amoxicilina": "amoxicillin",
+    "captopril": "captopril",
+    "enalapril": "enalapril",
 }
 
 SECOES_PRIORITARIAS_OPENFDA: tuple[str, ...] = (
@@ -64,7 +79,8 @@ DADOS_SIMULADOS_OPENFDA: dict[str, tuple[str, str, str, str]] = {
 
 def traduzir_medicamento_para_openfda(nome_do_medicamento: str) -> str:
     """Converte nome normalizado em portugues para termo em ingles/INN aceito pela openFDA."""
-    normalizado = normalizar_texto_de_medicamento(nome_do_medicamento)
+    base = _extrair_principio_base_sem_sal(_normalizar_nome_exato(nome_do_medicamento))
+    normalizado = normalizar_texto_de_medicamento(base)
     return MAPEAMENTO_PARA_TERMO_OPENFDA.get(normalizado, normalizado)
 
 
@@ -115,7 +131,10 @@ class ClienteOpenFdaDrugLabel:
             evidencias=[
                 EvidenciaDocumental(
                     identificador=identificador,
-                    referencia=f"openFDA Drug Label (simulado) | id={identificador} | data={data_da_bula} | secao={secao}",
+                    referencia=(
+                        f"openFDA Drug Label (simulado) | termo={termo_em_ingles} | "
+                        f"id={identificador} | data={data_da_bula} | secao={secao}"
+                    ),
                     trecho_ou_dado=texto,
                     origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
                 )
@@ -202,13 +221,26 @@ class ClienteOpenFdaDrugLabel:
                 ),
             )
 
+        campos_de_identidade = []
+        metadados = primeiro.get("openfda")
+        if isinstance(metadados, dict):
+            for campo in ("generic_name", "substance_name"):
+                nomes = metadados.get(campo)
+                if isinstance(nomes, list):
+                    campos_de_identidade.extend(
+                        f" | {campo}={nome.strip().replace('|', ' ')}"
+                        for nome in nomes if isinstance(nome, str) and nome.strip()
+                    )
         return ResultadoDeConsultaDeFonte(
             estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
             origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
             evidencias=[
                 EvidenciaDocumental(
                     identificador=identificador,
-                    referencia=f"openFDA Drug Label | id={identificador} | data={data_da_bula} | secao={secao}",
+                    referencia=(
+                        f"openFDA Drug Label | termo={termo_em_ingles} | id={identificador} | "
+                        f"data={data_da_bula} | secao={secao}" + "".join(campos_de_identidade)
+                    ),
                     trecho_ou_dado=trecho,
                     origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
                 )

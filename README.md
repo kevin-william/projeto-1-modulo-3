@@ -110,6 +110,8 @@ Gera o relatório estruturado em `saida/relatorio_avaliacao_langsmith.json` com 
 
 No navegador (`http://localhost:8501`), o modo do modelo é definido por `MODO_DE_EXECUCAO_DO_MODELO=simulado` no `.env`.
 
+Na busca de bulas por medicamento, o FAISS prioriza o nome completo normalizado e, quando necessário, aceita a mesma substância-base ao remover formas salinas conhecidas. A busca trata associações e nomes de composição incerta pelo nome completo e evita inferir equivalência entre marca e princípio ativo. Bulas diferentes do mesmo nome podem contribuir com trechos. Cada referência informa o arquivo e, quando disponível, o `id_bula`. Perguntas gerais reconhecidas continuam podendo buscar no acervo sem escolher um produto. Se o FAISS indicar ausência, uma fonte consultada na mesma rodada pode fornecer evidência para o produto solicitado. A openFDA usa a tradução para inglês quando disponível e registra o termo consultado e os nomes devolvidos nos metadados.
+
 Após alterar o `.env`, reinicie o Streamlit para carregar a configuração e recriar os contextos. Variáveis já definidas no ambiente do processo têm precedência sobre o arquivo `.env`.
 
 Cada combinação de perfil, sessão e modo tem seu próprio histórico e painel de inspeção. Os fatos declarados continuam vinculados ao perfil. As sessões antigas gravadas antes da separação ficam preservadas no SQLite e deixam de aparecer no histórico por modo.

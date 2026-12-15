@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import re
 from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
@@ -20,6 +21,7 @@ from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
     EvidenciaDocumental,
     MensagemDaConversa,
+    OrigemDaEvidencia,
     PapelDaMensagem,
     RegistroDeMemoria,
     ResultadoDeConsultaDeFonte,
@@ -35,6 +37,15 @@ from fonte.configuracao.protocolos_de_dominio import (
 from fonte.memoria.fatos_declarados import extrair_fatos_declarados
 from fonte.memoria.gerenciador_de_janela import converter_para_mensagens_langchain
 from fonte.memoria.reconhecedor_de_intencao import ReconhecedorDeIntencao
+from fonte.ferramentas.ferramenta_api_externa import traduzir_medicamento_para_openfda
+from fonte.ferramentas.ferramenta_busca_vetorial import (
+    _base_monocomponente,
+    _extrair_principio_base_sem_sal,
+    _normalizar_nome_exato,
+    extrair_interacao_explicita,
+    extrair_nomes_solicitados,
+    normalizar_consulta_de_bula,
+)
 from fonte.observabilidade.registrador_de_execucao import (
     AdaptadorCallbackDeProgresso,
     EstadoDeProgresso,
@@ -43,6 +54,22 @@ from fonte.observabilidade.registrador_de_execucao import (
     ObservadorDeProgresso,
     RastreadorDeCache,
 )
+
+
+def _menciona_algum_nome(texto: str, nomes: set[str]) -> bool:
+    normalizado = _normalizar_nome_exato(texto)
+    return any(re.search(r"(?<!\w)" + re.escape(nome) + r"(?!\w)", normalizado) for nome in nomes)
+
+
+def _corresponde_ao_pedido_openfda(evidencia: EvidenciaDocumental, termos: set[str]) -> bool:
+    referencia = evidencia.referencia
+    consulta = re.search(r"(?:^| \| )termo=([^|]+)", referencia)
+    if consulta and _normalizar_nome_exato(consulta.group(1)) not in termos:
+        return False
+    identidade = re.findall(r"(?:^| \| )(?:generic_name|substance_name)=([^|]+)", referencia)
+    if identidade:
+        return any(_menciona_algum_nome(nome, termos) for nome in identidade)
+    return _menciona_algum_nome(referencia + " " + evidencia.trecho_ou_dado, termos)
 
 
 class OrquestradorDeConversa:
@@ -335,6 +362,7 @@ class OrquestradorDeConversa:
                     resposta_preliminar,
                     mensagens_para_verificacao,
                     identificador_do_perfil=identificador_do_perfil,
+                    consulta_original=consulta,
                 )
         except Exception:
             emitir(
@@ -492,6 +520,7 @@ class OrquestradorDeConversa:
         mensagens: list[Any],
         *,
         identificador_do_perfil: str | None = None,
+        consulta_original: str = "",
     ) -> tuple[str, bool, str, list[EvidenciaDocumental]]:
         evidencias: list[EvidenciaDocumental] = []
         nomes_permitidos = {
@@ -500,6 +529,21 @@ class OrquestradorDeConversa:
             "consultar_bula_openfda",
             "consultar_protocolo_clinico_interno",
         }
+        consulta_normalizada = normalizar_consulta_de_bula(consulta_original)
+        pedido = next(
+            (nomes for parte in re.split(r"[?!.,;]", consulta_original)
+             if (nomes := extrair_nomes_solicitados(parte)) is not None),
+            None,
+        )
+        if pedido is None and (
+            _base_monocomponente(consulta_normalizada) not in (None, "pergunta", "consulta", "bula", "bulas")
+            or re.fullmatch(r"[\w-]+(?: e [\w-]+)+", consulta_normalizada)
+        ):
+            pedido = consulta_normalizada.split(" e ")
+        interacao = extrair_interacao_explicita(consulta_original)
+        nomes_pedidos = {interacao[0]} if interacao else set(pedido or ())
+        gerais = {"sangramento", "interacao", "interacoes", "alergia", "dor", "febre"}
+        ausencia_faiss = None
         for mensagem in mensagens:
             if getattr(mensagem, "type", None) != "tool" or getattr(mensagem, "name", None) not in nomes_permitidos:
                 continue
@@ -509,8 +553,55 @@ class OrquestradorDeConversa:
                 continue
             if resultado.estado == EstadoDaConsulta.INDISPONIVEL:
                 return "Limitação: uma fonte consultada está indisponível.", False, "", []
+            if (resultado.estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+                and getattr(mensagem, "name", None) == "buscar_trechos_de_bulas"):
+                ausencia_faiss = resultado
             if resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS:
                 evidencias.extend(resultado.evidencias)
+        # O modelo pode alterar argumentos de ferramenta. Para um produto explicitamente
+        # pedido após "sobre", nao admitir bulas de outro nome como suporte clínico.
+        if nomes_pedidos and not nomes_pedidos.issubset(gerais):
+            bases_pedidas = {_base_monocomponente(nome) for nome in nomes_pedidos} - {None}
+            termos_openfda = nomes_pedidos | {
+                _extrair_principio_base_sem_sal(nome) for nome in nomes_pedidos
+            } | {traduzir_medicamento_para_openfda(nome) for nome in nomes_pedidos}
+            evidencias_filtradas: list[EvidenciaDocumental] = []
+            for evidencia in evidencias:
+                if evidencia.origem == OrigemDaEvidencia.CATALOGO_SQLITE:
+                    try:
+                        linha = json.loads(evidencia.trecho_ou_dado)
+                    except (ValueError, TypeError):
+                        continue
+                    if not isinstance(linha, dict):
+                        continue
+                    nomes_sql = {_normalizar_nome_exato(str(linha.get(campo, ""))) for campo in
+                                 ("nome_padronizado", "medicamento_origem", "medicamento_destino")}
+                    if nomes_sql.intersection(nomes_pedidos):
+                        evidencias_filtradas.append(evidencia)
+                    continue
+                if evidencia.origem in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
+                    marcador = re.search(r"(?:^| \| )medicamento=([^|]+)", evidencia.referencia)
+                    nome = _normalizar_nome_exato(marcador.group(1)) if marcador else ""
+                    if nome not in nomes_pedidos and _base_monocomponente(nome) not in bases_pedidas:
+                        return "Limitação: a bula recuperada não corresponde ao medicamento solicitado. Confira o nome ou consulte outra fonte.", False, "", []
+                    if interacao and not _menciona_algum_nome(evidencia.trecho_ou_dado, {interacao[1]}):
+                        return "Limitação: o trecho recuperado não menciona os dois medicamentos solicitados.", False, "", []
+                    evidencias_filtradas.append(evidencia)
+                    continue
+                texto_fonte = evidencia.referencia + " " + evidencia.trecho_ou_dado
+                if evidencia.origem == OrigemDaEvidencia.API_EXTERNA_OPENFDA:
+                    encontrou_nome = _corresponde_ao_pedido_openfda(evidencia, termos_openfda)
+                else:
+                    encontrou_nome = _menciona_algum_nome(texto_fonte, nomes_pedidos)
+                if encontrou_nome and (not interacao or _menciona_algum_nome(texto_fonte, {interacao[1]})):
+                    evidencias_filtradas.append(evidencia)
+            evidencias = evidencias_filtradas
+        elif ausencia_faiss is not None:
+            evidencias = [item for item in evidencias if item.origem != OrigemDaEvidencia.CATALOGO_SQLITE]
+        if ausencia_faiss is not None and not evidencias:
+            if "mais de uma bula" in ausencia_faiss.mensagem_de_diagnostico.casefold():
+                return "Limitação: o nome corresponde a mais de uma bula no índice. Não foi possível determinar qual produto consultar; peça orientação sobre a identificação.", False, "", []
+            return "Limitação: não foi encontrada bula pertinente no índice configurado para a consulta. Confira o nome ou consulte outra fonte.", False, "", []
         texto_final, aprovado, origem = self._verificar_resposta_com_evidencias(
             resposta, evidencias, identificador_do_perfil=identificador_do_perfil
         )
