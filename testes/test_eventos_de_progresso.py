@@ -67,7 +67,7 @@ class _AgenteComCallbacks:
                 evidencias=[
                     EvidenciaDocumental(
                         identificador="ev-1",
-                        referencia="Bula varfarina",
+                        referencia="FAISS | Bula varfarina | medicamento=varfarina | similaridade=0.900",
                         trecho_ou_dado="A varfarina aumenta o risco de sangramento.",
                         origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
                     )
