@@ -17,6 +17,15 @@ from fonte.ferramentas.ferramenta_busca_vetorial import (
     ErroDeIndiceVetorial,
     resolver_arquivos_do_indice,
 )
+from fonte.memoria.catalogo_medicamentos_faiss import (
+    ErroDeSincronizacaoDeCatalogo,
+    sincronizar_catalogo_de_medicamentos_do_indice,
+)
+from fonte.memoria.conciliador_medicamentos_snapshot import (
+    ErroDeSnapshotDeMedicamentos,
+    conciliar_catalogo_com_snapshot_ativo,
+    importar_snapshot_anvisa_csv,
+)
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
 
 
@@ -36,6 +45,8 @@ class ResultadoDaPreparacaoDeRecursosLocais:
     modelo_nli_preparado: bool
     diretorio_de_cache_de_modelos: Path
     mensagens: list[str] = field(default_factory=list)
+    total_de_medicamentos_no_catalogo: int = 0
+    status_sincronizacao_catalogo: str = ""
 
 
 def validar_indice_vetorial_configurado(
@@ -179,6 +190,9 @@ def preparar_recursos_locais(
     apenas_validar: bool = False,
     carregador_tokenizador: Callable[..., Any] | None = None,
     carregador_modelo: Callable[..., Any] | None = None,
+    caminho_snapshot_anvisa: Path | None = None,
+    sha256_snapshot_anvisa: str | None = None,
+    versao_snapshot_anvisa: str | None = None,
 ) -> ResultadoDaPreparacaoDeRecursosLocais:
     """Prepara banco SQLite, valida FAISS e prepara/valida modelo NLI conforme configuracao."""
     mensagens: list[str] = []
@@ -193,6 +207,37 @@ def preparar_recursos_locais(
         f"Indice FAISS ({configuracao.modo_do_indice_vetorial}) validado em "
         f"'{diretorio_indice}' ({total_vetores} vetores)."
     )
+
+    try:
+        resultado_catalogo = sincronizar_catalogo_de_medicamentos_do_indice(
+            configuracao,
+            caminho_banco=caminho_banco,
+        )
+    except ErroDeSincronizacaoDeCatalogo as erro:
+        raise ErroDePreparacaoDeRecursoLocal(
+            f"Falha ao sincronizar catalogo de medicamentos a partir do indice FAISS: {erro}"
+        ) from erro
+    mensagens.append(resultado_catalogo.mensagem)
+
+    if caminho_snapshot_anvisa is not None:
+        try:
+            importacao = importar_snapshot_anvisa_csv(
+                caminho_banco,
+                caminho_snapshot_anvisa,
+                versao_ou_data=versao_snapshot_anvisa,
+                sha256_esperado=sha256_snapshot_anvisa,
+            )
+            conciliacao = conciliar_catalogo_com_snapshot_ativo(caminho_banco)
+        except ErroDeSnapshotDeMedicamentos as erro:
+            raise ErroDePreparacaoDeRecursoLocal(
+                f"Falha ao importar ou conciliar snapshot oficial de medicamentos: {erro}"
+            ) from erro
+        mensagens.append(
+            f"Snapshot oficial '{importacao.snapshot.fonte}' ({importacao.snapshot.versao_ou_data}, "
+            f"sha256={importacao.snapshot.sha256_arquivo[:12]}...) importado com "
+            f"{importacao.registros_importados} registro(s); conciliacao concluida para "
+            f"{conciliacao.total_processado} nome(s) do catalogo."
+        )
 
     modelo_preparado = False
     diretorio_cache = configuracao.diretorio_de_cache_de_modelos
@@ -226,4 +271,6 @@ def preparar_recursos_locais(
         modelo_nli_preparado=modelo_preparado,
         diretorio_de_cache_de_modelos=diretorio_cache,
         mensagens=mensagens,
+        total_de_medicamentos_no_catalogo=resultado_catalogo.quantidade_total_catalogo,
+        status_sincronizacao_catalogo=resultado_catalogo.status,
     )

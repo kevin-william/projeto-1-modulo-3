@@ -198,3 +198,143 @@ class ResultadoDeCoerenciaLogica(BaseModel):
     contradicoes_encontradas: list[str] = Field(default_factory=list)
     alerta_clinico_presente: bool = True
     justificativa: str = ""
+
+
+class EstadoDeInformacaoDeclarada(str, Enum):
+    """Distingue informacao declarada de ausencia de informacao no perfil sintetico."""
+
+    INFORMADO = "informado"
+    AUSENTE = "ausente"
+
+
+class EstadoDaLeituraDePerfil(str, Enum):
+    """Distingue leitura bem-sucedida, perfil inexistente e falha tecnica de acesso."""
+
+    ENCONTRADO = "encontrado"
+    INEXISTENTE = "inexistente"
+    ERRO_DE_ACESSO = "erro_de_acesso"
+
+
+class CampoDeclaradoDoPerfil(BaseModel):
+    """Campo textual declarado no perfil sintetico, preservando valor original e ausencia."""
+
+    estado: EstadoDeInformacaoDeclarada
+    valor: str = ""
+    valor_original: str = ""
+    texto_padrao_legado: bool = False
+
+
+class StatusDeIdentificacaoDeMedicamento(str, Enum):
+    """Estados possiveis da conciliacao rastreavel de um nome do catalogo de selecao."""
+
+    PENDENTE = "pendente"
+    IDENTIFICADO = "identificado"
+    AMBIGUO = "ambiguo"
+    SEM_CORRESPONDENCIA = "sem_correspondencia"
+    DESATUALIZADO = "desatualizado"
+
+
+class MedicamentoDeclaradoDoPerfil(BaseModel):
+    """Medicamento associado a um perfil sintetico com posologia e proveniencia declarada."""
+
+    nome_do_medicamento: str = Field(..., min_length=1)
+    posologia_informada: CampoDeclaradoDoPerfil
+    proveniencia: str = "cadastro_sintetico_declarado"
+    origem_do_catalogo: str = ""
+    status_identificacao: StatusDeIdentificacaoDeMedicamento = (
+        StatusDeIdentificacaoDeMedicamento.PENDENTE
+    )
+    fonte_identificacao: str = ""
+    identificador_externo: str = ""
+    data_referencia_identificacao: str = ""
+    situacao_regulatoria: str = ""
+    ingredientes_comprovados: list[str] = Field(default_factory=list)
+
+
+class ContextoDeclaradoDoPerfil(BaseModel):
+    """Leitura estruturada e consistente dos dados declarados de um perfil sintetico."""
+
+    identificador_do_perfil: str = Field(..., min_length=1)
+    nome_sintetico: str = Field(..., min_length=1)
+    alergias: CampoDeclaradoDoPerfil
+    condicoes: CampoDeclaradoDoPerfil
+    medicamentos: list[MedicamentoDeclaradoDoPerfil] = Field(default_factory=list)
+    estado_dos_medicamentos: EstadoDeInformacaoDeclarada = EstadoDeInformacaoDeclarada.AUSENTE
+    proveniencia: str = "cadastro_sintetico_declarado"
+
+
+class ResultadoDeLeituraDePerfil(BaseModel):
+    """Envelope explicito para leitura de perfil sintetico por identificador."""
+
+    estado: EstadoDaLeituraDePerfil
+    identificador_do_perfil: str
+    perfil: ContextoDeclaradoDoPerfil | None = None
+    mensagem_de_diagnostico: str = ""
+
+
+class SnapshotDeFonteDeMedicamentos(BaseModel):
+    """Metadados de um snapshot offline autorizado de fonte sanitaria oficial."""
+
+    identificador: int | None = None
+    fonte: str = Field(..., min_length=1)
+    url_origem: str = ""
+    versao_ou_data: str = Field(..., min_length=1)
+    sha256_arquivo: str = Field(..., min_length=1)
+    quantidade_registros: int = Field(default=0, ge=0)
+    ativo: bool = False
+    importado_em: str = ""
+
+
+class RegistroDeFonteDeMedicamento(BaseModel):
+    """Registro regulatorio de produto/apresentacao importado de um snapshot oficial."""
+
+    identificador: int | None = None
+    id_snapshot: int
+    fonte: str = Field(..., min_length=1)
+    numero_registro_produto: str = Field(..., min_length=1)
+    numero_processo: str = ""
+    nome_produto: str = Field(..., min_length=1)
+    nome_produto_normalizado: str = Field(..., min_length=1)
+    tipo_produto: str = ""
+    categoria_regulatoria: str = ""
+    classe_terapeutica: str = ""
+    empresa_detentora: str = ""
+    situacao_registro: str = ""
+    data_vencimento_registro: str = ""
+    apresentacao: str = ""
+    ingredientes: list[str] = Field(default_factory=list)
+
+
+class VinculoDeConciliacaoDeMedicamento(BaseModel):
+    """Estado vigente de identificacao regulatoria de um nome do catalogo de selecao."""
+
+    nome_do_medicamento: str = Field(..., min_length=1)
+    status_identificacao: StatusDeIdentificacaoDeMedicamento
+    id_registro_fonte: int | None = None
+    id_snapshot: int | None = None
+    fonte: str = ""
+    identificador_externo: str = ""
+    versao_ou_hash: str = ""
+    data_referencia: str = ""
+    situacao_regulatoria: str = ""
+    metodo: str = ""
+    evidencia_json: str = "{}"
+    revisor_humano: str = ""
+    atualizado_em: str = ""
+
+
+class DecisaoDeConciliacaoDeMedicamento(BaseModel):
+    """Evento imutavel no historico de decisoes de conciliacao ou revisao humana."""
+
+    identificador: int | None = None
+    nome_do_medicamento: str = Field(..., min_length=1)
+    status_anterior: str = ""
+    status_novo: StatusDeIdentificacaoDeMedicamento
+    id_registro_fonte: int | None = None
+    id_snapshot: int | None = None
+    metodo: str = Field(..., min_length=1)
+    decisao: str = Field(..., min_length=1)
+    evidencia_json: str = "{}"
+    revisor_humano: str = ""
+    justificativa: str = ""
+    registrado_em: str = ""

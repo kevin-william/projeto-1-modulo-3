@@ -15,6 +15,7 @@ from fonte.configuracao.contratos_de_dominio import (
     RegistroDeMemoria,
     ResultadoDeCoerenciaLogica,
     ResultadoDeConsultaDeFonte,
+    ResultadoDeLeituraDePerfil,
     ResultadoDeVerificacaoFactual,
     ResumoDeSessao,
 )
@@ -126,3 +127,12 @@ class ValidadorDeCoerencia(Protocol):
     def validar(
         self, resposta: str, evidencias: Sequence[EvidenciaDocumental]
     ) -> ResultadoDeCoerenciaLogica: ...
+
+
+@runtime_checkable
+class RepositorioDePerfis(Protocol):
+    """Consulta o contexto declarado de perfis sinteticos de forma consistente."""
+
+    def obter_contexto_do_perfil(
+        self, identificador_do_perfil: str
+    ) -> ResultadoDeLeituraDePerfil: ...

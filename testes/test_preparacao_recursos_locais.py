@@ -32,6 +32,15 @@ from fonte.verificacao.verificador_factual import (
 from scripts.preparar_recursos_locais import main as main_preparar_recursos
 
 
+def test_ajuda_da_preparacao_descreve_recursos_sem_alterar_argumentos() -> None:
+    from scripts.preparar_recursos_locais import construir_parser
+
+    ajuda = construir_parser().format_help()
+    assert "banco de dados" in ajuda
+    assert "--snapshot-anvisa" in ajuda
+    assert "--apenas-validar" in ajuda
+
+
 class _ModeloNliFalso:
     def __init__(self) -> None:
         self.config = SimpleNamespace(
@@ -220,6 +229,54 @@ def test_cli_retorna_codigo_nao_zero_quando_integral_ausente(
     codigo = main_preparar_recursos(["--modo-indice", "integral", "--modo-verificacao", "simulado"])
     assert codigo == 1
     assert "nao possui download automatico" in capsys.readouterr().err
+
+
+def test_cli_importa_e_concilia_snapshot_anvisa_offline_com_validacao_sha256(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from fonte.memoria.conciliador_medicamentos_snapshot import calcular_sha256_arquivo
+
+    caminho_banco = tmp_path / "banco_snap.sqlite3"
+    caminho_csv = tmp_path / "snapshot_anvisa.csv"
+    caminho_csv.write_text(
+        "TIPO_PRODUTO;NOME_PRODUTO;NUMERO_REGISTRO_PRODUTO;SITUACAO_REGISTRO;PRINCIPIO_ATIVO\n"
+        '"MEDICAMENTO";"VARFARINA";"100000001";"Ativo";"varfarina sodica"\n',
+        encoding="latin-1",
+    )
+    sha256_ok = calcular_sha256_arquivo(caminho_csv)
+    monkeypatch.setenv("CAMINHO_DO_BANCO_SQLITE", str(caminho_banco))
+    monkeypatch.setenv("MODO_DO_INDICE_VETORIAL", "amostra")
+    monkeypatch.setenv("MODO_DE_VERIFICACAO_FACTUAL", "simulado")
+
+    # Falha com hash invalido
+    codigo_erro = main_preparar_recursos(
+        [
+            "--snapshot-anvisa",
+            str(caminho_csv),
+            "--sha256-snapshot-anvisa",
+            "f" * 64,
+            "--versao-snapshot-anvisa",
+            "2026-12-11",
+        ]
+    )
+    assert codigo_erro == 1
+    assert "SHA-256" in capsys.readouterr().err
+
+    # Sucesso offline com hash valido
+    codigo_ok = main_preparar_recursos(
+        [
+            "--snapshot-anvisa",
+            str(caminho_csv),
+            "--sha256-snapshot-anvisa",
+            sha256_ok,
+            "--versao-snapshot-anvisa",
+            "2026-12-11",
+        ]
+    )
+    assert codigo_ok == 0
+    saida = capsys.readouterr().out
+    assert "anvisa_dados_abertos" in saida
+    assert "conciliacao concluida" in saida
 
 
 def test_carregamento_nli_localiza_snapshot_hub_sem_rede(tmp_path: Path) -> None:

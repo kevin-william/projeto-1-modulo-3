@@ -20,12 +20,12 @@ from fonte.preparacao.recursos_locais import (
 
 def construir_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Prepara e valida banco SQLite, indice FAISS e modelo NLI local."
+        description="Prepara e valida o banco de dados, o índice de bulas e o modelo local de verificação."
     )
     parser.add_argument(
         "--apenas-validar",
         action="store_true",
-        help="Valida artefatos existentes estritamente offline, sem baixar modelo NLI.",
+        help="Valida os recursos existentes sem baixar o modelo de verificação.",
     )
     parser.add_argument(
         "--modo-verificacao",
@@ -44,6 +44,24 @@ def construir_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Sobrescreve DIRETORIO_DE_CACHE_DE_MODELOS apenas para esta execucao.",
+    )
+    parser.add_argument(
+        "--snapshot-anvisa",
+        type=Path,
+        default=None,
+        help="Caminho do arquivo CSV autorizado da Anvisa para importação e conciliação locais.",
+    )
+    parser.add_argument(
+        "--sha256-snapshot-anvisa",
+        type=str,
+        default=None,
+        help="SHA-256 esperado para conferir o conteúdo do arquivo antes da importação.",
+    )
+    parser.add_argument(
+        "--versao-snapshot-anvisa",
+        type=str,
+        default=None,
+        help="Data ou versão de referência do arquivo CSV (por exemplo, 2026-12-11).",
     )
     return parser
 
@@ -65,6 +83,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         resultado = preparar_recursos_locais(
             configuracao,
             apenas_validar=args.apenas_validar,
+            caminho_snapshot_anvisa=args.snapshot_anvisa,
+            sha256_snapshot_anvisa=args.sha256_snapshot_anvisa,
+            versao_snapshot_anvisa=args.versao_snapshot_anvisa,
         )
     except ErroDePreparacaoDeRecursoLocal as erro:
         print(f"Erro na preparacao de recursos locais: {erro}", file=sys.stderr)
