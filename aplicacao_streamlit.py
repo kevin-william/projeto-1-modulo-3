@@ -40,6 +40,7 @@ from fonte.configuracao.configuracao_do_sistema import (
     carregar_configuracao_do_sistema,
 )
 from fonte.configuracao.contratos_de_dominio import (
+    ComparacaoFactualComEvidencia,
     DiagnosticoDaConsulta,
     EstadoDaConsulta,
     EstadoDaLeituraDePerfil,
@@ -277,20 +278,23 @@ class ObservadorDeTurnoDaInterface:
         def sanitizar(texto: str) -> str:
             return sanitizar_texto_de_evento(texto, self._segredos_a_ocultar, limite_de_caracteres=None)
 
-        afirmacoes = []
-        for afirmacao in resultado.afirmacoes:
-            comparacoes = []
-            for comparacao in afirmacao.comparacoes_relevantes:
-                evidencia = comparacao.evidencia
-                evidencia_sanitizada = evidencia.model_copy(update={
+        def sanitizar_comparacao(comparacao: ComparacaoFactualComEvidencia) -> ComparacaoFactualComEvidencia:
+            evidencia = comparacao.evidencia
+            return comparacao.model_copy(update={
+                "evidencia": evidencia.model_copy(update={
                     "identificador": sanitizar(evidencia.identificador),
                     "referencia": sanitizar(evidencia.referencia),
                     "trecho_ou_dado": sanitizar(evidencia.trecho_ou_dado),
-                })
-                comparacoes.append(comparacao.model_copy(update={"evidencia": evidencia_sanitizada}))
+                }),
+            })
+
+        afirmacoes = []
+        for afirmacao in resultado.afirmacoes:
+            melhor = afirmacao.melhor_comparacao_sem_sustentacao
             afirmacoes.append(afirmacao.model_copy(update={
                 "afirmacao": sanitizar(afirmacao.afirmacao),
-                "comparacoes_relevantes": comparacoes,
+                "comparacoes_relevantes": [sanitizar_comparacao(item) for item in afirmacao.comparacoes_relevantes],
+                "melhor_comparacao_sem_sustentacao": sanitizar_comparacao(melhor) if melhor else None,
                 "identificadores_de_evidencia": [
                     sanitizar(identificador) for identificador in afirmacao.identificadores_de_evidencia
                 ],
@@ -1126,10 +1130,18 @@ def renderizar_inspecao_do_turno(
                 )
                 for afirmacao in inspecao.verificacao_factual.afirmacoes:
                     st.text(afirmacao.afirmacao)
-                    st.write(f"{afirmacao.classificacao.value} · confiança {afirmacao.confianca:.2%}")
+                    melhor_comparacao = getattr(afirmacao, "melhor_comparacao_sem_sustentacao", None)
+                    if melhor_comparacao is not None:
+                        st.write(f"{afirmacao.classificacao.value} · nenhuma comparação sustentou esta frase")
+                    else:
+                        st.write(f"{afirmacao.classificacao.value} · confiança {afirmacao.confianca:.2%}")
                     if afirmacao.justificativa:
                         st.caption(afirmacao.justificativa)
-                    for comparacao in afirmacao.comparacoes_relevantes:
+                    comparacoes = afirmacao.comparacoes_relevantes
+                    if melhor_comparacao is not None:
+                        st.caption(f"Melhor comparação disponível · limiar de {afirmacao.limiar_de_verificacao:.2%}")
+                        comparacoes = [melhor_comparacao]
+                    for comparacao in comparacoes:
                         evidencia = comparacao.evidencia
                         st.text(
                             f"{comparacao.classificacao.value} · {comparacao.confianca:.2%} · "

@@ -287,6 +287,14 @@ class VerificadorFactualPorInferencia:
                 )
                 escolhidos = contradicoes if conflito_entre_fontes else sustentacoes or contradicoes
                 classificacao = escolhidos[0][1] if escolhidos else ClassificacaoFactual.NEUTRALIDADE
+                melhor_comparacao = None
+                if not escolhidos:
+                    evidencia, classe_da_comparacao, confianca = max(
+                        resultados, key=lambda item: (item[1] == ClassificacaoFactual.SUSTENTACAO, item[2]),
+                    )
+                    melhor_comparacao = ComparacaoFactualComEvidencia(
+                        evidencia=evidencia, classificacao=classe_da_comparacao, confianca=confianca,
+                    )
                 verificadas.append(AfirmacaoVerificada(
                     afirmacao=afirmacao,
                     classificacao=classificacao,
@@ -297,6 +305,8 @@ class VerificadorFactualPorInferencia:
                         ComparacaoFactualComEvidencia(evidencia=e, classificacao=c, confianca=v)
                         for e, c, v in relevantes
                     ],
+                    melhor_comparacao_sem_sustentacao=melhor_comparacao,
+                    limiar_de_verificacao=self.limiar,
                 ))
         except ErroDePreparacaoLocalDoModelo as erro:
             return ResultadoDeVerificacaoFactual(

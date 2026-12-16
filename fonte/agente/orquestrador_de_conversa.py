@@ -21,6 +21,7 @@ from fonte.cache.cache_analises_verificadas import (
 )
 from fonte.configuracao.contratos_de_dominio import (
     CampoDeclaradoDoPerfil,
+    ClassificacaoFactual,
     ContextoDeclaradoDoPerfil,
     EstadoDaConsulta,
     EstadoDaLeituraDePerfil,
@@ -876,22 +877,54 @@ class OrquestradorDeConversa:
         evidencias: list[EvidenciaDocumental],
         *,
         identificador_do_perfil: str | None = None,
+        pediu_bula: bool = False,
+        pode_reformular: bool = False,
     ) -> tuple[str, bool, str]:
         if not self.verificador_factual or not self.validador_de_coerencia:
             return "Limitação: verificação factual e de coerência indisponível.", False, ""
         if not evidencias:
             return "Limitação: não foram recuperadas evidências documentais para verificar a resposta.", False, ""
         try:
+            so_catalogo = all(item.origem == OrigemDaEvidencia.CATALOGO_SQLITE for item in evidencias)
+            if so_catalogo:
+                resposta = re.sub(r"^Segundo (?:a bula|as bulas),\s*", "", resposta, flags=re.I)
+                resposta = resposta[:1].upper() + resposta[1:]
             factual = self._executar_verificador_factual(
                 resposta, evidencias, identificador_do_perfil=identificador_do_perfil
             )
             coerencia = self.validador_de_coerencia.validar(resposta, evidencias)
+            parcial = False
+            if pode_reformular and coerencia.coerente and factual.classificacao_geral == ClassificacaoFactual.NEUTRALIDADE:
+                sustentadas = [
+                    item.afirmacao for item in factual.afirmacoes
+                    if item.classificacao == ClassificacaoFactual.SUSTENTACAO
+                ]
+                if sustentadas:
+                    tentativa = " ".join(sustentadas)
+                    factual = self._executar_verificador_factual(
+                        tentativa, evidencias, identificador_do_perfil=identificador_do_perfil
+                    )
+                    coerencia = self.validador_de_coerencia.validar(tentativa, evidencias)
+                    resposta, parcial = tentativa, True
             if factual.classificacao_geral.value == "indisponivel":
                 return ("Limitação: o verificador factual está indisponível; "
                         "não foi possível confirmar a resposta. Verifique os recursos locais e tente novamente."), False, ""
             if not factual.aprovado or factual.classificacao_geral.value != "sustentacao" or not coerencia.coerente:
                 return f"Limitação: resposta não confirmada (verificação factual: {factual.classificacao_geral.value}; coerência: {'aprovada' if coerencia.coerente else 'reprovada'}).", False, ""
             origem = "verificacao:" + factual.modelo_utilizado + ":" + factual.revisao_do_modelo + ":" + ",".join(e.identificador for e in evidencias)
+            sustentacao = {
+                comparacao.evidencia.origem
+                for afirmacao in factual.afirmacoes
+                for comparacao in afirmacao.comparacoes_relevantes
+                if comparacao.classificacao == ClassificacaoFactual.SUSTENTACAO
+            }
+            if pediu_bula and (so_catalogo or sustentacao == {OrigemDaEvidencia.CATALOGO_SQLITE}):
+                resposta = re.sub(r"^Segundo (?:a bula|as bulas),\s*", "", resposta, flags=re.I)
+                resposta = ("Fonte da resposta: Catálogo estruturado (SQLite). "
+                            "Nenhum trecho direto de bula sustentou a resposta.\n\n"
+                            + resposta[:1].upper() + resposta[1:])
+            if parcial:
+                resposta += "\n\nAs demais afirmações não tiveram sustentação suficiente."
             return resposta, True, origem
         except Exception:
             return "Limitação: verificação factual ou de coerência indisponível.", False, ""
@@ -1018,7 +1051,9 @@ class OrquestradorDeConversa:
                 return "Limitação: o nome corresponde a mais de uma bula no índice. Não foi possível determinar qual produto consultar; peça orientação sobre a identificação.", False, "", []
             return "Limitação: não foi encontrada bula pertinente no índice configurado para a consulta. Confira o nome ou consulte outra fonte.", False, "", []
         texto_final, aprovado, origem = self._verificar_resposta_com_evidencias(
-            resposta, evidencias, identificador_do_perfil=identificador_do_perfil
+            resposta, evidencias, identificador_do_perfil=identificador_do_perfil,
+            pediu_bula=bool(re.search(r"\bbulas?\b|buscar_trechos_de_bulas", consulta_original, re.I)),
+            pode_reformular=not interacao and len(nomes_pedidos) == 1,
         )
         return texto_final, aprovado, origem, evidencias
 

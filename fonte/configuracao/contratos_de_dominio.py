@@ -189,6 +189,8 @@ class AfirmacaoVerificada(BaseModel):
     identificadores_de_evidencia: list[str] = Field(default_factory=list)
     justificativa: str = ""
     comparacoes_relevantes: list[ComparacaoFactualComEvidencia] = Field(default_factory=list)
+    melhor_comparacao_sem_sustentacao: ComparacaoFactualComEvidencia | None = None
+    limiar_de_verificacao: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class ResultadoDeVerificacaoFactual(BaseModel):

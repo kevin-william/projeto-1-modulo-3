@@ -461,6 +461,103 @@ def test_afirmacoes_mistas_e_ausencia_de_verificador():
     assert "indisponível" in fluxo.conversar("perfil", "sessao", "1", "Pergunta")
 
 
+def test_nli_expoe_neutralidade_e_comparacao_abaixo_do_limiar():
+    from fonte.configuracao.contratos_de_dominio import ClassificacaoFactual
+
+    class InferenciaComPontuacoes(InferenciaDeterministica):
+        def classificar(self, premissa, hipotese):
+            return (
+                (ClassificacaoFactual.SUSTENTACAO, 0.62) if "teste" in premissa
+                else (ClassificacaoFactual.NEUTRALIDADE, 0.94)
+            )
+
+    verificador = VerificadorFactualPorInferencia(InferenciaComPontuacoes())
+    for texto, classe, esperada in [
+        ("Documento sintético.", ClassificacaoFactual.NEUTRALIDADE, 0.94),
+        ("Documento de teste.", ClassificacaoFactual.SUSTENTACAO, 0.62),
+    ]:
+        resultado = verificador.verificar("A resposta contém uma afirmação não confirmada.", [evidencia(texto)])
+        item = resultado.afirmacoes[0]
+        assert not resultado.aprovado and item.classificacao == ClassificacaoFactual.NEUTRALIDADE
+        assert item.melhor_comparacao_sem_sustentacao.classificacao == classe
+        assert item.melhor_comparacao_sem_sustentacao.confianca == esperada
+        assert item.limiar_de_verificacao == 0.75
+
+
+@pytest.mark.parametrize(("candidata", "parcial"), [
+    ("A bula contém um aviso. O documento foi revisado.", True),
+    ("A bula não contém um aviso. O documento foi revisado.", False),
+])
+def test_reformulacao_so_reavalia_afirmacao_ja_sustentada(candidata, parcial):
+    class InferenciaContabilizada(InferenciaDeterministica):
+        def __init__(self):
+            self.hipoteses = []
+
+        def classificar(self, premissa, hipotese):
+            self.hipoteses.append(hipotese)
+            return super().classificar(premissa, hipotese)
+
+    nli = InferenciaContabilizada()
+    trecho = evidencia("A bula contém um aviso.").model_copy(update={"referencia": "FAISS | medicamento=quetiapina"})
+    resultado = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=trecho.origem, evidencias=[trecho],
+    )
+
+    class AgenteComResposta:
+        def invoke(self, entrada, config):
+            return {"messages": [
+                ToolMessage(content=resultado.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="faiss"),
+                AIMessage(content=candidata),
+            ]}
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteComResposta(),
+        verificador_factual=VerificadorFactualPorInferencia(nli),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    resposta = fluxo.conversar("perfil", "sessao", "1", "Use a ferramenta buscar_trechos_de_bulas sobre quetiapina.")
+    if parcial:
+        assert resposta.startswith("A bula contém um aviso.")
+        assert "demais afirmações não tiveram sustentação" in resposta
+        assert nli.hipoteses.count("A bula contém um aviso.") == 2
+    else:
+        assert "contradicao" in resposta
+        assert len(nli.hipoteses) == 2
+
+
+def test_resposta_a_pedido_de_bula_atribui_sustentacao_sqlite_ao_catalogo():
+    import json
+
+    texto = "O registro sintético descreve etoricoxibe e varfarina."
+    dado = EvidenciaDocumental(
+        identificador="registro", referencia="SQLite | consulta autorizada",
+        trecho_ou_dado=json.dumps({"medicamento_origem": "etoricoxibe", "medicamento_destino": "varfarina"}),
+        origem=OrigemDaEvidencia.CATALOGO_SQLITE,
+    )
+    resultado = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=dado.origem, evidencias=[dado],
+    )
+
+    class AgenteSoCatalogo:
+        def invoke(self, entrada, config):
+            return {"messages": [
+                ToolMessage(content=resultado.model_dump_json(), name="consultar_dados_estruturados_de_medicamentos", tool_call_id="sql"),
+                AIMessage(content="Segundo a bula, " + texto.lower()),
+            ]}
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteSoCatalogo(),
+        verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    resposta = fluxo.conversar("perfil", "sessao", "1",
+        "Tenho alergia a dipirona. O que diz a bula sobre interação de etoricoxibe com varfarina?")
+    assert resposta.startswith("Fonte da resposta: Catálogo estruturado (SQLite).")
+    assert "Nenhum trecho direto de bula sustentou a resposta." in resposta
+    assert "Segundo a bula" not in resposta
+
+
 def test_fonte_indisponivel_impede_aprovacao_mesmo_com_outra_fonte():
     class AgenteComFalhaDeFonte(AgenteComEvidencia):
         def invoke(self, entrada, config):
