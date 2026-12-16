@@ -11,7 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from langchain.agents.middleware import ModelRequest, ModelResponse, ToolCallRequest, wrap_model_call, wrap_tool_call
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
 from fonte.configuracao.contratos_de_dominio import DiagnosticoDaConsulta
 from fonte.ferramentas.ferramenta_api_externa import traduzir_medicamento_para_openfda
@@ -26,6 +26,7 @@ _REGRAS = {"consultar_protocolo_clinico_interno", "verificar_contraindicacao_bas
 @dataclass
 class ConsultasDocumentaisDoTurno:
     consulta_faiss: str = ""
+    consulta_sqlite: str = ""
     pares: tuple[tuple[str, str], ...] = ()
     par_do_perfil: bool = False
     consultas: set[tuple[str, ...]] = field(default_factory=set)
@@ -38,6 +39,21 @@ class ConsultasDocumentaisDoTurno:
 consulta_documental_ativa: ContextVar[ConsultasDocumentaisDoTurno | None] = ContextVar(
     "consulta_documental_ativa", default=None,
 )
+
+
+def solicitou_catalogo_sqlite(consulta: str) -> bool:
+    """Identifica um pedido de consulta à fonte estruturada."""
+    normalizada = _normalizar_nome_exato(consulta)
+    if re.search(r"\b(?:openfda|faiss|protocolo clinico interno)\b", normalizada) or re.search(
+        r"\b(?:consultar_bula_openfda|buscar_trechos_de_bulas|consultar_protocolo_clinico_interno)\b",
+        consulta, re.I,
+    ):
+        return False
+    return bool(re.search(
+        r"\b(?:(?:no|do|pelo|em) (?:banco(?: de dados)?(?: sqlite)?|sqlite)|"
+        r"(?:na|da|pela) tabela do banco)\b",
+        normalizada,
+    ) or re.search(r"\bconsultar_dados_estruturados_de_medicamentos\b", consulta, re.I))
 
 
 def _argumentos_para_par(ferramenta: str, a: str, b: str) -> dict[str, str]:
@@ -79,7 +95,9 @@ def programar_consultas_documentais(request: ModelRequest, handler: Any) -> Mode
     chamadas: list[tuple[str, dict[str, str]]] = []
     if rodada.rodada_inicial:
         rodada.rodada_inicial = False
-        if rodada.consulta_faiss and _FAISS in ferramentas:
+        if rodada.consulta_sqlite and _SQL in ferramentas:
+            chamadas = [(_SQL, {"pergunta": rodada.consulta_sqlite})]
+        elif rodada.consulta_faiss and _FAISS in ferramentas:
             chamadas = [(_FAISS, {"consulta": rodada.consulta_faiss})]
         elif rodada.par_do_perfil and len(rodada.pares) == 1:
             a, b = rodada.pares[0]
@@ -99,6 +117,19 @@ def programar_consultas_documentais(request: ModelRequest, handler: Any) -> Mode
             a, b = rodada.pares[0]
             chamadas = [(_OPENFDA, _argumentos_para_par(_OPENFDA, x, y)) for x, y in ((a, b), (b, a))]
     if not chamadas:
+        if rodada.consulta_sqlite:
+            instrucoes = (
+                "Responda com uma afirmação independente por frase. Repita o sujeito ao separar "
+                "efeitos diferentes e mantenha as condições, ressalvas e negações em cada frase. "
+                "Use exclusivamente os campos retornados pelo catálogo SQLite."
+            )
+            mensagem_sistema = request.system_message or SystemMessage(content="")
+            request = request.override(
+                system_message=mensagem_sistema.model_copy(
+                    update={"content": [*mensagem_sistema.content_blocks, {"type": "text", "text": instrucoes}]},
+                ),
+                tools=[tool for tool in request.tools if getattr(tool, "name", None) == _SQL],
+            )
         return handler(request)
     tool_calls = [{"name": nome, "args": args, "id": uuid4().hex} for nome, args in chamadas]
     if rodada.fallback_pendente:
@@ -121,7 +152,17 @@ def limitar_consultas_documentais(request: ToolCallRequest, handler: Any) -> Too
     if rodada is None or nome not in {_FAISS, _SQL, _OPENFDA} | _REGRAS or request.tool is None:
         return handler(request)
 
-    if nome == _FAISS and rodada.consulta_faiss:
+    if rodada.consulta_sqlite:
+        if nome != _SQL:
+            return _chamada_sem_execucao(
+                request, DiagnosticoDaConsulta.FORA_DO_ESCOPO, "O turno solicitou exclusivamente a fonte SQLite.",
+            )
+        args = {"pergunta": rodada.consulta_sqlite}
+        if len(rodada.pares) == 1:
+            args.update(_argumentos_para_par(_SQL, *rodada.pares[0]))
+            args["pergunta"] = rodada.consulta_sqlite
+        chave = (nome, rodada.consulta_sqlite)
+    elif nome == _FAISS and rodada.consulta_faiss:
         args = {**chamada["args"], "consulta": rodada.consulta_faiss}
         chave = (nome, rodada.consulta_faiss)
     elif rodada.pares:

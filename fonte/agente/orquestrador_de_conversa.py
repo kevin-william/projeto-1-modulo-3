@@ -11,7 +11,10 @@ from typing import Any, Literal
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
-from fonte.agente.consultas_documentais_do_turno import ConsultasDocumentaisDoTurno, consulta_documental_ativa
+from fonte.agente.consultas_documentais_do_turno import (
+    ConsultasDocumentaisDoTurno, consulta_documental_ativa, solicitou_catalogo_sqlite,
+)
+from fonte.agente.respostas_documentais import redigir_interacao_do_catalogo
 from fonte.cache.cache_analises_verificadas import (
     AnaliseDocumentalVerificada,
     RepositorioDeAnalisesVerificadasSqlite,
@@ -27,6 +30,7 @@ from fonte.configuracao.contratos_de_dominio import (
     EstadoDaLeituraDePerfil,
     EstadoDeInformacaoDeclarada,
     EvidenciaDocumental,
+    IntencaoDaConsulta,
     MedicamentoDeclaradoDoPerfil,
     OrigemDaEvidencia,
     MensagemDaConversa,
@@ -553,8 +557,13 @@ class OrquestradorDeConversa:
             )
             try:
                 interacao = extrair_interacao_explicita(consulta)
+                consulta_sqlite = consulta if solicitou_catalogo_sqlite(consulta) else ""
+                if (consulta_sqlite and not interacao and len(entidades.medicamentos) == 2
+                        and entidades.intencao == IntencaoDaConsulta.INTERACAO_MEDICAMENTOSA):
+                    interacao = tuple(entidades.medicamentos)
                 rodada = ConsultasDocumentaisDoTurno(
                     consulta_faiss=consulta if re.search(r"\bbuscar_trechos_de_bulas\b", consulta, re.I) else "",
+                    consulta_sqlite=consulta_sqlite,
                     pares=tuple(pares_do_perfil or ([interacao] if interacao else [])),
                     par_do_perfil=pares_do_perfil is not None,
                 )
@@ -779,6 +788,7 @@ class OrquestradorDeConversa:
             "consultar_protocolo_clinico_interno",
         }
         consulta_normalizada = normalizar_consulta_de_bula(consulta_original)
+        sqlite_explicito = solicitou_catalogo_sqlite(consulta_original)
         pedido = next(
             (nomes for parte in re.split(r"[?!.,;]", consulta_original)
              if (nomes := extrair_nomes_solicitados(parte)) is not None),
@@ -790,6 +800,14 @@ class OrquestradorDeConversa:
         ):
             pedido = consulta_normalizada.split(" e ")
         interacao = extrair_interacao_explicita(consulta_original)
+        if sqlite_explicito:
+            entidades_sqlite = self.reconhecedor.reconhecer(consulta_original)
+            nomes_sqlite = entidades_sqlite.medicamentos
+            if nomes_sqlite:
+                pedido = nomes_sqlite
+            if (not interacao and len(nomes_sqlite) == 2
+                    and entidades_sqlite.intencao == IntencaoDaConsulta.INTERACAO_MEDICAMENTOSA):
+                interacao = tuple(nomes_sqlite)
         nomes_pedidos = {interacao[0]} if interacao else set(pedido or ())
         gerais = {"sangramento", "interacao", "interacoes", "alergia", "dor", "febre"}
         ausencia_faiss = None
@@ -800,6 +818,10 @@ class OrquestradorDeConversa:
                 resultado = ResultadoDeConsultaDeFonte.model_validate_json(mensagem.content)
             except (ValueError, TypeError):
                 continue
+            if sqlite_explicito and resultado.origem != OrigemDaEvidencia.CATALOGO_SQLITE:
+                if resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS:
+                    evidencias.extend(resultado.evidencias)
+                continue
             if resultado.estado == EstadoDaConsulta.INDISPONIVEL:
                 return "Limitação: uma fonte consultada está indisponível.", False, "", []
             if (resultado.estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
@@ -808,6 +830,8 @@ class OrquestradorDeConversa:
             if resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS:
                 evidencias.extend(resultado.evidencias)
         recuperadas = evidencias
+        if sqlite_explicito:
+            evidencias = [item for item in evidencias if item.origem == OrigemDaEvidencia.CATALOGO_SQLITE]
         if pares_do_perfil is not None:
             evidencias = [
                 item for item in evidencias if evidencia_corresponde_a_interacao(item, pares_do_perfil)
@@ -883,6 +907,9 @@ class OrquestradorDeConversa:
             if "mais de uma bula" in ausencia_faiss.mensagem_de_diagnostico.casefold():
                 return "Limitação: o nome corresponde a mais de uma bula no índice. Não foi possível determinar qual produto consultar; peça orientação sobre a identificação.", False, "", []
             return "Limitação: não foi encontrada bula pertinente no índice configurado para a consulta. Confira o nome ou consulte outra fonte.", False, "", []
+        # O simulador pode devolver a própria linha JSON para inspeção.
+        if sqlite_explicito and interacao and not resposta.lstrip().startswith("{"):
+            resposta = redigir_interacao_do_catalogo(evidencias) or resposta
         texto_final, aprovado, origem = self._verificar_resposta_com_evidencias(
             resposta, evidencias, identificador_do_perfil=identificador_do_perfil,
             pediu_bula=bool(re.search(r"\bbulas?\b|buscar_trechos_de_bulas", consulta_original, re.I)),
