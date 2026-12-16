@@ -21,6 +21,7 @@ from fonte.cache.manifesto_indice_faiss import (
     validar_manifesto_faiss,
 )
 from fonte.configuracao.contratos_de_dominio import (
+    DiagnosticoDaConsulta,
     EstadoDaConsulta,
     EvidenciaDocumental,
     OrigemDaEvidencia,
@@ -354,8 +355,12 @@ class BuscadorVetorialFaiss:
             trecho = self._trechos[int(posicao)]
             if nomes_permitidos and _normalizar_nome_exato(trecho["medicamento_normalizado"]) not in nomes_permitidos:
                 continue
-            if termo_no_trecho and not re.search(r"(?<!\w)" + re.escape(termo_no_trecho) + r"(?!\w)", _normalizar_nome_exato(trecho["texto"])):
-                continue
+            if termo_no_trecho:
+                base = _base_monocomponente(termo_no_trecho)
+                termos = {termo_no_trecho, base} if base else {termo_no_trecho}
+                normalizado = _normalizar_nome_exato(trecho["texto"])
+                if not any(re.search(r"(?<!\w)" + re.escape(termo) + r"(?!\w)", normalizado) for termo in termos):
+                    continue
             resultados.append((valor_pontuacao, trecho))
             if len(resultados) >= quantidade_de_resultados:
                 break
@@ -373,19 +378,48 @@ class BuscadorVetorialFaiss:
         self, consulta: str, consulta_original: str, quantidade_de_resultados: int = 4,
     ) -> ResultadoDeConsultaDeFonte:
         nomes, nao_resolvido = self._escopo_da_consulta(consulta_original)
+        interacao = extrair_interacao_explicita(consulta_original)
+        if interacao and nao_resolvido:
+            nomes = self._resolver_nome_solicitado(interacao[1])
+            if nomes:
+                interacao = (interacao[1], interacao[0])
+                nao_resolvido = False
         if nao_resolvido:
+            pedido = [interacao[0], interacao[1]] if interacao else extrair_nomes_solicitados(consulta_original)
+            texto = normalizar_consulta_de_bula(consulta_original)
+            medicamento_explicito = (pedido and all(_base_monocomponente(nome) for nome in pedido)) or (
+                pedido is None and _base_monocomponente(texto) is not None
+            )
             return ResultadoDeConsultaDeFonte(
                 estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=self._origem,
+                codigo_de_diagnostico=(
+                    DiagnosticoDaConsulta.MEDICAMENTO_AUSENTE if medicamento_explicito
+                    else DiagnosticoDaConsulta.ESCOPO_NAO_RESOLVIDO
+                ),
                 mensagem_de_diagnostico="Não foi possível identificar com segurança o medicamento solicitado no índice. Confira o nome ou esclareça a consulta.",
             )
-        interacao = extrair_interacao_explicita(consulta_original)
+        if consulta == consulta_original and not interacao and _NOMES_DE_FERRAMENTAS.search(consulta):
+            pedido = extrair_nomes_solicitados(consulta)
+            if pedido and len(pedido) == 1 and nomes == self._resolver_nome_solicitado(pedido[0]):
+                # A instrução para chamar a ferramenta define o escopo, não o tema do ranking.
+                consulta = pedido[0]
         itens = self.buscar_trechos_com_pontuacao(consulta, quantidade_de_resultados, nomes_permitidos=nomes or None,
                                                   termo_no_trecho=interacao[1] if interacao else None)
+        if not itens and interacao:
+            nomes_do_outro = self._resolver_nome_solicitado(interacao[1])
+            if nomes_do_outro:
+                itens = self.buscar_trechos_com_pontuacao(
+                    consulta, quantidade_de_resultados, nomes_permitidos=nomes_do_outro, termo_no_trecho=interacao[0],
+                )
         if not itens:
             return ResultadoDeConsultaDeFonte(
                 estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
                 origem=self._origem,
                 evidencias=[],
+                codigo_de_diagnostico=(
+                    DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR if interacao
+                    else DiagnosticoDaConsulta.SEM_TRECHO_PERTINENTE
+                ),
                 mensagem_de_diagnostico=(
                     f"Nenhum trecho pertinente foi encontrado no índice ({self._modo_do_indice})."
                 ),

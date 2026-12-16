@@ -25,6 +25,16 @@ class EstadoDaConsulta(str, Enum):
     INDISPONIVEL = "indisponivel"
 
 
+class DiagnosticoDaConsulta(str, Enum):
+    ESCOPO_NAO_RESOLVIDO = "escopo_nao_resolvido"
+    MEDICAMENTO_AUSENTE = "medicamento_ausente"
+    SEM_TRECHO_PERTINENTE = "sem_trecho_pertinente"
+    SEM_TRECHO_DO_PAR = "sem_trecho_do_par"
+    CONSULTA_REUTILIZADA = "consulta_reutilizada"
+    LIMITE_DE_CONSULTAS = "limite_de_consultas"
+    FORA_DO_ESCOPO = "fora_do_escopo"
+
+
 class NivelDeGravidade(str, Enum):
     """Classificacao padronizada de gravidade para interacoes medicamentosas."""
 
@@ -116,6 +126,7 @@ class ResultadoDeConsultaDeFonte(BaseModel):
     origem: OrigemDaEvidencia
     evidencias: list[EvidenciaDocumental] = Field(default_factory=list)
     mensagem_de_diagnostico: str = ""
+    codigo_de_diagnostico: DiagnosticoDaConsulta | None = None
 
 
 class RegistroDeInteracaoMedicamentosa(BaseModel):

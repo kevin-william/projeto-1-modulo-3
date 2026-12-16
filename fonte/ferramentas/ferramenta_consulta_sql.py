@@ -15,6 +15,7 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from fonte.configuracao.contratos_de_dominio import (
+    DiagnosticoDaConsulta,
     EstadoDaConsulta,
     EvidenciaDocumental,
     NivelDeGravidade,
@@ -309,14 +310,30 @@ class ConsultorSqlSeguroEmSqlite:
         )
         return self.executar_consulta_sql_autorizada(consulta_sql, parametros)
 
+    def consultar_interacao(self, medicamento: str, outro_medicamento: str) -> ResultadoDeConsultaDeFonte:
+        consulta, parametros = montar_consulta_parametrizada(FiltrosDaConsultaEstruturada(
+            tabela="interacoes_registradas", medicamento=medicamento, outro_medicamento=outro_medicamento,
+        ))
+        resultado = self.executar_consulta_sql_autorizada(consulta, parametros)
+        if resultado.estado == EstadoDaConsulta.AUSENCIA_DE_DADOS:
+            resultado.codigo_de_diagnostico = DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR
+        return resultado
+
 
 def construir_ferramenta_consulta_sql(consultor: ConsultorSqlSeguro) -> BaseTool:
     """Constroi ferramenta `@tool` ligada ao consultor SQL recebido por parametro."""
 
     @tool
-    def consultar_dados_estruturados_de_medicamentos(pergunta: str) -> str:
+    def consultar_dados_estruturados_de_medicamentos(
+        pergunta: str, medicamento: str | None = None, outro_medicamento: str | None = None,
+    ) -> str:
         """[Text-to-Query] Consulta dados estruturados de medicamentos e interacoes no SQLite."""
-        resultado = consultor.consultar_dados_estruturados(pergunta)
+        consultar_par = getattr(consultor, "consultar_interacao", None)
+        resultado = (
+            consultar_par(medicamento, outro_medicamento)
+            if medicamento and outro_medicamento and callable(consultar_par)
+            else consultor.consultar_dados_estruturados(pergunta)
+        )
         return resultado.model_dump_json()
 
     return consultar_dados_estruturados_de_medicamentos

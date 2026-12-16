@@ -331,6 +331,8 @@ def test_pytest_exclui_faiss_integral_por_padrao_e_seleciona_por_marcador() -> N
 def test_busca_respeita_produto_e_nao_converte_marca_em_principio_ativo(monkeypatch, tmp_path) -> None:
     from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 
+    consultas_vetorizadas = []
+
     class Indice:
         ntotal = 6
         def search(self, vetor, quantidade):
@@ -339,7 +341,8 @@ def test_busca_respeita_produto_e_nao_converte_marca_em_principio_ativo(monkeypa
                     np.array([[0, 4, 1, 5, 2, 3]])[:, :quantidade])
 
     class Vetorizador:
-        def embed_query(self, _consulta):
+        def embed_query(self, consulta):
+            consultas_vetorizadas.append(consulta)
             return [0.0] * 1024
 
     trechos = [
@@ -365,6 +368,7 @@ def test_busca_respeita_produto_e_nao_converte_marca_em_principio_ativo(monkeypa
     assert "id_bula=bula-1" in dipirona.evidencias[0].referencia
     assert "id_bula=bula-2" in dipirona.evidencias[1].referencia
     quetiapina = buscador.buscar_trechos("use a ferramenta para buscar_trechos_de_bulas sobre quetiapina")
+    assert consultas_vetorizadas[-1] == "quetiapina"
     assert quetiapina.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
     assert ["produto F"] == [e.trecho_ou_dado for e in quetiapina.evidencias]
     assert "medicamento=hemifumarato de quetiapina" in quetiapina.evidencias[0].referencia

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 import httpx
 from langchain_core.tools import BaseTool, tool
 
 from fonte.configuracao.contratos_de_dominio import (
+    DiagnosticoDaConsulta,
     EstadoDaConsulta,
     EvidenciaDocumental,
     OrigemDaEvidencia,
@@ -84,15 +86,26 @@ def traduzir_medicamento_para_openfda(nome_do_medicamento: str) -> str:
     return MAPEAMENTO_PARA_TERMO_OPENFDA.get(normalizado, normalizado)
 
 
-def extrair_secao_relevante_da_bula(registro: dict[str, Any]) -> tuple[str, str]:
+def extrair_secao_relevante_da_bula(
+    registro: dict[str, Any], outro_termo: str | None = None,
+) -> tuple[str, str]:
     """Extrai o nome da secao prioritaria e o primeiro trecho textual da resposta openFDA."""
-    for secao in SECOES_PRIORITARIAS_OPENFDA:
+    secoes = SECOES_PRIORITARIAS_OPENFDA
+    if outro_termo:
+        secoes = ("drug_interactions", "contraindications", "warnings_and_cautions", "warnings", "boxed_warning")
+    for secao in secoes:
         conteudo = registro.get(secao)
         if conteudo is None:
             continue
         if not isinstance(conteudo, list) or any(not isinstance(item, str) for item in conteudo):
             raise ValueError("Secao da bula em formato inesperado.")
         texto = " ".join(item.strip() for item in conteudo if item.strip())
+        if outro_termo:
+            mencao = re.search(r"(?<!\w)" + re.escape(outro_termo) + r"(?!\w)", texto, re.I)
+            if mencao:
+                inicio = max(0, mencao.start() - 250)
+                return secao, texto[inicio : max(inicio + 700, mencao.end())].strip()
+            continue
         if texto:
             return secao, texto[:700]
     return "indisponivel", ""
@@ -142,7 +155,7 @@ class ClienteOpenFdaDrugLabel:
         )
 
     def _interpretar_resposta_http(
-        self, resposta: httpx.Response, termo_em_ingles: str
+        self, resposta: httpx.Response, termo_em_ingles: str, outro_termo: str | None = None,
     ) -> ResultadoDeConsultaDeFonte:
         if resposta.status_code == 404:
             return ResultadoDeConsultaDeFonte(
@@ -204,7 +217,7 @@ class ClienteOpenFdaDrugLabel:
         identificador = str(primeiro.get("id") or primeiro.get("set_id") or "sem-id")
         data_da_bula = str(primeiro.get("effective_time") or "data-nao-informada")
         try:
-            secao, trecho = extrair_secao_relevante_da_bula(primeiro)
+            secao, trecho = extrair_secao_relevante_da_bula(primeiro, outro_termo)
         except ValueError:
             return ResultadoDeConsultaDeFonte(
                 estado=EstadoDaConsulta.INDISPONIVEL,
@@ -216,8 +229,10 @@ class ClienteOpenFdaDrugLabel:
                 estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
                 origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
                 evidencias=[],
+                codigo_de_diagnostico=DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR if outro_termo else None,
                 mensagem_de_diagnostico=(
-                    f"Registro '{identificador}' encontrado na openFDA sem secoes clinicas preenchidas."
+                    "Rótulo encontrado sem trecho específico para o par." if outro_termo
+                    else f"Registro '{identificador}' encontrado na openFDA sem secoes clinicas preenchidas."
                 ),
             )
 
@@ -249,6 +264,12 @@ class ClienteOpenFdaDrugLabel:
 
     def consultar_bula(self, nome_do_medicamento: str) -> ResultadoDeConsultaDeFonte:
         """Consulta apenas o nome do medicamento na openFDA Drug Label."""
+        return self._consultar(nome_do_medicamento)
+
+    def consultar_interacao(self, medicamento: str, outro_medicamento: str) -> ResultadoDeConsultaDeFonte:
+        return self._consultar(medicamento, traduzir_medicamento_para_openfda(outro_medicamento))
+
+    def _consultar(self, nome_do_medicamento: str, outro_termo: str | None = None) -> ResultadoDeConsultaDeFonte:
         termo = traduzir_medicamento_para_openfda(nome_do_medicamento)
         if not termo:
             return ResultadoDeConsultaDeFonte(
@@ -257,7 +278,16 @@ class ClienteOpenFdaDrugLabel:
                 mensagem_de_diagnostico="Nome do medicamento nao informado.",
             )
         if self._modo_de_execucao == "simulado":
-            return self._consultar_simulado(termo)
+            resultado = self._consultar_simulado(termo)
+            if not outro_termo or any(
+                re.search(r"(?<!\w)" + re.escape(outro_termo) + r"(?!\w)", item.trecho_ou_dado, re.I)
+                for item in resultado.evidencias
+            ):
+                return resultado
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+                codigo_de_diagnostico=DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR,
+            )
 
         parametros = {
             "search": f'openfda.generic_name:"{termo}"+openfda.substance_name:"{termo}"',
@@ -282,16 +312,20 @@ class ClienteOpenFdaDrugLabel:
             if self._cliente_http is None:
                 cliente.close()
 
-        return self._interpretar_resposta_http(resposta, termo)
+        return self._interpretar_resposta_http(resposta, termo, outro_termo)
 
 
 def construir_ferramenta_openfda(cliente: ClienteApiExternaDeBulas) -> BaseTool:
     """Constroi a ferramenta `@tool` ligada ao cliente de API externa recebido por parametro."""
 
     @tool
-    def consultar_bula_openfda(nome_do_medicamento: str) -> str:
+    def consultar_bula_openfda(nome_do_medicamento: str, outro_medicamento: str | None = None) -> str:
         """[API Externa] Consulta advertencias, contraindicacoes e interacoes na openFDA Drug Label."""
-        resultado = cliente.consultar_bula(nome_do_medicamento)
+        consultar_par = getattr(cliente, "consultar_interacao", None)
+        resultado = (
+            consultar_par(nome_do_medicamento, outro_medicamento) if outro_medicamento and callable(consultar_par)
+            else cliente.consultar_bula(nome_do_medicamento)
+        )
         return resultado.model_dump_json()
 
     return consultar_bula_openfda

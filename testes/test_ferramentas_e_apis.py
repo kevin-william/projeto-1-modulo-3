@@ -147,6 +147,29 @@ def test_cliente_openfda_preserva_fonte_via_mock_transport() -> None:
     assert "boxed_warning" in resultado.evidencias[0].referencia
 
 
+def test_openfda_busca_secao_do_par_sem_trocar_a_secao_de_advertencias():
+    def responder(requisicao):
+        assert 'generic_name:"quetiapine"' in requisicao.url.params["search"]
+        return httpx.Response(200, json={"results": [{
+            "id": "bula-sintetica",
+            "boxed_warning": ["Advertência individual do rótulo."],
+            "drug_interactions": ["Contexto de teste. " * 80 + "Escitalopram é citado nesta seção sintética."],
+        }]})
+
+    with httpx.Client(transport=httpx.MockTransport(responder)) as http:
+        cliente = ClienteOpenFdaDrugLabel("real", cliente_http=http)
+        ferramenta = construir_ferramenta_openfda(cliente)
+        do_par = ResultadoDeConsultaDeFonte.model_validate_json(ferramenta.invoke({
+            "nome_do_medicamento": "hemifumarato de quetiapina",
+            "outro_medicamento": "oxalato de escitalopram",
+        }))
+        assert do_par.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+        assert "secao=drug_interactions" in do_par.evidencias[0].referencia
+        assert "Escitalopram é citado" in do_par.evidencias[0].trecho_ou_dado
+        assert "secao=boxed_warning" in cliente.consultar_bula("quetiapina").evidencias[0].referencia
+        assert cliente.consultar_interacao("quetiapina", "varfarina").codigo_de_diagnostico == "sem_trecho_do_par"
+
+
 @pytest.mark.unitario
 @pytest.mark.parametrize(
     ("resposta_ou_erro", "estado_esperado"),
