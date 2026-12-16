@@ -558,6 +558,117 @@ def test_resposta_a_pedido_de_bula_atribui_sustentacao_sqlite_ao_catalogo():
     assert "Segundo a bula" not in resposta
 
 
+def test_pedido_explicito_ao_sqlite_exclui_protocolo_e_separa_os_efeitos():
+    import json
+    from langchain_core.tools import tool
+    from fonte.adaptadores import AdaptadorModeloSimulado
+    from fonte.agente.construtor_do_agente import construir_agente_react
+
+    chamadas = []
+    registro = {
+        "medicamento_origem": "varfarina", "medicamento_destino": "ibuprofeno",
+        "nivel_de_gravidade": "grave",
+        "resumo_clinico": "O uso concomitante de varfarina com ibuprofeno aumenta "
+                          "o risco de sangramento e potencializa o efeito anticoagulante.",
+    }
+
+    @tool
+    def consultar_dados_estruturados_de_medicamentos(
+        pergunta: str, medicamento: str | None = None, outro_medicamento: str | None = None,
+    ) -> str:
+        """Consulta o cadastro sintético de interações."""
+        assert {medicamento, outro_medicamento} == {"varfarina", "ibuprofeno"}
+        chamadas.append("sqlite")
+        dado = EvidenciaDocumental(
+            identificador="linha-sql", referencia="SQLite", trecho_ou_dado=json.dumps(registro),
+            origem=OrigemDaEvidencia.CATALOGO_SQLITE,
+        )
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=dado.origem, evidencias=[dado],
+        ).model_dump_json()
+
+    @tool
+    def consultar_protocolo_clinico_interno(medicamento_origem: str, medicamento_destino: str) -> str:
+        """Consulta a regra interna, fora do escopo deste teste."""
+        pytest.fail("Pedido exclusivo de SQLite abriu outra fonte.")
+
+    class ModeloQueTentaOutraFonte(AdaptadorModeloSimulado):
+        def _gerar_mensagem(self, mensagens, **opcoes):
+            if not any(getattr(m, "tool_call_id", "") == "fora-do-escopo" for m in mensagens):
+                return AIMessage(content="", tool_calls=[{
+                    "name": "consultar_protocolo_clinico_interno", "id": "fora-do-escopo",
+                    "args": {"medicamento_origem": "varfarina", "medicamento_destino": "ibuprofeno"},
+                }])
+            return AIMessage(content=registro["resumo_clinico"])
+
+    class InferenciaPorFrase(InferenciaDeterministica):
+        def classificar(self, premissa, hipotese):
+            assert json.loads(premissa) == registro
+            assert " e potencializa " not in hipotese
+            chamadas.append(hipotese)
+            return ClassificacaoFactual.SUSTENTACAO, 1.0
+
+    agente = construir_agente_react(
+        ModeloQueTentaOutraFonte(),
+        [consultar_dados_estruturados_de_medicamentos, consultar_protocolo_clinico_interno],
+    )
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), agente,
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaPorFrase()),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    resposta = fluxo.conversar(
+        "perfil", "sessao", "1",
+        "Consulte na tabela do banco a interação registrada entre varfarina e ibuprofeno.",
+    )
+    assert chamadas == [
+        "sqlite",
+        "A interação entre varfarina e ibuprofeno está registrada no banco com gravidade classificada como grave.",
+        "O uso concomitante de varfarina com ibuprofeno aumenta o risco de sangramento.",
+        "O uso concomitante de varfarina com ibuprofeno potencializa o efeito anticoagulante.",
+    ]
+    assert resposta == " ".join(chamadas[1:])
+
+
+@pytest.mark.parametrize("contradicao", [False, True])
+def test_busca_da_buspirona_recorre_a_frase_do_faiss_so_em_neutralidade(contradicao):
+    trecho = "Em um estudo descrito na bula, a buspirona foi avaliada com um segundo medicamento."
+    dado = EvidenciaDocumental(
+        identificador="buspirona-1", referencia="FAISS | medicamento=cloridrato de buspirona",
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+        trecho_ou_dado=f"fim de outra frase. {trecho} Início de uma frase incompleta",
+    )
+    fonte = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=dado.origem, evidencias=[dado],
+    )
+
+    class AgenteComParafrase:
+        def invoke(self, entrada, config):
+            return {"messages": [
+                ToolMessage(content=fonte.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="faiss"),
+                AIMessage(content="A bula lista três interações e recomenda uma dose específica."),
+            ]}
+
+    class InferenciaDeTeste(InferenciaDeterministica):
+        def classificar(self, premissa, hipotese):
+            if contradicao:
+                return ClassificacaoFactual.CONTRADICAO, 1.0
+            return super().classificar(premissa, hipotese)
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteComParafrase(),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeTeste()),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    resposta = fluxo.conversar("perfil", "sessao", "1", "Use a ferramenta buscar_trechos_de_bulas sobre cloridrato de buspirona.")
+    if contradicao:
+        assert "contradicao" in resposta and trecho not in resposta
+    else:
+        assert resposta.startswith(trecho) and "dose específica" not in resposta
+
+
 def test_fonte_indisponivel_impede_aprovacao_mesmo_com_outra_fonte():
     class AgenteComFalhaDeFonte(AgenteComEvidencia):
         def invoke(self, entrada, config):
