@@ -23,6 +23,7 @@ from langgraph.errors import GraphRecursionError
 from pydantic import BaseModel, Field
 
 from fonte.cadeias.modelos_de_prompt import construir_prompt_sistema_ptcf
+from fonte.agente.consultas_documentais_do_turno import limitar_consultas_documentais, programar_consultas_documentais
 from fonte.configuracao.protocolos_de_dominio import (
     BuscadorVetorialDeBulas,
     ClienteApiExternaDeBulas,
@@ -153,6 +154,8 @@ def construir_agente_react(
     middlewares: list[AgentMiddleware[Any, Any]] = [
         ToolErrorMiddleware(on_error=tratar_erro_de_ferramenta),
         ModelCallLimitMiddleware(run_limit=limite_de_chamadas_ao_modelo, exit_behavior="end"),
+        programar_consultas_documentais,
+        limitar_consultas_documentais,
     ]
     if gerenciador_de_janela is not None:
         middlewares.append(construir_middleware_de_poda(gerenciador_de_janela))

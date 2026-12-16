@@ -316,6 +316,68 @@ def test_interacoes_respeitam_escopo_e_inspecao_no_streamlit(tmp_path: Path, cen
         assert all(nome in resposta for nome in nomes)
 
 
+@pytest.mark.integracao_local
+def test_streamlit_busca_interacao_do_perfil_nas_secoes_do_par(tmp_path: Path, monkeypatch) -> None:
+    from fonte.configuracao.contratos_de_dominio import (
+        DiagnosticoDaConsulta, EstadoDaConsulta, OrigemDaEvidencia, ResultadoDeConsultaDeFonte,
+    )
+    from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
+
+    banco = inicializar_banco_de_dados(tmp_path / "interacao-fontes.sqlite3")
+    nomes = ("hemifumarato de quetiapina", "oxalato de escitalopram")
+    with sqlite3.connect(banco) as conexao:
+        conexao.executemany(
+            "INSERT OR IGNORE INTO catalogo_de_medicamentos_para_perfis "
+            "(nome_do_medicamento, origem_do_catalogo) VALUES (?, 'legado_sqlite')",
+            [(nome,) for nome in nomes],
+        )
+    perfil = RepositorioDePerfisSqlite(banco).criar_perfil(
+        "Perfil de teste das fontes", "", "", [(nome, "") for nome in nomes],
+    )
+    afirmacao = "O documento menciona quetiapine e escitalopram."
+    consultas_faiss, requisicoes = [], []
+
+    def buscar(self, consulta, consulta_original, quantidade_de_resultados=4):
+        consultas_faiss.append(consulta_original)
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+            codigo_de_diagnostico=DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR,
+        )
+
+    def responder(requisicao):
+        consulta = requisicao.url.params["search"]
+        termo = "quetiapine" if "quetiapine" in consulta else "escitalopram"
+        requisicoes.append(termo)
+        return httpx.Response(200, json={"results": [{
+            "id": "bula-" + termo,
+            "openfda": {"generic_name": [termo]},
+            "boxed_warning": ["Advertência individual."],
+            "drug_interactions": [afirmacao],
+        }]})
+
+    monkeypatch.setattr("aplicacao_streamlit.BuscadorVetorialFaiss.buscar_trechos_com_escopo", buscar)
+    with httpx.Client(transport=httpx.MockTransport(responder)) as http:
+        monkeypatch.setattr("aplicacao_streamlit.ClienteOpenFdaSimuladoLocal",
+                            lambda: ClienteOpenFdaDrugLabel("real", cliente_http=http))
+        app = criar_app_teste_com_banco(banco)
+        app.session_state["perfil_pendente_de_selecao"] = perfil
+        app.run()
+        app.chat_input[0].set_value("Quais são meus medicamentos cadastrados e há alguma interação entre eles?").run()
+        assert not app.exception
+
+    assert consultas_faiss == [
+        "O que diz a bula sobre interação de hemifumarato de quetiapina com oxalato de escitalopram?"
+    ]
+    assert sorted(requisicoes) == ["escitalopram", "quetiapine"]
+    inspecao = app.session_state["inspecoes_da_visualizacao"][1]
+    assert inspecao.aprovado
+    assert len(inspecao.chamadas_de_ferramentas) == 4
+    assert [c.diagnostico for c in inspecao.chamadas_de_ferramentas].count("sem_trecho_do_par") == 2
+    assert len(inspecao.referencias_citadas) == 2
+    assert all("secao=drug_interactions" in item for item in inspecao.referencias_citadas)
+    assert inspecao.origens_das_evidencias == ["api_externa_openfda"]
+
+
 def test_falha_de_inicializacao_nao_expoe_detalhes_internos(tmp_path: Path) -> None:
     aplicacao = criar_app_teste_com_banco(tmp_path / "inicializacao.sqlite3")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import queue
 import re
@@ -39,6 +40,7 @@ from fonte.configuracao.configuracao_do_sistema import (
     carregar_configuracao_do_sistema,
 )
 from fonte.configuracao.contratos_de_dominio import (
+    DiagnosticoDaConsulta,
     EstadoDaConsulta,
     EstadoDaLeituraDePerfil,
     EvidenciaDocumental,
@@ -202,6 +204,12 @@ class RegistroDeChamadaDeFerramenta:
     origem_da_evidencia: str = ""
     referencias: list[str] = field(default_factory=list)
     justificativa_curta: str = ""
+    diagnostico: str = ""
+    quantidade_recuperada: int = 0
+    quantidade_selecionada: int = 0
+    triagem: list[str] = field(default_factory=list)
+    identificadores_de_evidencias: list[str] = field(default_factory=list)
+    escopo_documental: str = ""
 
 
 @dataclass
@@ -226,6 +234,8 @@ class ObservadorDeTurnoDaInterface:
         self.verificacao_factual_atual: ResultadoDeVerificacaoFactual | None = None
         self.coerencia_logica_atual: ResultadoDeCoerenciaLogica | None = None
         self.fontes_e_referencias_da_verificacao: list[tuple[str, str]] = []
+        self.chaves_das_evidencias_selecionadas: set[str] = set()
+        self.chaves_das_evidencias_fora_do_escopo: set[str] = set()
 
     def reiniciar_turno(self) -> None:
         """Limpa o estado temporário antes de executar uma nova consulta."""
@@ -233,18 +243,34 @@ class ObservadorDeTurnoDaInterface:
         self.verificacao_factual_atual = None
         self.coerencia_logica_atual = None
         self.fontes_e_referencias_da_verificacao = []
+        self.chaves_das_evidencias_selecionadas = set()
+        self.chaves_das_evidencias_fora_do_escopo = set()
 
     def registrar_mensagens(self, mensagens: Sequence[BaseMessage]) -> None:
         """Registra as mensagens produzidas pela invocação do agente."""
         self.mensagens_do_ultimo_turno = list(mensagens)
 
     def registrar_evidencias_da_verificacao(self, evidencias: Sequence[EvidenciaDocumental]) -> None:
+        self.chaves_das_evidencias_selecionadas = {
+            self._chave_da_evidencia(item) for item in evidencias
+        }
         self.fontes_e_referencias_da_verificacao = [
             (item.origem.value, sanitizar_texto_de_evento(
                 item.referencia, self._segredos_a_ocultar, limite_de_caracteres=320,
             ))
             for item in evidencias
         ]
+
+    def registrar_evidencias_fora_do_escopo(self, evidencias: Sequence[EvidenciaDocumental]) -> None:
+        self.chaves_das_evidencias_fora_do_escopo.update(
+            self._chave_da_evidencia(item) for item in evidencias
+        )
+
+    @staticmethod
+    def _chave_da_evidencia(item: EvidenciaDocumental) -> str:
+        return hashlib.sha256(json.dumps([
+            item.origem.value, item.identificador, item.referencia, item.trecho_ou_dado,
+        ]).encode()).hexdigest()
 
     def registrar_verificacao_factual(self, resultado: ResultadoDeVerificacaoFactual) -> None:
         """Registra o resultado emitido pelo verificador factual."""
@@ -294,7 +320,7 @@ class ObservadorDeTurnoDaInterface:
                 identificador = str(getattr(mensagem, "tool_call_id", "") or "")
                 nome_registrado, argumentos_limpos = argumentos_por_identificador.get(
                     identificador,
-                    (str(getattr(mensagem, "name", "") or "ferramenta"), "{}"),
+                    (str(getattr(mensagem, "name", "") or "ferramenta"), "[Argumentos ocultados]"),
                 )
                 conteudo_bruto = (
                     mensagem.content if isinstance(mensagem.content, str) else str(mensagem.content)
@@ -303,6 +329,7 @@ class ObservadorDeTurnoDaInterface:
                     nome=nome_registrado,
                     argumentos_sanitizados=argumentos_limpos,
                     conteudo_bruto=conteudo_bruto,
+                    artefato=mensagem.artifact if isinstance(mensagem, ToolMessage) else None,
                 )
                 chamadas.append(registro)
 
@@ -330,17 +357,23 @@ class ObservadorDeTurnoDaInterface:
         )
 
     def _construir_registro_de_ferramenta(
-        self, nome: str, argumentos_sanitizados: str, conteudo_bruto: str
+        self, nome: str, argumentos_sanitizados: str, conteudo_bruto: str, artefato: Any = None,
     ) -> RegistroDeChamadaDeFerramenta:
         retorno_limpo = "[Conteúdo bruto omitido; consulte o estado e as referências abaixo]"
         try:
             consulta = ResultadoDeConsultaDeFonte.model_validate_json(conteudo_bruto)
         except (ValueError, TypeError):
+            codigo = artefato.get("codigo_de_diagnostico") if isinstance(artefato, dict) else None
+            diagnostico = codigo if isinstance(codigo, str) and codigo in {item.value for item in DiagnosticoDaConsulta} else ""
             return RegistroDeChamadaDeFerramenta(
                 nome=nome,
                 argumentos_sanitizados=argumentos_sanitizados,
                 retorno_sanitizado=retorno_limpo,
-                justificativa_curta=f"Ferramenta `{nome}` executada com retorno auxiliar.",
+                diagnostico=diagnostico,
+                justificativa_curta=(
+                    "Consulta dispensada pelo controle do turno." if diagnostico
+                    else f"Ferramenta `{nome}` executada com retorno auxiliar."
+                ),
             )
 
         referencias = [
@@ -349,6 +382,10 @@ class ObservadorDeTurnoDaInterface:
         ]
         origem = consulta.origem.value
         rotulo_origem = ROTULOS_DE_ORIGEM.get(origem, origem)
+        chaves = [self._chave_da_evidencia(item) for item in consulta.evidencias]
+        selecionadas = [chave in self.chaves_das_evidencias_selecionadas for chave in chaves]
+        diagnostico = consulta.codigo_de_diagnostico
+        escopo = artefato.get("escopo_documental") if isinstance(artefato, dict) else ""
         justificativa = (
             f"Consulta em {rotulo_origem} retornou estado `{consulta.estado.value}` "
             f"com {len(consulta.evidencias)} evidência(s)."
@@ -361,6 +398,21 @@ class ObservadorDeTurnoDaInterface:
             origem_da_evidencia=origem,
             referencias=referencias,
             justificativa_curta=justificativa,
+            diagnostico=diagnostico.value if diagnostico else consulta.estado.value,
+            quantidade_recuperada=len(selecionadas),
+            quantidade_selecionada=sum(selecionadas),
+            identificadores_de_evidencias=[
+                sanitizar_texto_de_evento(item.identificador, self._segredos_a_ocultar, limite_de_caracteres=120)
+                for item in consulta.evidencias
+            ],
+            escopo_documental=escopo if escopo in ("par", "medicamento") else "",
+            triagem=[
+                "enviada ao verificador" if selecionada else (
+                    "fora do escopo solicitado" if chave in self.chaves_das_evidencias_fora_do_escopo
+                    else "não selecionada para a verificação"
+                )
+                for chave, selecionada in zip(chaves, selecionadas)
+            ],
         )
 
     def _descrever_estado_de_verificacao(self, resposta_exibida: str, aprovado: bool) -> str:
@@ -387,6 +439,9 @@ class AgenteObservavel:
         mensagens = resultado.get("messages", []) if isinstance(resultado, dict) else []
         self._observador.registrar_mensagens(mensagens)
         return resultado
+
+    def registrar_evidencias_fora_do_escopo(self, evidencias: Sequence[EvidenciaDocumental]) -> None:
+        self._observador.registrar_evidencias_fora_do_escopo(evidencias)
 
 
 class VerificadorFactualObservavel:
@@ -1039,10 +1094,24 @@ def renderizar_inspecao_do_turno(
             for indice, chamada in enumerate(inspecao.chamadas_de_ferramentas, start=1):
                 st.markdown(f"**{indice}. Ferramenta `{chamada.nome}`**")
                 st.write(f"Justificativa: {chamada.justificativa_curta}")
+                diagnostico = getattr(chamada, "diagnostico", "")
+                if diagnostico:
+                    escopo_documental = getattr(chamada, "escopo_documental", "")
+                    escopo = f" · escopo: {escopo_documental}" if escopo_documental else ""
+                    st.caption(
+                        f"Diagnóstico: {diagnostico}{escopo} · "
+                        f"{chamada.quantidade_recuperada} recuperada(s) · "
+                        f"{chamada.quantidade_selecionada} selecionada(s)"
+                    )
                 st.code(f"Argumentos: {chamada.argumentos_sanitizados}", language="text")
                 st.code(f"Retorno sanitizado: {chamada.retorno_sanitizado}", language="text")
                 if chamada.referencias:
-                    st.write("Referências: " + " | ".join(chamada.referencias))
+                    identificadores = getattr(chamada, "identificadores_de_evidencias", [])
+                    triagens = getattr(chamada, "triagem", [])
+                    for indice_ref, referencia in enumerate(chamada.referencias):
+                        identificador = f" ({identificadores[indice_ref]})" if indice_ref < len(identificadores) else ""
+                        triagem = f" · {triagens[indice_ref]}" if indice_ref < len(triagens) else ""
+                        st.write(f"Referência: {referencia}{identificador}{triagem}")
 
         if inspecao.verificacao_factual is not None:
             st.write(

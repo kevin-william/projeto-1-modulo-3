@@ -395,6 +395,63 @@ def test_agente_unico_executa_tres_fontes_no_mesmo_turno():
     assert any(item.tipo == TipoDeMemoria.EPISODICA for item in memoria.registros)
 
 
+@pytest.mark.parametrize(("medicamento", "encontrado"), [
+    ("cloridrato de buspirona", True), ("quetiapina", True), ("ansitec", False),
+])
+def test_pedido_explicito_faiss_preserva_consulta_e_deduplica_no_grafo(medicamento, encontrado):
+    from langchain_core.tools import tool
+    from fonte.adaptadores import AdaptadorModeloSimulado
+    from fonte.agente.construtor_do_agente import construir_agente_react
+    from aplicacao_streamlit import AgenteObservavel, ObservadorDeTurnoDaInterface, VerificadorFactualObservavel
+
+    chamadas = []
+    texto = "A bula sintética contém uma advertência."
+    metadado = "hemifumarato de quetiapina" if medicamento == "quetiapina" else medicamento
+
+    @tool
+    def buscar_trechos_de_bulas(consulta: str, quantidade_de_resultados: int = 4) -> str:
+        """Retorna trechos sintéticos para verificar o escopo da busca."""
+        chamadas.append(consulta)
+        origem = OrigemDaEvidencia.ACERVO_INTEGRAL
+        return ResultadoDeConsultaDeFonte(
+            origem=origem,
+            estado=EstadoDaConsulta.DADOS_ENCONTRADOS if encontrado else EstadoDaConsulta.AUSENCIA_DE_DADOS,
+            codigo_de_diagnostico=None if encontrado else "medicamento_ausente",
+            evidencias=[EvidenciaDocumental(
+                identificador="trecho", referencia=f"FAISS | medicamento={metadado}", trecho_ou_dado=texto, origem=origem,
+            )] if encontrado else [],
+        ).model_dump_json()
+
+    class ModeloQueRepete(AdaptadorModeloSimulado):
+        def _gerar_mensagem(self, mensagens, **opcoes):
+            if not any(getattr(item, "tool_call_id", "") == "repetida" for item in mensagens):
+                return AIMessage(content="", tool_calls=[{
+                    "name": "buscar_trechos_de_bulas", "args": {"consulta": "outro produto"},
+                    "id": "repetida",
+                }])
+            return AIMessage(content=texto)
+
+    observador = ObservadorDeTurnoDaInterface()
+    agente = construir_agente_react(ModeloQueRepete(), [buscar_trechos_de_bulas])
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), AgenteObservavel(agente, observador),
+        verificador_factual=VerificadorFactualObservavel(
+            VerificadorFactualPorInferencia(InferenciaDeterministica()), observador,
+        ),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    pergunta = f"Use a ferramenta buscar_trechos_de_bulas sobre {medicamento}."
+    resposta = fluxo.conversar("perfil", "sessao", "1", pergunta)
+    assert chamadas == [pergunta]
+    assert (resposta == texto) is encontrado
+    primeira, segunda = observador.consolidar_inspecao(resposta).chamadas_de_ferramentas
+    assert primeira.quantidade_selecionada == int(encontrado)
+    if not encontrado:
+        assert primeira.diagnostico == "medicamento_ausente"
+    assert segunda.diagnostico == "consulta_reutilizada"
+
+
 def test_afirmacoes_mistas_e_ausencia_de_verificador():
     verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())
     resultado = verificador.verificar("O medicamento causa sangramento. O medicamento não causa tontura.", [evidencia("O medicamento causa sangramento."), evidencia("O medicamento causa tontura.")])

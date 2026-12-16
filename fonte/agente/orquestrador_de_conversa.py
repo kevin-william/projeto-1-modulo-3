@@ -11,6 +11,7 @@ from typing import Any, Literal
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
+from fonte.agente.consultas_documentais_do_turno import ConsultasDocumentaisDoTurno, consulta_documental_ativa
 from fonte.cache.cache_analises_verificadas import (
     AnaliseDocumentalVerificada,
     EvidenciaDocumentalCacheada,
@@ -683,10 +684,20 @@ class OrquestradorDeConversa:
                 mensagem_curta="Executando agente e consultando fontes",
             )
             try:
-                resultado = self.agente.invoke(
-                    {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *mensagens]},
-                    config=configuracao,
+                interacao = extrair_interacao_explicita(consulta)
+                rodada = ConsultasDocumentaisDoTurno(
+                    consulta_faiss=consulta if re.search(r"\bbuscar_trechos_de_bulas\b", consulta, re.I) else "",
+                    pares=tuple(pares_do_perfil or ([interacao] if interacao else [])),
+                    par_do_perfil=pares_do_perfil is not None,
                 )
+                token = consulta_documental_ativa.set(rodada)
+                try:
+                    resultado = self.agente.invoke(
+                        {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *mensagens]},
+                        config=configuracao,
+                    )
+                finally:
+                    consulta_documental_ativa.reset(token)
                 resposta_preliminar = resultado["messages"][-1].content
                 if not isinstance(resposta_preliminar, str) or not resposta_preliminar.strip():
                     raise ValueError("O agente nao retornou resposta textual.")
@@ -930,10 +941,12 @@ class OrquestradorDeConversa:
                 ausencia_faiss = resultado
             if resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS:
                 evidencias.extend(resultado.evidencias)
+        recuperadas = evidencias
         if pares_do_perfil is not None:
             evidencias = [
                 item for item in evidencias if _evidencia_corresponde_a_interacao(item, pares_do_perfil)
             ]
+            self._registrar_evidencias_fora_do_escopo(recuperadas, evidencias)
             if not evidencias:
                 return (
                     "Limitação: as fontes consultadas não forneceram evidência específica "
@@ -952,6 +965,7 @@ class OrquestradorDeConversa:
                 _extrair_principio_base_sem_sal(nome) for nome in nomes_pedidos
             } | {traduzir_medicamento_para_openfda(nome) for nome in nomes_pedidos}
             evidencias_filtradas: list[EvidenciaDocumental] = []
+            diagnostico_bula = ""
             for evidencia in evidencias:
                 if interacao and evidencia.origem not in (
                     OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL,
@@ -972,12 +986,17 @@ class OrquestradorDeConversa:
                         evidencias_filtradas.append(evidencia)
                     continue
                 if evidencia.origem in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
+                    if interacao and _evidencia_corresponde_a_interacao(evidencia, [interacao]):
+                        evidencias_filtradas.append(evidencia)
+                        continue
                     marcador = re.search(r"(?:^| \| )medicamento=([^|]+)", evidencia.referencia)
                     nome = _normalizar_nome_exato(marcador.group(1)) if marcador else ""
                     if nome not in nomes_pedidos and _base_monocomponente(nome) not in bases_pedidas:
-                        return "Limitação: a bula recuperada não corresponde ao medicamento solicitado. Confira o nome ou consulte outra fonte.", False, "", []
-                    if interacao and not _menciona_algum_nome(evidencia.trecho_ou_dado, {interacao[1]}):
-                        return "Limitação: o trecho recuperado não menciona os dois medicamentos solicitados.", False, "", []
+                        diagnostico_bula = "Limitação: a bula recuperada não corresponde ao medicamento solicitado. Confira o nome ou consulte outra fonte."
+                        continue
+                    if interacao:
+                        diagnostico_bula = "Limitação: o trecho recuperado não menciona os dois medicamentos solicitados."
+                        continue
                     evidencias_filtradas.append(evidencia)
                     continue
                 texto_fonte = evidencia.referencia + " " + evidencia.trecho_ou_dado
@@ -988,8 +1007,12 @@ class OrquestradorDeConversa:
                 if encontrou_nome:
                     evidencias_filtradas.append(evidencia)
             evidencias = evidencias_filtradas
+            if not evidencias and diagnostico_bula:
+                self._registrar_evidencias_fora_do_escopo(recuperadas, evidencias)
+                return diagnostico_bula, False, "", []
         elif ausencia_faiss is not None:
             evidencias = [item for item in evidencias if item.origem != OrigemDaEvidencia.CATALOGO_SQLITE]
+        self._registrar_evidencias_fora_do_escopo(recuperadas, evidencias)
         if ausencia_faiss is not None and not evidencias:
             if "mais de uma bula" in ausencia_faiss.mensagem_de_diagnostico.casefold():
                 return "Limitação: o nome corresponde a mais de uma bula no índice. Não foi possível determinar qual produto consultar; peça orientação sobre a identificação.", False, "", []
@@ -998,6 +1021,13 @@ class OrquestradorDeConversa:
             resposta, evidencias, identificador_do_perfil=identificador_do_perfil
         )
         return texto_final, aprovado, origem, evidencias
+
+    def _registrar_evidencias_fora_do_escopo(
+        self, recuperadas: list[EvidenciaDocumental], selecionadas: list[EvidenciaDocumental],
+    ) -> None:
+        registrar = getattr(self.agente, "registrar_evidencias_fora_do_escopo", None)
+        if callable(registrar):
+            registrar([item for item in recuperadas if item not in selecionadas])
 
     def _verificar_resposta(self, resposta, mensagens):
         texto, aprovado, origem, _ = self._verificar_resposta_detalhada(resposta, mensagens)
