@@ -117,18 +117,26 @@ def programar_consultas_documentais(request: ModelRequest, handler: Any) -> Mode
             a, b = rodada.pares[0]
             chamadas = [(_OPENFDA, _argumentos_para_par(_OPENFDA, x, y)) for x, y in ((a, b), (b, a))]
     if not chamadas:
-        if rodada.consulta_sqlite:
+        if rodada.consulta_sqlite or rodada.consulta_faiss:
             instrucoes = (
                 "Responda com uma afirmação independente por frase. Repita o sujeito ao separar "
-                "efeitos diferentes e mantenha as condições, ressalvas e negações em cada frase. "
-                "Use exclusivamente os campos retornados pelo catálogo SQLite."
+                "efeitos diferentes e mantenha as condições, ressalvas e negações em cada frase."
             )
+            if rodada.consulta_sqlite:
+                instrucoes += " Use exclusivamente os campos retornados pelo catálogo SQLite."
+            else:
+                instrucoes += (
+                    " Fundamente cada afirmação em um trecho do FAISS. Para uma consulta ampla, "
+                    "escolha uma frase autônoma de um dos trechos e preserve o seu contexto. "
+                    "Evite juntar listas de medicamentos ou extrapolar doses."
+                )
             mensagem_sistema = request.system_message or SystemMessage(content="")
             request = request.override(
                 system_message=mensagem_sistema.model_copy(
                     update={"content": [*mensagem_sistema.content_blocks, {"type": "text", "text": instrucoes}]},
                 ),
-                tools=[tool for tool in request.tools if getattr(tool, "name", None) == _SQL],
+                **({"tools": [tool for tool in request.tools if getattr(tool, "name", None) == _SQL]}
+                   if rodada.consulta_sqlite else {}),
             )
         return handler(request)
     tool_calls = [{"name": nome, "args": args, "id": uuid4().hex} for nome, args in chamadas]

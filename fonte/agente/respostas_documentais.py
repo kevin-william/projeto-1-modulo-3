@@ -3,7 +3,8 @@
 import json
 import re
 
-from fonte.configuracao.contratos_de_dominio import EvidenciaDocumental, NivelDeGravidade
+from fonte.configuracao.contratos_de_dominio import EvidenciaDocumental, NivelDeGravidade, OrigemDaEvidencia
+from fonte.ferramentas.escopo_de_evidencias import _menciona_algum_nome, _termos_para_interacao
 
 
 def redigir_interacao_do_catalogo(evidencias: list[EvidenciaDocumental]) -> str | None:
@@ -35,3 +36,21 @@ def redigir_interacao_do_catalogo(evidencias: list[EvidenciaDocumental]) -> str 
         f"A interação entre {origem} e {destino} está registrada no banco com gravidade classificada como {gravidade}. "
         f"{sujeito} aumenta {primeiro}. {sujeito} potencializa {segundo}."
     )
+
+
+def selecionar_frase_da_bula(
+    evidencias: list[EvidenciaDocumental], medicamento: str,
+) -> str | None:
+    """Seleciona uma frase inteira que menciona o medicamento e preserva o contexto."""
+    termos = _termos_para_interacao(medicamento)
+    for item in evidencias:
+        if item.origem not in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
+            continue
+        texto = " ".join(item.trecho_ou_dado.split())
+        for frase in re.split(r"(?<=[.!?])\s+", texto):
+            if (
+                35 <= len(frase) <= 360 and frase[0].isupper() and frase.endswith(".")
+                and ";" not in frase and _menciona_algum_nome(frase, termos)
+            ):
+                return frase
+    return None

@@ -14,7 +14,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from fonte.agente.consultas_documentais_do_turno import (
     ConsultasDocumentaisDoTurno, consulta_documental_ativa, solicitou_catalogo_sqlite,
 )
-from fonte.agente.respostas_documentais import redigir_interacao_do_catalogo
+from fonte.agente.respostas_documentais import redigir_interacao_do_catalogo, selecionar_frase_da_bula
 from fonte.cache.cache_analises_verificadas import (
     AnaliseDocumentalVerificada,
     RepositorioDeAnalisesVerificadasSqlite,
@@ -721,6 +721,7 @@ class OrquestradorDeConversa:
         identificador_do_perfil: str | None = None,
         pediu_bula: bool = False,
         pode_reformular: bool = False,
+        produto_para_trecho_literal: str | None = None,
     ) -> tuple[str, bool, str]:
         if not self.verificador_factual or not self.validador_de_coerencia:
             return "Limitação: verificação factual e de coerência indisponível.", False, ""
@@ -741,8 +742,10 @@ class OrquestradorDeConversa:
                     item.afirmacao for item in factual.afirmacoes
                     if item.classificacao == ClassificacaoFactual.SUSTENTACAO
                 ]
-                if sustentadas:
-                    tentativa = " ".join(sustentadas)
+                tentativa = " ".join(sustentadas)
+                if not tentativa and produto_para_trecho_literal:
+                    tentativa = selecionar_frase_da_bula(evidencias, produto_para_trecho_literal)
+                if tentativa and tentativa != resposta:
                     factual = self._executar_verificador_factual(
                         tentativa, evidencias, identificador_do_perfil=identificador_do_perfil
                     )
@@ -910,10 +913,16 @@ class OrquestradorDeConversa:
         # O simulador pode devolver a própria linha JSON para inspeção.
         if sqlite_explicito and interacao and not resposta.lstrip().startswith("{"):
             resposta = redigir_interacao_do_catalogo(evidencias) or resposta
+        produto_para_trecho_literal = None
+        if not interacao and len(nomes_pedidos) == 1 and re.search(
+            r"\bbuscar_trechos_de_bulas\b", consulta_original, re.I,
+        ):
+            produto_para_trecho_literal = next(iter(nomes_pedidos))
         texto_final, aprovado, origem = self._verificar_resposta_com_evidencias(
             resposta, evidencias, identificador_do_perfil=identificador_do_perfil,
             pediu_bula=bool(re.search(r"\bbulas?\b|buscar_trechos_de_bulas", consulta_original, re.I)),
             pode_reformular=not interacao and len(nomes_pedidos) == 1,
+            produto_para_trecho_literal=produto_para_trecho_literal,
         )
         return texto_final, aprovado, origem, evidencias
 
