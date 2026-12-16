@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from fonte.configuracao.contratos_de_dominio import (
     EntidadesExtraidasDaConsulta,
@@ -21,22 +21,18 @@ from fonte.configuracao.contratos_de_dominio import (
 )
 from fonte.ferramentas.ferramentas_fixas import normalizar_texto_de_medicamento
 from fonte.memoria.fatos_declarados import extrair_fatos_declarados
+from fonte.memoria.reconhecedor_de_intencao import normalizar
 from fonte.cache.limite_compartilhado import aplicar_limite_compartilhado
 
 RelogioUtc = Callable[[], datetime]
 EscopoDeAnaliseDocumental = Literal["interacao_par_simetrica", "consulta_direcional_bula"]
+ProvenienciaDocumental = Literal["documental_isolado_v1"]
 
 PADROES_DEPENDENCIA_PESSOAL: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:meu|minha|meus|minhas|eu\s+posso|posso\s+tomar|tenho\s+alergia)\b", re.IGNORECASE),
     re.compile(r"\b(?:seu\s+perfil|sua\s+alergia|voce\s+declarou|historico\s+do\s+paciente)\b", re.IGNORECASE),
     re.compile(r"\b(?:ana\s+sintetica|carlos\s+sintetico|cpf)\b", re.IGNORECASE),
 )
-
-PADRAO_CONSULTA_DIRECIONAL = re.compile(
-    r"bula\s+d[aeo]\s+([a-z0-9\s]+?)\s+(?:diz|fala|menciona|indica|informa)\s+sobre\s+([a-z0-9\s]+)",
-    re.IGNORECASE,
-)
-
 
 def _agora_utc_padrao() -> datetime:
     return datetime.now(timezone.utc)
@@ -83,6 +79,7 @@ class AnaliseDocumentalVerificada(BaseModel):
     verificacao_factual_aprovada: bool = False
     coerencia_aprovada: bool = False
     independente_de_perfil: bool = False
+    proveniencia: ProvenienciaDocumental | None = None
     obtido_em_utc: str = Field(
         default_factory=lambda: _agora_utc_padrao().isoformat()
     )
@@ -109,32 +106,31 @@ def extrair_escopo_documental_da_consulta(
     if any(padrao.search(consulta) for padrao in PADROES_DEPENDENCIA_PESSOAL):
         return None
 
-    medicamentos_unicos: list[str] = []
-    for item in entidades.medicamentos:
-        normalizado = normalizar_texto_de_medicamento(item)
-        if normalizado and normalizado not in medicamentos_unicos:
-            medicamentos_unicos.append(normalizado)
-    if len(medicamentos_unicos) != 2:
+    nomes = {" ".join(normalizar(nome).split()) for nome in entidades.medicamentos}
+    nomes.discard("")
+    if len(nomes) != 2:
         return None
 
-    consulta_norm = consulta.lower()
-    if PADRAO_CONSULTA_DIRECIONAL.search(consulta_norm):
-        return EscopoDeConsultaDocumental(
-            escopo="consulta_direcional_bula",
-            medicamento_origem=medicamentos_unicos[0],
-            medicamento_destino=medicamentos_unicos[1],
-            simetrica=False,
-        )
-
-    if any(termo in consulta_norm for termo in ("interacao", "interação", "concomitante", "associacao", "associação")):
-        return EscopoDeConsultaDocumental(
-            escopo="interacao_par_simetrica",
-            medicamento_origem=medicamentos_unicos[0],
-            medicamento_destino=medicamentos_unicos[1],
-            simetrica=True,
-        )
-
-    return None
+    alternativa = "|".join(re.escape(nome) for nome in sorted(nomes))
+    nome = f"({alternativa})"
+    texto = " ".join(normalizar(consulta).split()).removesuffix("?").removesuffix(".")
+    direcional = re.fullmatch(
+        rf"(?:o que )?(?:a )?bula d[aeo] {nome} (?:diz|fala|menciona|indica|informa) sobre {nome}",
+        texto,
+    )
+    if direcional:
+        origem, destino = map(normalizar_texto_de_medicamento, direcional.groups())
+        if origem != destino:
+            return EscopoDeConsultaDocumental("consulta_direcional_bula", origem, destino, False)
+        return None
+    simetrica = re.fullmatch(
+        rf"(?:(?:qual (?:e )?a|ha|existe) )?interacao (?:entre|de) {nome} (?:e|com) {nome}",
+        texto,
+    )
+    if not simetrica:
+        return None
+    origem, destino = sorted(map(normalizar_texto_de_medicamento, simetrica.groups()))
+    return EscopoDeConsultaDocumental("interacao_par_simetrica", origem, destino, True) if origem != destino else None
 
 
 def gerar_chave_analise_documental(
@@ -144,6 +140,7 @@ def gerar_chave_analise_documental(
     medicamento_destino: str,
     simetrica: bool,
     versoes: VersoesDeProcessamento,
+    proveniencia: ProvenienciaDocumental | None = None,
 ) -> str:
     """Gera chave SHA-256: ordenada para pares simetricos, direcional para consultas direcionais."""
     origem_norm = normalizar_texto_de_medicamento(medicamento_origem)
@@ -160,6 +157,7 @@ def gerar_chave_analise_documental(
             "par": identificador_par,
             "simetrica": simetrica,
             "versoes": versoes.model_dump(mode="json"),
+            **({"proveniencia": proveniencia} if proveniencia else {}),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -290,6 +288,7 @@ class RepositorioDeAnalisesVerificadasSqlite:
             medicamento_destino=analise_normalizada.medicamento_destino,
             simetrica=analise_normalizada.simetrica,
             versoes=analise_normalizada.versoes,
+            proveniencia=analise_normalizada.proveniencia,
         )
         carga_json = analise_normalizada.model_dump_json()
         agora_iso = agora.isoformat()
@@ -330,6 +329,7 @@ class RepositorioDeAnalisesVerificadasSqlite:
         medicamento_destino: str,
         simetrica: bool,
         versoes: VersoesDeProcessamento,
+        proveniencia: ProvenienciaDocumental | None = None,
     ) -> AnaliseDocumentalVerificada | None:
         """Retorna analise valida apenas se todas as evidencias e versoes continuarem validas."""
         chave = gerar_chave_analise_documental(
@@ -338,6 +338,7 @@ class RepositorioDeAnalisesVerificadasSqlite:
             medicamento_destino=medicamento_destino,
             simetrica=simetrica,
             versoes=versoes,
+            proveniencia=proveniencia,
         )
         agora = self._relogio_utc()
         agora_iso = agora.isoformat()
@@ -359,9 +360,12 @@ class RepositorioDeAnalisesVerificadasSqlite:
                 )
                 return None
 
-            analise = AnaliseDocumentalVerificada.model_validate_json(carga_json)
+            try:
+                analise = AnaliseDocumentalVerificada.model_validate_json(carga_json)
+            except ValidationError:
+                return None
             elegivel, _ = validar_elegibilidade_para_cache(analise)
-            if not elegivel or analise.versoes != versoes:
+            if not elegivel or analise.versoes != versoes or analise.proveniencia != proveniencia:
                 return None
 
             for evidencia in analise.evidencias:
