@@ -84,33 +84,41 @@ def _base_monocomponente(nome: str) -> str | None:
     return None
 
 
+_PADROES_DE_PEDIDO_EXPLICITO = (
+    re.compile(r"\bsobre\s+(.+)$"),
+    re.compile(r"\bbulas?\s+(?:de|do|da)\s+(.+)$"),
+    re.compile(r"\bbulas?\s+(?!sobre\b)(.+)$"),
+    re.compile(
+        r"\bmedicamentos?\s+(?!(?:cadastrad[oa]s?|registrad[oa]s?|no cadastro|do perfil|no perfil)\b)(.+)$"
+    ),
+)
+
+
 def extrair_nomes_solicitados(consulta: str) -> list[str] | None:
     """Extrai os nomes em pedidos explícitos, incluindo instruções de ferramenta."""
-    pedido = re.search(
-        r"\b(?:sobre\s+|bulas?\s+(?:de|do|da)\s+|bulas?\s+(?!sobre\b)|"
-        r"medicamentos?\s+(?!(?:cadastrad[oa]s?|registrad[oa]s?|no cadastro|do perfil|no perfil)\b))(.+)$",
-        normalizar_consulta_de_bula(consulta),
-    )
-    ferramenta = _NOMES_DE_FERRAMENTAS.search(consulta)
-    if pedido:
-        termo = pedido.group(1)
-    elif ferramenta:
-        termo = _normalizar_nome_exato(consulta[ferramenta.end():])
-        termo = re.sub(r"^(?:para )?(?:consultar |buscar |consulte |busque )?", "", termo)
-    else:
-        return None
-    if not termo:
-        return None
-    termo = re.sub(r"^(?:o |a |os |as )?(?:medicamentos? |remedios? )?", "", termo)
-    partes = []
-    for parte in termo.split(" e "):
-        parte = re.sub(r"^(?:o |a |os |as )", "", parte)
-        parte = re.sub(
-            r"^(?:interacao|interacoes|alertas|advertencias|efeitos|informacoes|bula) (?:de|do|da|sobre) ",
-            "", parte,
-        )
-        partes.append(parte)
-    return partes
+    for segmento in re.split(r"[?!.;]", consulta):
+        normalizado = normalizar_consulta_de_bula(segmento)
+        termo = ""
+        for padrao in _PADROES_DE_PEDIDO_EXPLICITO:
+            if pedido := padrao.search(normalizado):
+                termo = pedido.group(1)
+                break
+        if not termo and (ferramenta := _NOMES_DE_FERRAMENTAS.search(segmento)):
+            termo = _normalizar_nome_exato(segmento[ferramenta.end():])
+            termo = re.sub(r"^(?:para )?(?:consultar |buscar |consulte |busque )?", "", termo)
+        if not termo:
+            continue
+        termo = re.sub(r"^(?:o |a |os |as )?(?:medicamentos? |remedios? )?", "", termo)
+        partes = []
+        for parte in termo.split(" e "):
+            parte = re.sub(r"^(?:o |a |os |as )", "", parte)
+            parte = re.sub(
+                r"^(?:interacao|interacoes|alertas|advertencias|efeitos|informacoes|bula) (?:de|do|da|sobre) ",
+                "", parte,
+            )
+            partes.append(parte)
+        return partes
+    return None
 
 
 def extrair_interacao_explicita(texto: str) -> tuple[str, str] | None:

@@ -449,3 +449,60 @@ def test_extrair_interacao_explicita_ignora_frases_seguintes_e_busca_faiss_multi
     assert len(resultado.evidencias) == 1
     assert "105831002_etoricoxibe_profissional.txt" in resultado.evidencias[0].referencia
     assert "varfarina" in resultado.evidencias[0].trecho_ou_dado.lower()
+
+
+@pytest.mark.unitario
+def test_extrair_nomes_solicitados_prioriza_sobre_em_bula_com_modificadores(
+    monkeypatch, tmp_path
+) -> None:
+    import numpy as np
+    from fonte.ferramentas.ferramenta_busca_vetorial import (
+        BuscadorVetorialFaiss,
+        extrair_nomes_solicitados,
+    )
+
+    assert extrair_nomes_solicitados(
+        "O que a bula disponível no acervo diz sobre etoricoxibe?"
+    ) == ["etoricoxibe"]
+    assert extrair_nomes_solicitados(
+        "O que a bula disponível no acervo diz sobre etoricoxibe? Cite a origem dos trechos encontrados."
+    ) == ["etoricoxibe"]
+    assert extrair_nomes_solicitados("Consulte a bula de etoricoxibe.") == ["etoricoxibe"]
+    assert extrair_nomes_solicitados("bula etoricoxibe") == ["etoricoxibe"]
+    assert extrair_nomes_solicitados("Busque bula sobre sangramento") == ["sangramento"]
+    assert extrair_nomes_solicitados("buscar_trechos_de_bulas para etoricoxibe") == ["etoricoxibe"]
+    assert extrair_nomes_solicitados(
+        "O que a bula disponível no acervo diz sobre etoricoxibe e dipirona?"
+    ) == ["etoricoxibe", "dipirona"]
+
+    class Indice:
+        ntotal = 1
+
+        def search(self, vetor, quantidade):
+            return (
+                np.array([[0.90]], dtype="float32")[:, :quantidade],
+                np.array([[0]])[:, :quantidade],
+            )
+
+    class Vetorizador:
+        def embed_query(self, consulta):
+            return [0.0] * 1024
+
+    trechos = [
+        {
+            "nome_arquivo": "105831002_etoricoxibe_profissional.txt",
+            "medicamento_normalizado": "etoricoxibe",
+            "texto": "Indicações e advertências do etoricoxibe.",
+            "posicao_faiss": 0,
+            "id_bula": "105831002",
+        },
+    ]
+    monkeypatch.setattr(BuscadorVetorialFaiss, "_carregar_e_validar", lambda self: (Indice(), trechos))
+    buscador = BuscadorVetorialFaiss(tmp_path, vetorizador=Vetorizador())
+    resultado = buscador.buscar_trechos(
+        "O que a bula disponível no acervo diz sobre etoricoxibe? Cite a origem dos trechos encontrados.",
+        4,
+    )
+    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert len(resultado.evidencias) == 1
+    assert "medicamento=etoricoxibe" in resultado.evidencias[0].referencia
