@@ -26,7 +26,7 @@ from fonte.cache.limite_compartilhado import aplicar_limite_compartilhado
 
 RelogioUtc = Callable[[], datetime]
 EscopoDeAnaliseDocumental = Literal["interacao_par_simetrica", "consulta_direcional_bula"]
-ProvenienciaDocumental = Literal["documental_isolado_v1"]
+ProvenienciaDocumental = Literal["documental_isolado_v1", "bula_faiss_isolada_v1"]
 
 PADROES_DEPENDENCIA_PESSOAL: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:meu|minha|meus|minhas|eu\s+posso|posso\s+tomar|tenho\s+alergia)\b", re.IGNORECASE),
@@ -62,6 +62,7 @@ class VersoesDeProcessamento(BaseModel):
     versao_do_verificador: str = "nli-v1"
     modelo_utilizado: str = ""
     revisao_do_modelo: str = ""
+    sha256_manifesto_faiss: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class AnaliseDocumentalVerificada(BaseModel):
@@ -117,7 +118,7 @@ def extrair_escopo_documental_da_consulta(
     direcional = re.fullmatch(
         rf"(?:o que )?(?:a )?bula d[aeo] {nome} (?:diz|fala|menciona|indica|informa) sobre {nome}",
         texto,
-    )
+    ) or re.fullmatch(rf"o que diz a bula sobre (?:a )?interacao de {nome} com {nome}", texto)
     if direcional:
         origem, destino = map(normalizar_texto_de_medicamento, direcional.groups())
         if origem != destino:
@@ -156,7 +157,7 @@ def gerar_chave_analise_documental(
             "escopo": escopo,
             "par": identificador_par,
             "simetrica": simetrica,
-            "versoes": versoes.model_dump(mode="json"),
+            "versoes": versoes.model_dump(mode="json", exclude_none=True),
             **({"proveniencia": proveniencia} if proveniencia else {}),
         },
         ensure_ascii=False,
@@ -181,6 +182,13 @@ def validar_elegibilidade_para_cache(
         return False, "Escopo simetrico exige simetrica=True."
     if analise.escopo == "consulta_direcional_bula" and analise.simetrica:
         return False, "Escopo direcional exige simetrica=False."
+    if analise.proveniencia == "bula_faiss_isolada_v1" and (
+        analise.escopo != "consulta_direcional_bula"
+        or not analise.versoes.sha256_manifesto_faiss
+        or any(item.origem not in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL)
+               for item in analise.evidencias)
+    ):
+        return False, "O piloto exige bula direcional de um manifesto FAISS validado."
 
     texto_verificacao = f"{analise.resumo_documental} {analise.recomendacao_informativa}"
     if any(padrao.search(texto_verificacao) for padrao in PADROES_DEPENDENCIA_PESSOAL):
@@ -231,6 +239,7 @@ class RepositorioDeAnalisesVerificadasSqlite:
         ttl_openfda_horas: float = 24.0,
         limite_bytes: int = 500 * 1024 * 1024,
         relogio_utc: RelogioUtc = _agora_utc_padrao,
+        tempo_de_espera_sqlite: float = 30.0,
     ) -> None:
         if ttl_openfda_horas <= 0:
             raise ValueError("ttl_openfda_horas deve ser positivo.")
@@ -241,12 +250,11 @@ class RepositorioDeAnalisesVerificadasSqlite:
         self.ttl_openfda_horas = ttl_openfda_horas
         self.limite_bytes = limite_bytes
         self._relogio_utc = relogio_utc
+        self._tempo_de_espera_sqlite = tempo_de_espera_sqlite
         self._inicializar_tabela()
 
     def _conectar(self) -> sqlite3.Connection:
-        conexao = sqlite3.connect(self.caminho_do_banco, timeout=30.0)
-        conexao.execute("PRAGMA busy_timeout = 30000;")
-        return conexao
+        return sqlite3.connect(self.caminho_do_banco, timeout=self._tempo_de_espera_sqlite)
 
     def _inicializar_tabela(self) -> None:
         with closing(self._conectar()) as conexao, conexao:

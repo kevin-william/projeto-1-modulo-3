@@ -13,7 +13,7 @@ from uuid import uuid4
 from langchain.agents.middleware import ModelRequest, ModelResponse, ToolCallRequest, wrap_model_call, wrap_tool_call
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
-from fonte.configuracao.contratos_de_dominio import DiagnosticoDaConsulta
+from fonte.configuracao.contratos_de_dominio import DiagnosticoDaConsulta, ResultadoDeConsultaDeFonte
 from fonte.ferramentas.ferramenta_api_externa import traduzir_medicamento_para_openfda
 from fonte.ferramentas.ferramenta_busca_vetorial import _base_monocomponente, _normalizar_nome_exato
 
@@ -26,6 +26,7 @@ _REGRAS = {"consultar_protocolo_clinico_interno", "verificar_contraindicacao_bas
 @dataclass
 class ConsultasDocumentaisDoTurno:
     consulta_faiss: str = ""
+    resultado_faiss_preparado: ResultadoDeConsultaDeFonte | None = None
     consulta_sqlite: str = ""
     pares: tuple[tuple[str, str], ...] = ()
     par_do_perfil: bool = False
@@ -192,6 +193,15 @@ def limitar_consultas_documentais(request: ToolCallRequest, handler: Any) -> Too
             return _chamada_sem_execucao(request, DiagnosticoDaConsulta.LIMITE_DE_CONSULTAS,
                                         "Limite de consultas documentais deste turno atingido.")
         rodada.consultas.add(chave)
+    if nome == _FAISS and rodada.resultado_faiss_preparado is not None:
+        quantidade = args.get("quantidade_de_resultados", 4)
+        if type(quantidade) is int and 0 < quantidade <= 4:
+            resultado = rodada.resultado_faiss_preparado
+            return ToolMessage(
+                content=resultado.model_copy(update={"evidencias": resultado.evidencias[:quantidade]}).model_dump_json(),
+                name=nome, tool_call_id=chamada["id"],
+                artifact={"escopo_documental": "par", "busca_documental_preparada": True},
+            )
     resposta = handler(request.override(tool_call={**chamada, "args": args}))
     if isinstance(resposta, ToolMessage):
         artefato = resposta.artifact if isinstance(resposta.artifact, dict) else {}

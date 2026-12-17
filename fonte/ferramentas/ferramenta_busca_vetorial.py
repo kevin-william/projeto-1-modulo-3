@@ -18,6 +18,7 @@ from fonte.adaptadores.vetorizador_compativel import (
 )
 from fonte.cache.manifesto_indice_faiss import (
     ManifestoDeIndiceFaiss,
+    resolver_caminho_do_manifesto,
     validar_manifesto_faiss,
 )
 from fonte.configuracao.contratos_de_dominio import (
@@ -188,6 +189,17 @@ class BuscadorVetorialFaiss:
         for nome in self._nomes_do_indice:
             if base := _base_monocomponente(nome):
                 self._nomes_por_base.setdefault(base, set()).add(nome)
+
+    def manifesto_ainda_vigente(self) -> bool:
+        """Confere se o manifesto em disco ainda descreve o índice carregado."""
+        if self.manifesto_validado is None:
+            return False
+        caminho = resolver_caminho_do_manifesto(self._diretorio_do_indice, self._modo_do_indice)
+        try:
+            atual = ManifestoDeIndiceFaiss.model_validate_json(caminho.read_bytes())
+        except (OSError, ValueError):
+            return False
+        return atual == self.manifesto_validado
 
     def _resolver_nome_solicitado(self, nome: str) -> set[str]:
         if nome in self._nomes_do_indice:
