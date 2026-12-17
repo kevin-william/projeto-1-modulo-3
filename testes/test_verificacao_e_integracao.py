@@ -746,3 +746,108 @@ def test_verificacao_diferencia_sem_trecho_do_par_de_ausencia_de_bula() -> None:
     )
     assert not aprovado_ambiguo
     assert "mais de uma bula no índice" in texto_ambiguo
+
+
+@pytest.mark.integracao_local
+def test_fluxo_integrado_consulta_multifrase_interacao_e_medicamento_unico(monkeypatch, tmp_path) -> None:
+    import numpy as np
+    from fonte.adaptadores import AdaptadorModeloSimulado
+    from fonte.agente.construtor_do_agente import construir_agente_react
+    from fonte.ferramentas.ferramenta_busca_vetorial import (
+        BuscadorVetorialFaiss,
+        construir_ferramenta_busca_vetorial,
+    )
+
+    consultas_recebidas_pelo_faiss: list[str] = []
+
+    class Indice:
+        ntotal = 2
+
+        def search(self, vetor, quantidade):
+            return (
+                np.array([[0.92, 0.81]], dtype="float32")[:, :quantidade],
+                np.array([[0, 1]])[:, :quantidade],
+            )
+
+    class Vetorizador:
+        def embed_query(self, consulta):
+            consultas_recebidas_pelo_faiss.append(consulta)
+            return [0.0] * 1024
+
+    texto_interacao = (
+        "Em individuos estabilizados sob tratamento cronico com a varfarina, "
+        "a administracao de etoricoxibe aumentou o tempo de protrombina."
+    )
+    trechos = [
+        {
+            "nome_arquivo": "105831002_etoricoxibe_profissional.txt",
+            "medicamento_normalizado": "etoricoxibe",
+            "texto": texto_interacao,
+            "posicao_faiss": 0,
+            "id_bula": "105831002",
+        },
+        {
+            "nome_arquivo": "999_dipirona.txt",
+            "medicamento_normalizado": "dipirona",
+            "texto": "Trecho de dipirona sem relacao com etoricoxibe.",
+            "posicao_faiss": 1,
+            "id_bula": "999",
+        },
+    ]
+    monkeypatch.setattr(BuscadorVetorialFaiss, "_carregar_e_validar", lambda self: (Indice(), trechos))
+    buscador = BuscadorVetorialFaiss(tmp_path, vetorizador=Vetorizador())
+    ferramenta_faiss = construir_ferramenta_busca_vetorial(buscador)
+
+    class ModeloQueConsultaFaiss(AdaptadorModeloSimulado):
+        def _gerar_mensagem(self, mensagens, **opcoes):
+            if not any(getattr(m, "type", None) == "tool" for m in mensagens):
+                ultima_humana = next(
+                    (m.content for m in reversed(mensagens) if getattr(m, "type", None) == "human"),
+                    "",
+                )
+                consulta_ferramenta = (
+                    "etoricoxibe varfarina"
+                    if "varfarina" in str(ultima_humana).lower()
+                    else str(ultima_humana)
+                )
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "buscar_trechos_de_bulas",
+                            "id": "call-faiss-1",
+                            "args": {"consulta": consulta_ferramenta},
+                        }
+                    ],
+                )
+            return AIMessage(content=texto_interacao)
+
+    agente = construir_agente_react(ModeloQueConsultaFaiss(), [ferramenta_faiss])
+    sessoes = DubleDeRepositorioDeSessoes()
+    memorias = DubleDeRepositorioDeMemoriaDeLongoPrazo()
+    fluxo = OrquestradorDeConversa(
+        sessoes,
+        memorias,
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        agente,
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+
+    resposta_interacao = fluxo.conversar(
+        "perfil",
+        "sessao",
+        "turno-interacao",
+        "O que a bula disponível no acervo diz sobre a interação de etoricoxibe com varfarina? "
+        "Cite a origem dos trechos encontrados.",
+    )
+    assert resposta_interacao == texto_interacao
+    assert consultas_recebidas_pelo_faiss[-1] == "O que diz a bula sobre interação de etoricoxibe com varfarina?"
+
+    resposta_unico = fluxo.conversar(
+        "perfil",
+        "sessao",
+        "turno-unico",
+        "O que a bula disponível no acervo diz sobre etoricoxibe? Cite a origem dos trechos encontrados.",
+    )
+    assert resposta_unico == texto_interacao

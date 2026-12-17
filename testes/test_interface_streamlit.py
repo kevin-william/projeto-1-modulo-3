@@ -1361,3 +1361,32 @@ def test_interface_bula_de_nome_nao_encontrado_nao_confirma_outro_produto(tmp_pa
     assert not inspecao.aprovado
     assert not inspecao.referencias_citadas
     assert "piloto_jev_chunks.json" not in textos
+
+
+@pytest.mark.integracao_local
+def test_interface_consulta_multifrase_interacao_e_sem_trecho_do_par(tmp_path: Path) -> None:
+    caminho = tmp_path / "multifrase_interface.sqlite3"
+    aplicacao = criar_app_teste_com_banco(caminho)
+    aplicacao.run()
+    assert not aplicacao.exception
+
+    # Consulta multifrase sobre interação existente na amostra portátil (etoricoxibe + varfarina)
+    aplicacao.chat_input[0].set_value(
+        "O que a bula disponível no acervo diz sobre a interação de etoricoxibe com varfarina? "
+        "Cite a origem dos trechos encontrados."
+    ).run()
+    assert not aplicacao.exception
+    inspecao_interacao = aplicacao.session_state["inspecoes_da_visualizacao"][1]
+    assert inspecao_interacao.origens_das_evidencias
+
+    # Consulta de interação cujo segundo medicamento não aparece na bula do primeiro (SEM_TRECHO_DO_PAR)
+    aplicacao.chat_input[0].set_value(
+        "O que a bula disponível no acervo diz sobre a interação de etoricoxibe com desloratadina? "
+        "Cite a origem dos trechos encontrados."
+    ).run()
+    assert not aplicacao.exception
+    textos = extrair_textos_da_aplicacao(aplicacao)
+    assert "mencionou os dois medicamentos solicitados" in textos
+    assert "não indica ausência de interação" in textos
+    inspecao_sem_par = aplicacao.session_state["inspecoes_da_visualizacao"][3]
+    assert not inspecao_sem_par.aprovado
