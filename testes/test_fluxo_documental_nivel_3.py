@@ -25,6 +25,7 @@ from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
 from fonte.memoria.reconhecedor_de_intencao import ReconhecedorDeIntencao
 from fonte.memoria.repositorio_de_perfis import RepositorioDePerfisSqlite
 from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
+from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss, resolver_arquivos_do_indice
 from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
 from fonte.verificacao.verificador_factual import InferenciaDeterministica, VerificadorFactualPorInferencia
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
@@ -229,3 +230,122 @@ def test_etapa_documental_rejeita_evidencia_ou_verificacao_invalida(tmp_path, bl
     )
     assert fluxo.obter_analise(escopo) is None
     assert repo.contar_entradas() == 0
+
+
+BULAS_PILOTO = (
+    ("ibuprofeno", "varfarina", "O documento sintético de ibuprofeno menciona varfarina sob supervisão."),
+    ("varfarina", "ibuprofeno", "O documento sintético de varfarina menciona ibuprofeno sob supervisão."),
+)
+
+
+@pytest.mark.integracao_local
+def test_piloto_compara_mesmas_bulas_sem_cache_vazio_e_preenchido(tmp_path, monkeypatch):
+    from aplicacao_streamlit import montar_contexto_da_interface
+    from fonte.cache.manifesto_indice_faiss import gerar_e_salvar_manifesto_faiss
+    from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+    from scripts.gerar_amostra_portatil_faiss import gerar_indice_amostra_portatil
+
+    indice = tmp_path / "indice"
+    indice.mkdir()
+    caminho_faiss, metadados = resolver_arquivos_do_indice(indice, "amostra")
+
+    def gerar_indice(sufixo=""):
+        metadados.write_text(json.dumps({"chunks": [
+            {"posicao_faiss": posicao, "medicamento_normalizado": origem,
+             "nome_arquivo": origem + ".txt", "span_id": f"{origem}-{sufixo}", "texto": texto + sufixo}
+            for posicao, (origem, _, texto) in enumerate(BULAS_PILOTO)
+        ]}, ensure_ascii=False), encoding="utf-8")
+        gerar_indice_amostra_portatil(metadados, indice)
+        gerar_e_salvar_manifesto_faiss(indice, "amostra", caminho_faiss=caminho_faiss,
+                                     caminho_metadados=metadados, quantidade_de_vetores=len(BULAS_PILOTO))
+
+    gerar_indice()
+    banco = tmp_path / "piloto.sqlite3"
+    cfg = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=banco,
+                               caminho_do_indice_vetorial_amostra=indice, cache_habilitado=False)
+    normal = montar_contexto_da_interface(cfg)
+    piloto = montar_contexto_da_interface(cfg, habilitar_piloto_nivel_3=True)
+    repo = RepositorioDeAnalisesVerificadasSqlite(banco)
+    buscar = BuscadorVetorialFaiss.buscar_trechos_com_pontuacao
+    chamadas = []
+
+    def contar(self, consulta, *args, **kwargs):
+        chamadas.append(consulta)
+        return buscar(self, consulta, *args, **kwargs)
+
+    monkeypatch.setattr(BuscadorVetorialFaiss, "buscar_trechos_com_pontuacao", contar)
+    for posicao, (origem, destino, texto) in enumerate(BULAS_PILOTO):
+        pergunta = f"O que diz a bula sobre interação de {origem} com {destino}?"
+        referencias_sem_cache = []
+        for modo, contexto, perfil, total_entradas, buscas in (
+            ("desligado", normal, "ana", posicao, 1),
+            ("vazio", piloto, "ana", posicao + 1, 1),
+            ("preenchido", piloto, "carlos", posicao + 1, 0),
+        ):
+            chamadas.clear()
+            contexto.observador.reiniciar_turno()
+            resposta = contexto.orquestrador.conversar(f"perfil_sintetico_{perfil}", modo, str(posicao), pergunta)
+            assert resposta == texto
+            assert len(chamadas) == buscas
+            assert repo.contar_entradas() == total_entradas
+            assert contexto.observador.verificacao_factual_atual.aprovado
+            assert contexto.observador.coerencia_logica_atual.coerente
+            referencias = contexto.observador.fontes_e_referencias_da_verificacao
+            assert len(referencias) == 1 and f"{origem}.txt" in referencias[0][1]
+            if modo == "desligado":
+                referencias_sem_cache = referencias
+            else:
+                assert referencias == referencias_sem_cache
+
+    assert repo.contar_entradas() == 2
+    piloto.orquestrador.conversar("perfil_sintetico_ana", "fora", "1", PERGUNTAS[0])
+    piloto.orquestrador.conversar("perfil_sintetico_ana", "fora", "2", "Posso tomar varfarina com ibuprofeno?")
+    assert repo.contar_entradas() == 2
+
+    gerar_indice(" Há uma nova edição do documento sintético.")
+    pergunta = "O que diz a bula sobre interação de ibuprofeno com varfarina?"
+    chamadas.clear()
+    piloto.orquestrador.conversar("perfil_sintetico_ana", "manifesto-alterado", "1", pergunta)
+    assert len(chamadas) == 1
+    assert repo.contar_entradas() == 2
+
+    novo_contexto = montar_contexto_da_interface(cfg, habilitar_piloto_nivel_3=True)
+    chamadas.clear()
+    novo_contexto.orquestrador.conversar("perfil_sintetico_ana", "novo-indice", "1", pergunta)
+    assert len(chamadas) == 1
+    assert repo.contar_entradas() == 3
+
+
+def test_falha_no_cache_e_evidencia_recente_preservam_verificacao(tmp_path):
+    banco = inicializar_banco_de_dados(tmp_path / "falha.sqlite3")
+    repo = RepositorioDeAnalisesVerificadasSqlite(banco)
+    pergunta = "O que diz a bula sobre interação de ibuprofeno com varfarina?"
+    trecho_recente = "O trecho sintético recente menciona varfarina na bula de ibuprofeno."
+
+    class AgenteComEvidenciaRecente(AgenteDeTeste):
+        def invoke(self, entrada, config=None):
+            super().invoke(entrada, config)
+            evidencia = evidencia_documental().model_copy(update={
+                "identificador": "recente", "trecho_ou_dado": trecho_recente,
+            })
+            resultado = ResultadoDeConsultaDeFonte(estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+                origem=evidencia.origem,
+                evidencias=[EvidenciaDocumental(**evidencia.model_dump(include=set(EvidenciaDocumental.model_fields)))],
+            )
+            return {"messages": [
+                ToolMessage(content=resultado.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="recente"),
+                AIMessage(content=trecho_recente),
+            ]}
+
+    def fonte_indisponivel(escopo):
+        raise RuntimeError("Falha sintética de cache")
+
+    agente = AgenteComEvidenciaRecente()
+    versoes = VersoesDeProcessamento(modo_de_execucao="simulado", sha256_manifesto_faiss="a" * 64)
+    verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())
+    coerencia = ValidadorDeCoerenciaLogica()
+    for origem, fonte in (("falha", fonte_indisponivel), ("merge", lambda _: [evidencia_documental()])):
+        fluxo = FluxoDocumentalNivel3(repo, fonte, verificador, coerencia, versoes)
+        orq = montar_orquestrador(banco, agente, fluxo)
+        assert orq.conversar("perfil_sintetico_ana", origem, "1", pergunta) == trecho_recente
+        assert repo.contar_entradas() == (1 if origem == "merge" else 0)
