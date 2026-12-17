@@ -442,6 +442,54 @@ def test_snapshot_rejeita_registros_conflitantes_sem_ativar(tmp_path: Path) -> N
     assert RepositorioDeConciliacaoDeMedicamentosSqlite(banco).obter_snapshot_ativo() is None
 
 
+@pytest.mark.parametrize("situacoes", [("Ativo", "Inativo"), ("Inativo", "Ativo")])
+def test_snapshot_preserva_situacoes_conflitantes_sem_apresentacao(
+    tmp_path: Path, situacoes: tuple[str, str],
+) -> None:
+    from fonte.memoria.conciliador_medicamentos_snapshot import (
+        aprovar_conciliacao_por_revisao_humana,
+        conciliar_catalogo_com_snapshot_ativo,
+        importar_snapshot_anvisa_csv,
+    )
+    from fonte.memoria.repositorio_conciliacao_medicamentos import (
+        RepositorioDeConciliacaoDeMedicamentosSqlite,
+    )
+
+    banco = tmp_path / "anvisa.sqlite3"
+    inicializar_banco_de_dados(banco)
+    arquivo = tmp_path / "anvisa.csv"
+    arquivo.write_text(
+        "TIPO_PRODUTO;NOME_PRODUTO;NUMERO_REGISTRO_PRODUTO;SITUACAO_REGISTRO;PRINCIPIO_ATIVO\n"
+        + "".join(f"MEDICAMENTO;VARFARINA;100000001;{s};varfarina\n" for s in (*situacoes, *situacoes)),
+        encoding="latin-1",
+    )
+
+    resultado = importar_snapshot_anvisa_csv(banco, arquivo)
+    assert resultado.registros_importados == 1
+    repo = RepositorioDeConciliacaoDeMedicamentosSqlite(banco)
+    por_nome = repo.obter_vinculo("varfarina")
+    assert por_nome is not None
+    assert por_nome.status_identificacao.value == "ambiguo"
+    candidato = json.loads(por_nome.evidencia_json)["candidatos"][0]
+    assert candidato["situacoes_registro_em_conflito"] == ["Ativo", "Inativo"]
+    assert candidato["ingredientes"] == ["varfarina"]
+
+    conciliar_catalogo_com_snapshot_ativo(banco, identificadores_verificados={"varfarina": "100000001"})
+    por_identificador = repo.obter_vinculo("varfarina")
+    assert por_identificador is not None
+    assert por_identificador.metodo == "identificador_verificavel"
+    assert por_identificador.status_identificacao.value == "ambiguo"
+    assert json.loads(por_identificador.evidencia_json)["candidatos"] == [candidato]
+    with pytest.raises(ValueError, match="situacoes conflitantes"):
+        aprovar_conciliacao_por_revisao_humana(
+            banco,
+            nome_do_medicamento="varfarina",
+            id_registro_fonte=candidato["id_registro_fonte"],
+            revisor_humano="revisor_sintetico",
+            justificativa="Conferencia do registro de teste.",
+        )
+
+
 def test_validade_registro_trata_data_expirada_e_invalida() -> None:
     from fonte.memoria.repositorio_conciliacao_medicamentos import registro_ativo
 
@@ -675,14 +723,21 @@ def test_conciliacao_snapshot_cobre_regras_ambiguidade_combinacao_revisao_revoga
         )
     assert repo.obter_snapshot_ativo() == imp_v1.snapshot
 
-    # Importacao limpa de v2 onde combinacao_ab passou para Inativo -> reavaliacao marca DESATUALIZADO
-    importar_snapshot_anvisa_csv(caminho_banco, csv_v2, versao_ou_data="2026-12-14")
-    # A invalidacao e atomica com a ativacao, antes de qualquer conciliacao.
-    assert repo.obter_vinculo("combinacao_ab").status_identificacao == StatusDeIdentificacaoDeMedicamento.DESATUALIZADO
-    conciliar_catalogo_com_snapshot_ativo(caminho_banco)
+    # A identificacao anterior perde a validade no historico e v2 ja tem resultado proprio.
+    imp_v2 = importar_snapshot_anvisa_csv(caminho_banco, csv_v2, versao_ou_data="2026-12-14")
     v_comb_v2 = repo.obter_vinculo("combinacao_ab")
     assert v_comb_v2 is not None
-    assert v_comb_v2.status_identificacao == StatusDeIdentificacaoDeMedicamento.DESATUALIZADO
+    assert v_comb_v2.id_snapshot == imp_v2.snapshot.identificador
+    assert v_comb_v2.status_identificacao == StatusDeIdentificacaoDeMedicamento.PENDENTE
+    historico = repo.listar_historico_decisoes("combinacao_ab")
+    assert [h.status_novo for h in historico[-2:]] == [
+        StatusDeIdentificacaoDeMedicamento.DESATUALIZADO,
+        StatusDeIdentificacaoDeMedicamento.PENDENTE,
+    ]
+    v_varfarina_v2 = repo.obter_vinculo("varfarina")
+    assert v_varfarina_v2.id_snapshot == imp_v2.snapshot.identificador
+    assert v_varfarina_v2.metodo == "revogacao"
+    assert v_varfarina_v2.status_identificacao == StatusDeIdentificacaoDeMedicamento.PENDENTE
 
     # Tabela clinica `medicamentos` permanece inalterada
     conexao = sqlite3.connect(caminho_banco)
@@ -692,3 +747,116 @@ def test_conciliacao_snapshot_cobre_regras_ambiguidade_combinacao_revisao_revoga
         )
     finally:
         conexao.close()
+
+
+@pytest.mark.integracao_local
+def test_publicacao_anvisa_isola_leitores_e_reverte_conciliacao_interrompida(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import closing
+
+    from fonte.memoria.conciliador_medicamentos_snapshot import importar_snapshot_anvisa_csv
+    from fonte.memoria.repositorio_conciliacao_medicamentos import (
+        RepositorioDeConciliacaoDeMedicamentosSqlite,
+    )
+
+    banco = tmp_path / "publicacao.sqlite3"
+    inicializar_banco_de_dados(banco)
+    abrir = RepositorioDeConciliacaoDeMedicamentosSqlite._abrir_conexao
+
+    def abrir_com_cache_pequeno(self, **opcoes):
+        conexao = abrir(self, **opcoes)
+        conexao.execute("PRAGMA cache_size = 8;")
+        return conexao
+
+    monkeypatch.setattr(
+        RepositorioDeConciliacaoDeMedicamentosSqlite, "_abrir_conexao", abrir_com_cache_pequeno,
+    )
+
+    def registro(nome: str, numero: str, situacao: str = "Ativo") -> dict[str, str]:
+        return {
+            "TIPO_PRODUTO": "MEDICAMENTO",
+            "NOME_PRODUTO": nome,
+            "NUMERO_REGISTRO_PRODUTO": numero,
+            "SITUACAO_REGISTRO": situacao,
+        }
+
+    csv_v1 = _escrever_csv_anvisa_fixture(tmp_path / "v1.csv", [registro("VARFARINA", "100000001")])
+    csv_v2 = _escrever_csv_anvisa_fixture(
+        tmp_path / "v2.csv",
+        [
+            registro("IBUPROFENO", "100000002"),
+            registro("PARACETAMOL", "100000003"),
+            registro("PARACETAMOL", "100000004"),
+            registro("OMEPRAZOL", "100000005", "Inativo"),
+        ] + [
+            # Ultrapassa o cache SQLite e exercita o lock que o spill causaria.
+            {**registro(f"PRODUTO_{i}", f"200000{i:03}"), "APRESENTACAO": "A" * 4096}
+            for i in range(32)
+        ],
+    )
+    ids_verificados = {"ibuprofeno": "100000002", "omeprazol": "100000005"}
+    v1 = importar_snapshot_anvisa_csv(banco, csv_v1, versao_ou_data="v1")
+    repo = RepositorioDeConciliacaoDeMedicamentosSqlite(banco)
+    repo_perfis = RepositorioDePerfisSqlite(banco)
+    vinculos_v1 = repo.listar_vinculos()
+    estados_v1 = repo_perfis.obter_estados_de_identificacao_do_catalogo()
+    nomes_catalogo = set(repo_perfis.listar_medicamentos())
+    registrar = RepositorioDeConciliacaoDeMedicamentosSqlite.registrar_vinculo_e_decisao
+    leituras = []
+    simular_falha = True
+
+    def registrar_e_verificar_isolamento(self, **dados):
+        vinculo = registrar(self, **dados)
+        # Uma conexao diferente le o ativo e os vinculos juntos durante a escrita.
+        with closing(sqlite3.connect(banco, timeout=1)) as leitor:
+            leitor.execute("BEGIN;")
+            repo_leitor = RepositorioDeConciliacaoDeMedicamentosSqlite(banco, conexao=leitor)
+            assert repo_leitor.obter_snapshot_ativo() == v1.snapshot
+            assert [repo_leitor.obter_vinculo(v.nome_do_medicamento) for v in vinculos_v1] == vinculos_v1
+            assert repo_perfis.obter_estados_de_identificacao_do_catalogo() == estados_v1
+        leituras.append(vinculo.nome_do_medicamento)
+        if simular_falha and len(leituras) == 2:
+            raise RuntimeError("conciliacao interrompida")
+        return vinculo
+
+    monkeypatch.setattr(
+        RepositorioDeConciliacaoDeMedicamentosSqlite,
+        "registrar_vinculo_e_decisao",
+        registrar_e_verificar_isolamento,
+    )
+    with pytest.raises(RuntimeError, match="conciliacao interrompida"):
+        importar_snapshot_anvisa_csv(banco, csv_v2, identificadores_verificados=ids_verificados)
+    assert len(leituras) == 2
+    assert repo.obter_snapshot_ativo() == v1.snapshot
+    assert repo.listar_vinculos() == vinculos_v1
+    with closing(sqlite3.connect(banco)) as leitor:
+        assert leitor.execute("SELECT COUNT(*) FROM snapshots_fonte_medicamentos").fetchone() == (1,)
+        assert leitor.execute("SELECT COUNT(*) FROM registros_fonte_medicamentos").fetchone() == (1,)
+        assert leitor.execute("SELECT COUNT(*) FROM historico_decisoes_conciliacao").fetchone() == (len(nomes_catalogo),)
+
+    simular_falha = False
+    leituras.clear()
+    v2 = importar_snapshot_anvisa_csv(
+        banco, csv_v2, versao_ou_data="v2", identificadores_verificados=ids_verificados,
+    )
+    assert set(leituras) == nomes_catalogo
+    assert v2.conciliacao.total_processado == len(nomes_catalogo)
+    assert repo.obter_snapshot_ativo() == v2.snapshot
+    vinculos_v2 = {v.nome_do_medicamento: v for v in repo.listar_vinculos()}
+    assert set(vinculos_v2) == nomes_catalogo
+    assert all(v.id_snapshot == v2.snapshot.identificador for v in vinculos_v2.values())
+    assert vinculos_v2["ibuprofeno"].status_identificacao.value == "identificado"
+    assert vinculos_v2["omeprazol"].status_identificacao.value == "pendente"
+    assert vinculos_v2["paracetamol"].status_identificacao.value == "ambiguo"
+    assert vinculos_v2["varfarina"].status_identificacao.value == "sem_correspondencia"
+    estados_v2 = repo_perfis.obter_estados_de_identificacao_do_catalogo()
+    assert {estado["data_referencia"] for estado in estados_v2.values()} == {"v2"}
+    assert estados_v2["ibuprofeno"]["status"] == "identificado"
+
+    leituras.clear()
+    reimportacao = importar_snapshot_anvisa_csv(banco, csv_v2)
+    assert reimportacao.snapshot_ja_existente
+    assert reimportacao.snapshot == v2.snapshot
+    assert reimportacao.conciliacao == v2.conciliacao
+    assert leituras == []

@@ -1289,6 +1289,21 @@ def test_interface_exibe_estado_identificacao_sem_validacao_clinica_e_alerta_des
     assert "não constitui validação clínica" in textos_ana.lower()
     assert not aplicacao.sidebar.warning
 
+    conexao = sqlite3.connect(caminho_banco)
+    try:
+        conexao.execute("BEGIN IMMEDIATE;")
+        conexao.execute(
+            "UPDATE conciliacao_medicamentos_catalogo SET status_identificacao = 'pendente' "
+            "WHERE nome_do_medicamento = 'varfarina';"
+        )
+        aplicacao.run(timeout=5)
+        assert not aplicacao.exception
+        assert "varfarina [identificação regulatória · anvisa_dados_abertos, 2026-12-11]" in (
+            extrair_textos_da_aplicacao(aplicacao)
+        )
+    finally:
+        conexao.close()
+
     # Permite cadastrar perfil com item ambiguo (paracetamol) sem bloquear declaracao sintetica
     aplicacao.sidebar.text_input(key="cadastro_perfil_nome").set_value("Perfil Ambiguo").run()
     aplicacao.sidebar.button(key="cadastro_perfil_adicionar_medicamento").click().run()
