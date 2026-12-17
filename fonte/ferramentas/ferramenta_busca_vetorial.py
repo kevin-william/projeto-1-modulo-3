@@ -115,11 +115,14 @@ def extrair_nomes_solicitados(consulta: str) -> list[str] | None:
 
 def extrair_interacao_explicita(texto: str) -> tuple[str, str] | None:
     """Extrai produto principal e termo mencionado, sem inferir equivalencia."""
-    normalizado = _normalizar_nome_exato(texto)
-    encontro = re.search(r"\bsobre (?:a )?interacao (?:de|entre) (.+?) (?:com|e) (.+)$", normalizado)
-    if not encontro:
-        return None
-    return encontro.group(1).strip(), encontro.group(2).strip()
+    for segmento in re.split(r"[?!.;]", texto):
+        normalizado = _normalizar_nome_exato(segmento)
+        if not normalizado:
+            continue
+        encontro = re.search(r"\bsobre (?:a )?interacao (?:de|entre) (.+?) (?:com|e) (.+)$", normalizado)
+        if encontro:
+            return encontro.group(1).strip(), encontro.group(2).strip()
+    return None
 
 
 def resolver_arquivos_do_indice(

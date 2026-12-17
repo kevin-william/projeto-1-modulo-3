@@ -384,3 +384,68 @@ def test_busca_respeita_produto_e_nao_converte_marca_em_principio_ativo(monkeypa
     trechos[:] = [trechos[4]] * 6
     apenas_associacao = BuscadorVetorialFaiss(tmp_path, vetorizador=Vetorizador())
     assert apenas_associacao.buscar_trechos("dipirona").estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+
+
+
+@pytest.mark.unitario
+def test_extrair_interacao_explicita_ignora_frases_seguintes_e_busca_faiss_multifrase(
+    monkeypatch, tmp_path
+) -> None:
+    import numpy as np
+    from fonte.ferramentas.ferramenta_busca_vetorial import (
+        BuscadorVetorialFaiss,
+        extrair_interacao_explicita,
+    )
+
+    consulta_multifrase = (
+        "O que a bula disponível no acervo diz sobre a interação de etoricoxibe com varfarina? "
+        "Cite a origem dos trechos encontrados."
+    )
+    assert extrair_interacao_explicita(consulta_multifrase) == ("etoricoxibe", "varfarina")
+    assert extrair_interacao_explicita(
+        "O que diz a bula sobre interação entre ácido acetilsalicílico e varfarina sódica; cite a fonte."
+    ) == ("acido acetilsalicilico", "varfarina sodica")
+    assert extrair_interacao_explicita(
+        "Fale sobre a interação de losartana potássica com ibuprofeno. Resuma em um parágrafo!"
+    ) == ("losartana potassica", "ibuprofeno")
+    assert extrair_interacao_explicita(
+        "O que diz a bula sobre interação de etoricoxibe com varfarina?"
+    ) == ("etoricoxibe", "varfarina")
+
+    class Indice:
+        ntotal = 2
+
+        def search(self, vetor, quantidade):
+            return (
+                np.array([[0.90, 0.80]], dtype="float32")[:, :quantidade],
+                np.array([[0, 1]])[:, :quantidade],
+            )
+
+    class Vetorizador:
+        def embed_query(self, consulta):
+            return [0.0] * 1024
+
+    trechos = [
+        {
+            "nome_arquivo": "105831002_etoricoxibe_profissional.txt",
+            "medicamento_normalizado": "etoricoxibe",
+            "texto": "6. INTERAÇÕES MEDICAMENTOSAS: varfarina em pacientes estabilizados com etoricoxibe.",
+            "posicao_faiss": 0,
+            "id_bula": "105831002",
+        },
+        {
+            "nome_arquivo": "999_etoricoxibe_profissional.txt",
+            "medicamento_normalizado": "etoricoxibe",
+            "texto": "Indicação para osteoartrite sem menção ao outro fármaco.",
+            "posicao_faiss": 1,
+            "id_bula": "999",
+        },
+    ]
+    monkeypatch.setattr(BuscadorVetorialFaiss, "_carregar_e_validar", lambda self: (Indice(), trechos))
+    buscador = BuscadorVetorialFaiss(tmp_path, vetorizador=Vetorizador())
+    resultado = buscador.buscar_trechos(consulta_multifrase, 4)
+
+    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert len(resultado.evidencias) == 1
+    assert "105831002_etoricoxibe_profissional.txt" in resultado.evidencias[0].referencia
+    assert "varfarina" in resultado.evidencias[0].trecho_ou_dado.lower()
