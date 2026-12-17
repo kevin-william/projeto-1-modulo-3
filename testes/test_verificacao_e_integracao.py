@@ -680,3 +680,69 @@ def test_fonte_indisponivel_impede_aprovacao_mesmo_com_outra_fonte():
     fluxo = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), memoria, DubleDeGerenciadorDeJanelaDeContexto(), AgenteComFalhaDeFonte(), verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia())
     assert "indisponível" in fluxo.conversar("perfil", "sessao", "1", "Pergunta")
     assert not memoria.registros
+
+
+@pytest.mark.unitario
+def test_verificacao_diferencia_sem_trecho_do_par_de_ausencia_de_bula() -> None:
+    from fonte.configuracao.contratos_de_dominio import DiagnosticoDaConsulta
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(),
+        DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        object(),
+        verificador_factual=DubleDeVerificadorFactual(),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+
+    sem_par = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+        evidencias=[],
+        codigo_de_diagnostico=DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR,
+        mensagem_de_diagnostico="Nenhum trecho pertinente foi encontrado no índice (integral).",
+    )
+    texto, aprovado, origem, selecionadas = fluxo._verificar_resposta_detalhada(
+        "Sem resposta confirmada.",
+        [ToolMessage(content=sem_par.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="f1")],
+        consulta_original="O que diz a bula sobre interação de etoricoxibe com paracetamol?",
+    )
+    assert not aprovado
+    assert origem == ""
+    assert selecionadas == []
+    assert texto.startswith("Limitação:")
+    assert "mencionou os dois medicamentos solicitados" in texto
+    assert "não indica ausência de interação" in texto
+
+    ausente = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+        evidencias=[],
+        codigo_de_diagnostico=DiagnosticoDaConsulta.MEDICAMENTO_AUSENTE,
+        mensagem_de_diagnostico="Não foi possível identificar com segurança o medicamento solicitado no índice.",
+    )
+    texto_ausente, aprovado_ausente, _, _ = fluxo._verificar_resposta_detalhada(
+        "Sem resposta confirmada.",
+        [ToolMessage(content=ausente.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="f2")],
+        consulta_original="O que diz a bula sobre ansitec?",
+    )
+    assert not aprovado_ausente
+    assert texto_ausente == (
+        "Limitação: não foi encontrada bula pertinente no índice configurado para a consulta. "
+        "Confira o nome ou consulte outra fonte."
+    )
+
+    ambiguo = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+        evidencias=[],
+        codigo_de_diagnostico=DiagnosticoDaConsulta.ESCOPO_NAO_RESOLVIDO,
+        mensagem_de_diagnostico="O nome corresponde a mais de uma bula no índice.",
+    )
+    texto_ambiguo, aprovado_ambiguo, _, _ = fluxo._verificar_resposta_detalhada(
+        "Sem resposta confirmada.",
+        [ToolMessage(content=ambiguo.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="f3")],
+        consulta_original="O que diz a bula sobre produto?",
+    )
+    assert not aprovado_ambiguo
+    assert "mais de uma bula no índice" in texto_ambiguo

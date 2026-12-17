@@ -27,6 +27,7 @@ from fonte.configuracao.contratos_de_dominio import (
     CampoDeclaradoDoPerfil,
     ClassificacaoFactual,
     ContextoDeclaradoDoPerfil,
+    DiagnosticoDaConsulta,
     EstadoDaConsulta,
     EstadoDaLeituraDePerfil,
     EstadoDeInformacaoDeclarada,
@@ -948,6 +949,13 @@ class OrquestradorDeConversa:
         if ausencia_faiss is not None and not evidencias:
             if "mais de uma bula" in ausencia_faiss.mensagem_de_diagnostico.casefold():
                 return "Limitação: o nome corresponde a mais de uma bula no índice. Não foi possível determinar qual produto consultar; peça orientação sobre a identificação.", False, "", []
+            if ausencia_faiss.codigo_de_diagnostico == DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR:
+                return (
+                    "Limitação: nenhum trecho recuperado nas bulas consultadas mencionou os dois "
+                    "medicamentos solicitados. Isso não indica ausência de interação; consulte outra "
+                    "fonte ou orientação profissional.",
+                    False, "", [],
+                )
             return "Limitação: não foi encontrada bula pertinente no índice configurado para a consulta. Confira o nome ou consulte outra fonte.", False, "", []
         # O simulador pode devolver a própria linha JSON para inspeção.
         if sqlite_explicito and interacao and not resposta.lstrip().startswith("{"):
