@@ -23,7 +23,6 @@ from fonte.memoria.catalogo_medicamentos_faiss import (
 )
 from fonte.memoria.conciliador_medicamentos_snapshot import (
     ErroDeSnapshotDeMedicamentos,
-    conciliar_catalogo_com_snapshot_ativo,
     importar_snapshot_anvisa_csv,
 )
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
@@ -227,7 +226,7 @@ def preparar_recursos_locais(
                 versao_ou_data=versao_snapshot_anvisa,
                 sha256_esperado=sha256_snapshot_anvisa,
             )
-            conciliacao = conciliar_catalogo_com_snapshot_ativo(caminho_banco)
+            conciliacao = importacao.conciliacao
         except ErroDeSnapshotDeMedicamentos as erro:
             raise ErroDePreparacaoDeRecursoLocal(
                 f"Falha ao importar ou conciliar snapshot oficial de medicamentos: {erro}"

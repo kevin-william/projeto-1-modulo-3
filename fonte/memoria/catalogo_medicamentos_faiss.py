@@ -398,7 +398,7 @@ def sincronizar_catalogo_de_medicamentos_do_indice(
 ) -> ResultadoDaSincronizacaoDoCatalogo:
     """Valida manifesto local e sincroniza nomes do indice FAISS no catalogo SQLite."""
     alvo_banco = Path(caminho_banco or configuracao.caminho_do_banco_de_dados_sqlite)
-    inicializar_banco_de_dados(alvo_banco)
+    inicializar_banco_de_dados(alvo_banco, reutilizar_se_inicializado=True)
 
     modo, diretorio = resolver_diretorio_do_indice_configurado(configuracao)
     caminho_faiss, caminho_metadados = resolver_arquivos_do_indice(diretorio, modo)

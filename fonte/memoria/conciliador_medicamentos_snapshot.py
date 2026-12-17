@@ -39,6 +39,8 @@ COLUNAS_OBRIGATORIAS_ANVISA: frozenset[str] = frozenset(
     }
 )
 _SEPARADOR_INGREDIENTES = re.compile(r"\s*(?:,|;|\+)\s*")
+_SITUACOES_REGULATORIAS_EM_CONFLITO = ("Ativo", "Inativo")
+_SITUACAO_REGULATORIA_CONFLITANTE = " / ".join(_SITUACOES_REGULATORIAS_EM_CONFLITO)
 
 
 class ErroDeSnapshotDeMedicamentos(RuntimeError):
@@ -53,6 +55,7 @@ class ResultadoDaImportacaoDeSnapshot:
     registros_importados: int
     linhas_ignoradas_incompletas: int
     linhas_fora_do_recorte: int
+    conciliacao: ResultadoDaConciliacaoDeCatalogo
     snapshot_ja_existente: bool = False
 
 
@@ -122,7 +125,6 @@ def _ler_linhas_csv_anvisa(
             f"Colunas obrigatorias ausentes no snapshot oficial: {', '.join(faltantes)}."
         )
 
-    registros: list[RegistroDeFonteDeMedicamento] = []
     ignoradas_incompletas = 0
     fora_do_recorte = 0
     registros_por_chave: dict[tuple[str, str], RegistroDeFonteDeMedicamento] = {}
@@ -157,21 +159,33 @@ def _ler_linhas_csv_anvisa(
             )
         chave = (registro.numero_registro_produto, registro.apresentacao)
         anterior = registros_por_chave.get(chave)
-        if anterior is not None:
-            if anterior != registro:
-                raise ErroDeSnapshotDeMedicamentos(
-                    "Snapshot contem registros conflitantes para o mesmo numero e apresentacao."
-                )
+        if anterior == registro:
             continue
+        if anterior is not None:
+            # O CSV oficial repete a mesma chave com Ativo e Inativo. Mantem
+            # ambas as situacoes na mesma linha sem declarar o registro ativo.
+            if (
+                registro.situacao_registro in _SITUACOES_REGULATORIAS_EM_CONFLITO
+                and anterior.situacao_registro in (
+                    *_SITUACOES_REGULATORIAS_EM_CONFLITO, _SITUACAO_REGULATORIA_CONFLITANTE,
+                )
+                and anterior.model_copy(update={"situacao_registro": registro.situacao_registro}) == registro
+            ):
+                registros_por_chave[chave] = anterior.model_copy(
+                    update={"situacao_registro": _SITUACAO_REGULATORIA_CONFLITANTE},
+                )
+                continue
+            raise ErroDeSnapshotDeMedicamentos(
+                "Snapshot contem registros conflitantes para o mesmo numero e apresentacao."
+            )
         registros_por_chave[chave] = registro
-        registros.append(registro)
 
-    if not registros:
+    if not registros_por_chave:
         raise ErroDeSnapshotDeMedicamentos(
             "Snapshot nao contem nenhum registro valido de medicamento apos filtragem."
         )
 
-    return registros, ignoradas_incompletas, fora_do_recorte
+    return list(registros_por_chave.values()), ignoradas_incompletas, fora_do_recorte
 
 
 def importar_snapshot_anvisa_csv(
@@ -182,6 +196,7 @@ def importar_snapshot_anvisa_csv(
     sha256_esperado: str | None = None,
     url_origem: str = URL_OFICIAL_ANVISA_CSV,
     fonte: str = FONTE_OFICIAL_ANVISA,
+    identificadores_verificados: Mapping[str, str] | None = None,
     _apos_registros: Callable[[sqlite3.Connection], None] | None = None,
 ) -> ResultadoDaImportacaoDeSnapshot:
     """Importa um snapshot CSV autorizado de forma offline, versionada e atomica."""
@@ -204,115 +219,60 @@ def importar_snapshot_anvisa_csv(
     )
 
     repositorio = RepositorioDeConciliacaoDeMedicamentosSqlite(caminho_do_banco)
-    with closing(repositorio._abrir_conexao(isolation_level=None)) as conexao:
-        conexao.execute("BEGIN IMMEDIATE;")
-        try:
-            existente = conexao.execute(
-                """
-                SELECT identificador, fonte, url_origem, versao_ou_data,
-                       sha256_arquivo, quantidade_registros, ativo, importado_em
-                FROM snapshots_fonte_medicamentos
-                WHERE sha256_arquivo = ?;
-                """,
-                (sha256_real,),
-            ).fetchone()
-
-            if existente is not None:
-                id_snapshot = int(existente[0])
-                _ativar_snapshot(conexao, id_snapshot)
-                linha_final = conexao.execute(
-                    """
-                    SELECT identificador, fonte, url_origem, versao_ou_data,
-                           sha256_arquivo, quantidade_registros, ativo, importado_em
-                    FROM snapshots_fonte_medicamentos
-                    WHERE identificador = ?;
-                    """,
-                    (id_snapshot,),
-                ).fetchone()
-                conexao.execute("COMMIT;")
-                assert linha_final is not None
-                return ResultadoDaImportacaoDeSnapshot(
-                    snapshot=SnapshotDeFonteDeMedicamentos(
-                        identificador=int(linha_final[0]),
-                        fonte=str(linha_final[1]),
-                        url_origem=str(linha_final[2]),
-                        versao_ou_data=str(linha_final[3]),
-                        sha256_arquivo=str(linha_final[4]),
-                        quantidade_registros=int(linha_final[5]),
-                        ativo=bool(linha_final[6]),
-                        importado_em=str(linha_final[7]),
-                    ),
-                    registros_importados=int(linha_final[5]),
-                    linhas_ignoradas_incompletas=ignoradas_incompletas,
-                    linhas_fora_do_recorte=fora_do_recorte,
-                    snapshot_ja_existente=True,
-                )
-
+    # A transacao de escrita e a area de preparacao. Leitores externos continuam
+    # vendo o snapshot com seus vinculos anteriores ate o commit conjunto.
+    with repositorio._transacao_de_escrita(permitir_cache_spill=False) as conexao:
+        preparacao = RepositorioDeConciliacaoDeMedicamentosSqlite(caminho_do_banco, conexao=conexao)
+        existente = conexao.execute(
+            "SELECT identificador FROM snapshots_fonte_medicamentos WHERE sha256_arquivo = ?",
+            (sha256_real,),
+        ).fetchone()
+        if existente is not None:
+            id_snapshot = int(existente[0])
+        else:
             cursor = conexao.execute(
                 """
                 INSERT INTO snapshots_fonte_medicamentos (
-                    fonte, url_origem, versao_ou_data, sha256_arquivo,
-                    quantidade_registros, ativo
-                ) VALUES (?, ?, ?, ?, ?, 0);
+                    fonte, url_origem, versao_ou_data, sha256_arquivo, quantidade_registros, ativo
+                ) VALUES (?, ?, ?, ?, ?, 0)
                 """,
-                (
-                    fonte.strip(),
-                    url_origem.strip(),
-                    versao_efetiva,
-                    sha256_real,
-                    len(registros),
-                ),
+                (fonte.strip(), url_origem.strip(), versao_efetiva, sha256_real, len(registros)),
             )
             id_snapshot = int(cursor.lastrowid)
-
             for registro in registros:
-                repositorio._inserir_registro_em_conexao(
-                    conexao,
-                    registro.model_copy(update={"id_snapshot": id_snapshot}),
+                preparacao._inserir_registro_em_conexao(
+                    conexao, registro.model_copy(update={"id_snapshot": id_snapshot}),
                 )
-
             if _apos_registros is not None:
                 _apos_registros(conexao)
 
-            _ativar_snapshot(conexao, id_snapshot)
+        _ativar_snapshot(conexao, id_snapshot)
+        conciliacao = _conciliar_catalogo(preparacao, identificadores_verificados, em_publicacao=True)
+        incompleto = conexao.execute(
+            """
+            SELECT 1 FROM catalogo_de_medicamentos_para_perfis c
+            LEFT JOIN conciliacao_medicamentos_catalogo v
+                ON v.nome_do_medicamento = c.nome_do_medicamento
+            WHERE v.id_snapshot IS NOT ?
+               OR v.status_identificacao NOT IN ('identificado', 'pendente', 'ambiguo', 'sem_correspondencia')
+            LIMIT 1
+            """,
+            (id_snapshot,),
+        ).fetchone()
+        if incompleto is not None:
+            raise ErroDeSnapshotDeMedicamentos("Conciliacao incompleta para o novo snapshot.")
+        if conexao.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise ErroDeSnapshotDeMedicamentos("Violacao de integridade referencial na publicacao.")
+        snapshot = preparacao.obter_snapshot_ativo()
+        assert snapshot is not None
 
-            violacoes = conexao.execute("PRAGMA foreign_key_check;").fetchall()
-            if violacoes:
-                raise sqlite3.IntegrityError(
-                    f"Violacao de integridade referencial apos importacao de snapshot: {violacoes}"
-                )
-
-            linha_final = conexao.execute(
-                """
-                SELECT identificador, fonte, url_origem, versao_ou_data,
-                       sha256_arquivo, quantidade_registros, ativo, importado_em
-                FROM snapshots_fonte_medicamentos
-                WHERE identificador = ?;
-                """,
-                (id_snapshot,),
-            ).fetchone()
-            conexao.execute("COMMIT;")
-        except Exception:
-            if conexao.in_transaction:
-                conexao.execute("ROLLBACK;")
-            raise
-
-    assert linha_final is not None
     return ResultadoDaImportacaoDeSnapshot(
-        snapshot=SnapshotDeFonteDeMedicamentos(
-            identificador=int(linha_final[0]),
-            fonte=str(linha_final[1]),
-            url_origem=str(linha_final[2]),
-            versao_ou_data=str(linha_final[3]),
-            sha256_arquivo=str(linha_final[4]),
-            quantidade_registros=int(linha_final[5]),
-            ativo=bool(linha_final[6]),
-            importado_em=str(linha_final[7]),
-        ),
-        registros_importados=len(registros),
+        snapshot=snapshot,
+        registros_importados=snapshot.quantidade_registros,
         linhas_ignoradas_incompletas=ignoradas_incompletas,
         linhas_fora_do_recorte=fora_do_recorte,
-        snapshot_ja_existente=False,
+        conciliacao=conciliacao,
+        snapshot_ja_existente=existente is not None,
     )
 
 
@@ -344,7 +304,7 @@ def _resumir_candidato(
     linha_registro: tuple[Any, ...], ingredientes_por_registro: dict[int, list[str]]
 ) -> dict[str, Any]:
     id_reg = int(linha_registro[0])
-    return {
+    candidato = {
         "id_registro_fonte": id_reg,
         "numero_registro_produto": str(linha_registro[1]),
         "nome_produto": str(linha_registro[2]),
@@ -353,6 +313,9 @@ def _resumir_candidato(
         "apresentacao": str(linha_registro[5]),
         "ingredientes": ingredientes_por_registro.get(id_reg, []),
     }
+    if candidato["situacao_registro"] == _SITUACAO_REGULATORIA_CONFLITANTE:
+        candidato["situacoes_registro_em_conflito"] = list(_SITUACOES_REGULATORIAS_EM_CONFLITO)
+    return candidato
 
 
 def conciliar_catalogo_com_snapshot_ativo(
@@ -368,10 +331,22 @@ def conciliar_catalogo_com_snapshot_ativo(
     - Correspondencia apenas por nome (mesmo exato) NUNCA aprova automaticamente:
       gera `pendente` (1 candidato unico para revisao humana) ou `ambiguo` (multiplos registros,
       apresentacoes ou ingredientes distintos).
-    - Vinculos previamente `identificado` sao reavaliados em novo snapshot: se o registro
-      desapareceu, foi inativado/expirado ou teve nome/ingredientes alterados, passa a `desatualizado`.
+    - Um identificador explicito cujo registro esta inativo ou vencido gera `desatualizado`.
     """
     repositorio = RepositorioDeConciliacaoDeMedicamentosSqlite(caminho_do_banco)
+    with repositorio._transacao_de_escrita() as conexao:
+        return _conciliar_catalogo(
+            RepositorioDeConciliacaoDeMedicamentosSqlite(caminho_do_banco, conexao=conexao),
+            identificadores_verificados,
+        )
+
+
+def _conciliar_catalogo(
+    repositorio: RepositorioDeConciliacaoDeMedicamentosSqlite,
+    identificadores_verificados: Mapping[str, str] | None,
+    *,
+    em_publicacao: bool = False,
+) -> ResultadoDaConciliacaoDeCatalogo:
     snapshot = repositorio.obter_snapshot_ativo()
     if snapshot is None or snapshot.identificador is None:
         raise ErroDeSnapshotDeMedicamentos(
@@ -384,7 +359,7 @@ def conciliar_catalogo_com_snapshot_ativo(
         if k and k.strip() and v and v.strip()
     }
 
-    with closing(repositorio._abrir_conexao(isolation_level="")) as conexao:
+    with repositorio._conexao_de_leitura() as conexao:
         nomes_catalogo = [
             str(r[0])
             for r in conexao.execute(
@@ -424,10 +399,32 @@ def conciliar_catalogo_com_snapshot_ativo(
     for nome_catalogo in nomes_catalogo:
         vinculo_atual = repositorio.obter_vinculo(nome_catalogo)
 
-        # A troca de snapshot invalida identificacoes anteriores. Nao restaurar
-        # automaticamente uma decisao humana, inclusive apos revogacao.
-        if vinculo_atual is not None and vinculo_atual.metodo in {"revogacao", "troca_snapshot"}:
-            contagem[vinculo_atual.status_identificacao.value] = contagem.get(vinculo_atual.status_identificacao.value, 0) + 1
+        # Uma revogacao continua pendente de revisao, inclusive na nova versao.
+        if vinculo_atual is not None and vinculo_atual.metodo == "revogacao":
+            if vinculo_atual.id_snapshot != id_snapshot:
+                repositorio.registrar_vinculo_e_decisao(
+                    nome_do_medicamento=nome_catalogo,
+                    status_novo=StatusDeIdentificacaoDeMedicamento.PENDENTE,
+                    metodo="revogacao",
+                    decisao="manter_revogacao",
+                    id_snapshot=id_snapshot,
+                    fonte=snapshot.fonte,
+                    versao_ou_hash=snapshot.sha256_arquivo,
+                    data_referencia=snapshot.versao_ou_data,
+                    evidencia={"motivo": "Revogacao anterior exige nova revisao humana."},
+                    revisor_humano=vinculo_atual.revisor_humano,
+                )
+            contagem["pendente"] = contagem.get("pendente", 0) + 1
+            continue
+        if (
+            vinculo_atual is not None
+            and vinculo_atual.id_snapshot == id_snapshot
+            and vinculo_atual.metodo in {"candidato_textual", "identificador_verificavel"}
+            and nome_catalogo not in mapa_ids_verificados
+            and vinculo_atual.status_identificacao != StatusDeIdentificacaoDeMedicamento.DESATUALIZADO
+        ):
+            status = vinculo_atual.status_identificacao.value
+            contagem[status] = contagem.get(status, 0) + 1
             continue
 
         # 1. Reavaliacao de item ja identificado quando o snapshot ativo mudou
@@ -443,7 +440,7 @@ def conciliar_catalogo_com_snapshot_ativo(
 
             # Inclui bancos anteriores a invalidacao atomica: mudanca de versao
             # requer revisao e nunca revalida apenas pelo numero de registro.
-            novo_vinculo = repositorio.registrar_vinculo_e_decisao(
+            vinculo_atual = repositorio.registrar_vinculo_e_decisao(
                 nome_do_medicamento=nome_catalogo,
                 status_novo=StatusDeIdentificacaoDeMedicamento.DESATUALIZADO,
                 metodo="troca_snapshot",
@@ -459,14 +456,14 @@ def conciliar_catalogo_com_snapshot_ativo(
                 revisor_humano=vinculo_atual.revisor_humano,
                 justificativa="Snapshot alterado; exige nova revisao.",
             )
-            contagem[novo_vinculo.status_identificacao.value] = (
-                contagem.get(novo_vinculo.status_identificacao.value, 0) + 1
-            )
-            continue
+            if not em_publicacao:
+                status = vinculo_atual.status_identificacao.value
+                contagem[status] = contagem.get(status, 0) + 1
+                continue
 
         # 2. Correspondencia deterministica por identificador verificavel explicito
         id_verificado = mapa_ids_verificados.get(nome_catalogo)
-        if id_verificado:
+        if id_verificado and not (vinculo_atual is not None and vinculo_atual.metodo == "troca_snapshot"):
             encontrados = por_numero_registro.get(id_verificado, [])
             if not encontrados:
                 novo_vinculo = repositorio.registrar_vinculo_e_decisao(
@@ -481,7 +478,7 @@ def conciliar_catalogo_com_snapshot_ativo(
                     data_referencia=snapshot.versao_ou_data,
                     evidencia={"identificador_solicitado": id_verificado, "candidatos": []},
                 )
-            elif len(encontrados) > 1:
+            elif len(encontrados) > 1 or encontrados[0][4] == _SITUACAO_REGULATORIA_CONFLITANTE:
                 novo_vinculo = repositorio.registrar_vinculo_e_decisao(
                     nome_do_medicamento=nome_catalogo,
                     status_novo=StatusDeIdentificacaoDeMedicamento.AMBIGUO,
@@ -493,7 +490,7 @@ def conciliar_catalogo_com_snapshot_ativo(
                     versao_ou_hash=snapshot.sha256_arquivo,
                     data_referencia=snapshot.versao_ou_data,
                     evidencia={
-                        "motivo": "Multiplas apresentacoes/registros para o mesmo identificador; requer revisao humana.",
+                        "motivo": "Multiplos registros ou situacoes conflitantes para o identificador; requer revisao humana.",
                         "candidatos": [
                             _resumir_candidato(c, ingredientes_por_registro) for c in encontrados
                         ],
@@ -502,9 +499,14 @@ def conciliar_catalogo_com_snapshot_ativo(
             else:
                 unico = encontrados[0]
                 if not _registro_esta_ativo(str(unico[4]), str(unico[7])):
+                    status = (
+                        StatusDeIdentificacaoDeMedicamento.PENDENTE
+                        if em_publicacao
+                        else StatusDeIdentificacaoDeMedicamento.DESATUALIZADO
+                    )
                     novo_vinculo = repositorio.registrar_vinculo_e_decisao(
                         nome_do_medicamento=nome_catalogo,
-                        status_novo=StatusDeIdentificacaoDeMedicamento.DESATUALIZADO,
+                        status_novo=status,
                         metodo="identificador_verificavel",
                         decisao="registro_inativo",
                         id_registro_fonte=int(unico[0]),
@@ -557,7 +559,7 @@ def conciliar_catalogo_com_snapshot_ativo(
                 data_referencia=snapshot.versao_ou_data,
                 evidencia={"termo_normalizado": nome_norm, "candidatos": []},
             )
-        elif len(candidatos_nome) == 1:
+        elif len(candidatos_nome) == 1 and candidatos_nome[0][4] != _SITUACAO_REGULATORIA_CONFLITANTE:
             candidato = candidatos_nome[0]
             novo_vinculo = repositorio.registrar_vinculo_e_decisao(
                 nome_do_medicamento=nome_catalogo,
@@ -585,7 +587,7 @@ def conciliar_catalogo_com_snapshot_ativo(
                 versao_ou_hash=snapshot.sha256_arquivo,
                 data_referencia=snapshot.versao_ou_data,
                 evidencia={
-                    "motivo": "Multiplos registros/apresentacoes/ingredientes encontrados para o mesmo nome.",
+                    "motivo": "Multiplos registros ou situacoes conflitantes para o mesmo nome; requer revisao humana.",
                     "candidatos": [
                         _resumir_candidato(c, ingredientes_por_registro) for c in candidatos_nome
                     ],
@@ -633,6 +635,8 @@ def aprovar_conciliacao_por_revisao_humana(
         ).fetchone()
     if linha is None:
         raise ValueError("Registro de fonte informado nao pertence ao snapshot ativo.")
+    if linha[5] == _SITUACAO_REGULATORIA_CONFLITANTE:
+        raise ValueError("Registro com situacoes conflitantes exige esclarecimento da fonte antes da aprovacao.")
     if not _registro_esta_ativo(str(linha[5]), str(linha[6])):
         raise ValueError("Registro inativo nao pode ser aprovado como identificado.")
 

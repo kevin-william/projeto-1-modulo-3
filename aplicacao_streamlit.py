@@ -611,7 +611,9 @@ def montar_contexto_da_interface(
     configuracao: ConfiguracaoDoSistema,
 ) -> ContextoDaInterface:
     """Monta explicitamente todas as dependências do `OrquestradorDeConversa`."""
-    caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
+    caminho_banco = inicializar_banco_de_dados(
+        configuracao.caminho_do_banco_de_dados_sqlite, reutilizar_se_inicializado=True,
+    )
     configuracao_efetiva = configuracao.model_copy(
         update={
             "caminho_do_banco_de_dados_sqlite": caminho_banco,
@@ -1229,7 +1231,9 @@ def executar_aplicacao_streamlit() -> None:
         return
 
     try:
-        caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
+        caminho_banco = inicializar_banco_de_dados(
+            configuracao.caminho_do_banco_de_dados_sqlite, reutilizar_se_inicializado=True,
+        )
         resultado_sincronizacao_catalogo = sincronizar_catalogo_com_tolerancia_a_falha(
             configuracao,
             caminho_banco=caminho_banco,

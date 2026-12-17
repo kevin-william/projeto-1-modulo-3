@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import sqlite3
 import unicodedata
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from datetime import date, datetime
-from collections.abc import Sequence
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -79,11 +79,33 @@ def _ativar_snapshot(conexao: sqlite3.Connection, id_snapshot: int) -> None:
         (id_snapshot,),
     )
 
+
 class RepositorioDeConciliacaoDeMedicamentosSqlite:
     """Persiste snapshots oficiais, registros/ingredientes, vinculos e historico de decisoes."""
 
-    def __init__(self, caminho_do_banco: str | Path) -> None:
+    def __init__(self, caminho_do_banco: str | Path, *, conexao: sqlite3.Connection | None = None) -> None:
         self.caminho_do_banco = Path(caminho_do_banco)
+        self._conexao_compartilhada = conexao
+
+    def _conexao_de_leitura(self) -> AbstractContextManager[sqlite3.Connection]:
+        if self._conexao_compartilhada is not None:
+            return nullcontext(self._conexao_compartilhada)
+        return closing(self._abrir_conexao(isolation_level=""))
+
+    @contextmanager
+    def _transacao_de_escrita(self, *, permitir_cache_spill: bool = True) -> Iterator[sqlite3.Connection]:
+        if self._conexao_compartilhada is not None:
+            if not self._conexao_compartilhada.in_transaction:
+                raise RuntimeError("A conexão compartilhada deve estar em uma transação de escrita.")
+            yield self._conexao_compartilhada
+            return
+        with closing(self._abrir_conexao(isolation_level=None)) as conexao, conexao:
+            if not permitir_cache_spill:
+                # O SQLite aplica a politica de spill ao iniciar a transacao.
+                # Sem spill, o journal de rollback deixa leitores entrarem ate o commit.
+                conexao.execute("PRAGMA cache_spill = OFF;")
+            conexao.execute("BEGIN IMMEDIATE;")
+            yield conexao
 
     def _abrir_conexao(self, *, isolation_level: str | None = None) -> sqlite3.Connection:
         if not self.caminho_do_banco.is_file():
@@ -185,7 +207,7 @@ class RepositorioDeConciliacaoDeMedicamentosSqlite:
 
     def obter_snapshot_ativo(self) -> SnapshotDeFonteDeMedicamentos | None:
         """Retorna o snapshot oficial marcado como ativo, se houver."""
-        with closing(self._abrir_conexao(isolation_level="")) as conexao:
+        with self._conexao_de_leitura() as conexao:
             linha = conexao.execute(
                 """
                 SELECT identificador, fonte, url_origem, versao_ou_data,
@@ -343,145 +365,138 @@ class RepositorioDeConciliacaoDeMedicamentosSqlite:
 
         evidencia_serializada = json.dumps(evidencia or {}, ensure_ascii=False, sort_keys=True)
 
-        with closing(self._abrir_conexao(isolation_level=None)) as conexao:
-            conexao.execute("BEGIN IMMEDIATE;")
-            try:
-                if status_novo == StatusDeIdentificacaoDeMedicamento.IDENTIFICADO:
-                    registro_atual = conexao.execute(
-                        """SELECT r.numero_registro_produto, r.situacao_registro, r.data_vencimento_registro
-                           FROM registros_fonte_medicamentos r
-                           JOIN snapshots_fonte_medicamentos s ON s.identificador = r.id_snapshot
-                           WHERE r.identificador = ? AND r.id_snapshot = ? AND s.ativo = 1""",
-                        (id_registro_fonte, id_snapshot),
-                    ).fetchone()
-                    if (registro_atual is None
-                        or str(registro_atual[0]) != identificador_externo.strip()
-                        or not registro_ativo(str(registro_atual[1]), str(registro_atual[2]))):
-                        raise ValueError("Registro de identificacao nao pertence ao snapshot ativo ou esta inativo.")
-                    if metodo_limpo == "identificador_verificavel":
-                        quantidade = conexao.execute(
-                            "SELECT COUNT(*) FROM registros_fonte_medicamentos WHERE id_snapshot = ? AND numero_registro_produto = ?",
-                            (id_snapshot, identificador_externo.strip()),
-                        ).fetchone()[0]
-                        if quantidade != 1:
-                            raise ValueError("Identificador regulatorio nao e unico no snapshot ativo.")
-                anterior = conexao.execute(
-                    """
-                    SELECT status_identificacao
-                    FROM conciliacao_medicamentos_catalogo
-                    WHERE nome_do_medicamento = ?;
-                    """,
-                    (nome_limpo,),
+        with self._transacao_de_escrita() as conexao:
+            if status_novo == StatusDeIdentificacaoDeMedicamento.IDENTIFICADO:
+                registro_atual = conexao.execute(
+                    """SELECT r.numero_registro_produto, r.situacao_registro, r.data_vencimento_registro
+                       FROM registros_fonte_medicamentos r
+                       JOIN snapshots_fonte_medicamentos s ON s.identificador = r.id_snapshot
+                       WHERE r.identificador = ? AND r.id_snapshot = ? AND s.ativo = 1""",
+                    (id_registro_fonte, id_snapshot),
                 ).fetchone()
-                status_anterior = str(anterior[0]) if anterior is not None else ""
+                if (registro_atual is None
+                    or str(registro_atual[0]) != identificador_externo.strip()
+                    or not registro_ativo(str(registro_atual[1]), str(registro_atual[2]))):
+                    raise ValueError("Registro de identificacao nao pertence ao snapshot ativo ou esta inativo.")
+                if metodo_limpo == "identificador_verificavel":
+                    quantidade = conexao.execute(
+                        "SELECT COUNT(*) FROM registros_fonte_medicamentos WHERE id_snapshot = ? AND numero_registro_produto = ?",
+                        (id_snapshot, identificador_externo.strip()),
+                    ).fetchone()[0]
+                    if quantidade != 1:
+                        raise ValueError("Identificador regulatorio nao e unico no snapshot ativo.")
+            anterior = conexao.execute(
+                """
+                SELECT status_identificacao
+                FROM conciliacao_medicamentos_catalogo
+                WHERE nome_do_medicamento = ?;
+                """,
+                (nome_limpo,),
+            ).fetchone()
+            status_anterior = str(anterior[0]) if anterior is not None else ""
 
-                conexao.execute(
-                    """
-                    INSERT INTO conciliacao_medicamentos_catalogo (
-                        nome_do_medicamento,
-                        status_identificacao,
-                        id_registro_fonte,
-                        id_snapshot,
-                        fonte,
-                        identificador_externo,
-                        versao_ou_hash,
-                        data_referencia,
-                        situacao_regulatoria,
-                        metodo,
-                        evidencia_json,
-                        revisor_humano,
-                        atualizado_em
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                    ON CONFLICT(nome_do_medicamento) DO UPDATE SET
-                        status_identificacao = excluded.status_identificacao,
-                        id_registro_fonte = excluded.id_registro_fonte,
-                        id_snapshot = excluded.id_snapshot,
-                        fonte = excluded.fonte,
-                        identificador_externo = excluded.identificador_externo,
-                        versao_ou_hash = excluded.versao_ou_hash,
-                        data_referencia = excluded.data_referencia,
-                        situacao_regulatoria = excluded.situacao_regulatoria,
-                        metodo = excluded.metodo,
-                        evidencia_json = excluded.evidencia_json,
-                        revisor_humano = excluded.revisor_humano,
-                        atualizado_em = CURRENT_TIMESTAMP;
-                    """,
-                    (
-                        nome_limpo,
-                        status_novo.value,
-                        id_registro_fonte,
-                        id_snapshot,
-                        fonte.strip(),
-                        identificador_externo.strip(),
-                        versao_ou_hash.strip(),
-                        data_referencia.strip(),
-                        situacao_regulatoria.strip(),
-                        metodo_limpo,
-                        evidencia_serializada,
-                        revisor_limpo,
-                    ),
-                )
-                conexao.execute(
-                    """
-                    INSERT INTO historico_decisoes_conciliacao (
-                        nome_do_medicamento,
-                        status_anterior,
-                        status_novo,
-                        id_registro_fonte,
-                        id_snapshot,
-                        metodo,
-                        decisao,
-                        evidencia_json,
-                        revisor_humano,
-                        justificativa
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """,
-                    (
-                        nome_limpo,
-                        status_anterior,
-                        status_novo.value,
-                        id_registro_fonte,
-                        id_snapshot,
-                        metodo_limpo,
-                        decisao_limpa,
-                        evidencia_serializada,
-                        revisor_limpo,
-                        justificativa.strip(),
-                    ),
-                )
-                linha = conexao.execute(
-                    """
-                    SELECT
-                        nome_do_medicamento,
-                        status_identificacao,
-                        id_registro_fonte,
-                        id_snapshot,
-                        fonte,
-                        identificador_externo,
-                        versao_ou_hash,
-                        data_referencia,
-                        situacao_regulatoria,
-                        metodo,
-                        evidencia_json,
-                        revisor_humano,
-                        atualizado_em
-                    FROM conciliacao_medicamentos_catalogo
-                    WHERE nome_do_medicamento = ?;
-                    """,
-                    (nome_limpo,),
-                ).fetchone()
-                conexao.execute("COMMIT;")
-            except Exception:
-                if conexao.in_transaction:
-                    conexao.execute("ROLLBACK;")
-                raise
+            conexao.execute(
+                """
+                INSERT INTO conciliacao_medicamentos_catalogo (
+                    nome_do_medicamento,
+                    status_identificacao,
+                    id_registro_fonte,
+                    id_snapshot,
+                    fonte,
+                    identificador_externo,
+                    versao_ou_hash,
+                    data_referencia,
+                    situacao_regulatoria,
+                    metodo,
+                    evidencia_json,
+                    revisor_humano,
+                    atualizado_em
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(nome_do_medicamento) DO UPDATE SET
+                    status_identificacao = excluded.status_identificacao,
+                    id_registro_fonte = excluded.id_registro_fonte,
+                    id_snapshot = excluded.id_snapshot,
+                    fonte = excluded.fonte,
+                    identificador_externo = excluded.identificador_externo,
+                    versao_ou_hash = excluded.versao_ou_hash,
+                    data_referencia = excluded.data_referencia,
+                    situacao_regulatoria = excluded.situacao_regulatoria,
+                    metodo = excluded.metodo,
+                    evidencia_json = excluded.evidencia_json,
+                    revisor_humano = excluded.revisor_humano,
+                    atualizado_em = CURRENT_TIMESTAMP;
+                """,
+                (
+                    nome_limpo,
+                    status_novo.value,
+                    id_registro_fonte,
+                    id_snapshot,
+                    fonte.strip(),
+                    identificador_externo.strip(),
+                    versao_ou_hash.strip(),
+                    data_referencia.strip(),
+                    situacao_regulatoria.strip(),
+                    metodo_limpo,
+                    evidencia_serializada,
+                    revisor_limpo,
+                ),
+            )
+            conexao.execute(
+                """
+                INSERT INTO historico_decisoes_conciliacao (
+                    nome_do_medicamento,
+                    status_anterior,
+                    status_novo,
+                    id_registro_fonte,
+                    id_snapshot,
+                    metodo,
+                    decisao,
+                    evidencia_json,
+                    revisor_humano,
+                    justificativa
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    nome_limpo,
+                    status_anterior,
+                    status_novo.value,
+                    id_registro_fonte,
+                    id_snapshot,
+                    metodo_limpo,
+                    decisao_limpa,
+                    evidencia_serializada,
+                    revisor_limpo,
+                    justificativa.strip(),
+                ),
+            )
+            linha = conexao.execute(
+                """
+                SELECT
+                    nome_do_medicamento,
+                    status_identificacao,
+                    id_registro_fonte,
+                    id_snapshot,
+                    fonte,
+                    identificador_externo,
+                    versao_ou_hash,
+                    data_referencia,
+                    situacao_regulatoria,
+                    metodo,
+                    evidencia_json,
+                    revisor_humano,
+                    atualizado_em
+                FROM conciliacao_medicamentos_catalogo
+                WHERE nome_do_medicamento = ?;
+                """,
+                (nome_limpo,),
+            ).fetchone()
 
         assert linha is not None
         return self._linha_para_vinculo(linha)
 
     def obter_vinculo(self, nome_do_medicamento: str) -> VinculoDeConciliacaoDeMedicamento | None:
         """Recupera o vinculo vigente de um nome do catalogo, ou None se ainda sem conciliacao."""
-        with closing(self._abrir_conexao(isolation_level="")) as conexao:
+        with self._conexao_de_leitura() as conexao:
             linha = conexao.execute(
                 """
                 SELECT

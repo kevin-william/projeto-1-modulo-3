@@ -721,7 +721,14 @@ def popular_perfis_sinteticos(conexao: sqlite3.Connection) -> None:
     )
 
 
-def inicializar_banco_de_dados(caminho_do_banco: Path | None = None) -> Path:
+_VERSAO_DO_ESQUEMA_SQLITE = 1
+
+
+def inicializar_banco_de_dados(
+    caminho_do_banco: Path | None = None,
+    *,
+    reutilizar_se_inicializado: bool = False,
+) -> Path:
     """Cria esquema, migra catalogo de selecao e popula dados iniciais de forma idempotente."""
     caminho_alvo = caminho_do_banco
     if caminho_alvo is None:
@@ -730,6 +737,10 @@ def inicializar_banco_de_dados(caminho_do_banco: Path | None = None) -> Path:
 
     conexao = abrir_conexao_sqlite(caminho_alvo, isolation_level=None)
     try:
+        if reutilizar_se_inicializado:
+            versao = conexao.execute("PRAGMA user_version;").fetchone()[0]
+            if versao == _VERSAO_DO_ESQUEMA_SQLITE:
+                return caminho_alvo
         conexao.execute("BEGIN IMMEDIATE;")
         criar_esquema_do_banco(conexao)
         popular_medicamentos_de_referencia(conexao)
@@ -742,6 +753,7 @@ def inicializar_banco_de_dados(caminho_do_banco: Path | None = None) -> Path:
             raise sqlite3.IntegrityError(
                 f"Violacao de integridade referencial detectada na inicializacao: {violacoes}"
             )
+        conexao.execute(f"PRAGMA user_version = {_VERSAO_DO_ESQUEMA_SQLITE};")
         conexao.execute("COMMIT;")
     except Exception:
         if conexao.in_transaction:
