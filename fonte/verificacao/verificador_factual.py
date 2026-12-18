@@ -89,17 +89,36 @@ def remover_prefixo_atributivo_da_hipotese(hipotese: str) -> str:
     return texto
 
 
-def _gerar_janelas_de_sentencas(premissa: str, tamanho_janela: int = 3) -> list[str]:
+def _gerar_janelas_de_sentencas(
+    premissa: str, tamanho_janela: int = 3, passo: int = 2
+) -> list[str]:
     texto = " ".join(premissa.split())
     if not texto:
         return [""]
     frases = [parte.strip() for parte in re.split(r"(?<=[.!?])\s+", texto) if parte.strip()]
     if len(frases) <= tamanho_janela:
         return [texto]
-    return [
+    janelas = [
         " ".join(frases[i : i + tamanho_janela])
-        for i in range(len(frases) - tamanho_janela + 1)
+        for i in range(0, len(frases) - tamanho_janela + 1, passo)
     ]
+    ultima = " ".join(frases[-tamanho_janela:])
+    if janelas[-1] != ultima:
+        janelas.append(ultima)
+    return janelas
+
+
+def _ordenar_janelas_por_relevancia(janelas: list[str], hipotese: str) -> list[str]:
+    termos_hipotese = {
+        termo for termo in normalizar_frase(hipotese).split() if len(termo) >= 3
+    }
+    if not termos_hipotese or len(janelas) <= 1:
+        return janelas
+    return sorted(
+        janelas,
+        key=lambda janela: len(termos_hipotese & set(normalizar_frase(janela).split())),
+        reverse=True,
+    )
 
 
 def _agregar_classificacoes(
@@ -211,10 +230,15 @@ class InferenciaPorModelo:
 
     def classificar(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
         self._carregar_modelo_local()
-        janelas = _gerar_janelas_de_sentencas(premissa)
+        janelas = _ordenar_janelas_por_relevancia(_gerar_janelas_de_sentencas(premissa), hipotese)
         if len(janelas) == 1:
             return self._classificar_segmento(janelas[0], hipotese)
-        resultados = [self._classificar_segmento(janela, hipotese) for janela in janelas]
+        resultados: list[tuple[ClassificacaoFactual, float]] = []
+        for janela in janelas:
+            classe, confianca = self._classificar_segmento(janela, hipotese)
+            resultados.append((classe, confianca))
+            if classe == ClassificacaoFactual.SUSTENTACAO and confianca >= 0.95:
+                return classe, confianca
         return _agregar_classificacoes(resultados)
 
     def _classificar_segmento(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
