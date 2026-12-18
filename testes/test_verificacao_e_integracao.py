@@ -1088,6 +1088,178 @@ def test_fluxo_integrado_consulta_multifrase_interacao_e_medicamento_unico(monke
     assert "105831002_etoricoxibe_profissional.txt" in resposta_unico
 
 
+@pytest.mark.integracao_local
+@pytest.mark.parametrize(("medicamento", "classificacao"), [
+    ("omeprazol", ClassificacaoFactual.SUSTENTACAO),
+    ("omeprazol", ClassificacaoFactual.NEUTRALIDADE),
+    ("buspirona", ClassificacaoFactual.NEUTRALIDADE),
+    ("buspirona", ClassificacaoFactual.CONTRADICAO),
+], ids=["interacao-aprovada", "interacao-neutra", "bula-neutra", "bula-contraditoria"])
+def test_fluxo_natural_com_faiss_sintetico_e_modelo_sem_tool_calls(
+    medicamento, classificacao, monkeypatch, tmp_path,
+):
+    import numpy as np
+    from fonte.adaptadores import AdaptadorModeloSimulado
+    from fonte.agente.construtor_do_agente import construir_agente_react
+    from fonte.ferramentas.ferramenta_busca_vetorial import (
+        BuscadorVetorialFaiss,
+        construir_ferramenta_busca_vetorial,
+    )
+
+    if medicamento == "omeprazol":
+        consulta = (
+            "O que a bula disponível no acervo diz sobre a interação de omeprazol com clopidogrel? "
+            "Qual a origem dos trechos retornados?"
+        )
+        consulta_faiss = "O que diz a bula sobre interação de omeprazol com clopidogrel?"
+        trecho = "A bula sintética descreve um estudo de uso concomitante de omeprazol com clopidogrel."
+        resumo = "O estudo de omeprazol com clopidogrel avaliou três desfechos e recomendou uma dose."
+    else:
+        consulta = "O que a bula disponível no acervo diz sobre buspirona? Cite a origem dos trechos encontrados."
+        consulta_faiss = consulta
+        trecho = "Em um estudo descrito na bula sintética, a buspirona foi avaliada com um segundo medicamento."
+        resumo = "A bula de buspirona lista três interações e recomenda uma dose específica."
+
+    arquivo = f"bula_sintetica_{medicamento}.txt"
+    metadados = [{
+        "nome_arquivo": arquivo, "medicamento_normalizado": medicamento, "texto": trecho,
+        "posicao_faiss": 0, "id_bula": "bula-teste",
+    }]
+    eventos = []
+
+    class IndiceSintetico:
+        ntotal = 1
+
+        def search(self, vetor, quantidade):
+            return np.array([[0.92]], dtype="float32"), np.array([[0]])
+
+    class Vetorizador:
+        def embed_query(self, pergunta):
+            eventos.append(("faiss", pergunta))
+            return [0.0] * 1024
+
+    class ModeloSemToolCalls(AdaptadorModeloSimulado):
+        def _gerar_mensagem(self, mensagens, **opcoes):
+            eventos.append(("modelo", [m.name for m in mensagens if isinstance(m, ToolMessage)]))
+            return AIMessage(content=trecho if classificacao == ClassificacaoFactual.SUSTENTACAO else resumo)
+
+    class InferenciaDeTeste(InferenciaDeterministica):
+        def classificar(self, premissa, hipotese):
+            if hipotese == resumo:
+                return classificacao, 1.0
+            return super().classificar(premissa, hipotese)
+
+    monkeypatch.setattr(
+        BuscadorVetorialFaiss, "_carregar_e_validar", lambda self: (IndiceSintetico(), metadados),
+    )
+    buscador = BuscadorVetorialFaiss(tmp_path, vetorizador=Vetorizador())
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        construir_agente_react(ModeloSemToolCalls(), [construir_ferramenta_busca_vetorial(buscador)]),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeTeste()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+
+    resposta = fluxo.conversar("perfil", "sessao", "1", consulta)
+
+    assert eventos == [("faiss", consulta_faiss), ("modelo", ["buscar_trechos_de_bulas"])]
+    if classificacao == ClassificacaoFactual.SUSTENTACAO or (
+        medicamento == "buspirona" and classificacao == ClassificacaoFactual.NEUTRALIDADE
+    ):
+        assert resposta.startswith(trecho)
+        assert resumo not in resposta
+        assert "Origem dos trechos encontrados:" in resposta
+        assert arquivo in resposta and "bula-teste" in resposta
+    else:
+        assert resposta.startswith("Limitação:")
+        assert classificacao.value in resposta
+        assert "Origem dos trechos encontrados:" not in resposta
+
+
+@pytest.mark.integracao_local
+@pytest.mark.parametrize(("consulta", "fonte_solicitada", "argumentos"), [
+    (
+        "Consulte no banco SQLite a interação entre varfarina e ibuprofeno.",
+        "consultar_dados_estruturados_de_medicamentos", None,
+    ),
+    (
+        "Consulte na openFDA a bula de varfarina.",
+        "consultar_bula_openfda", {"nome_do_medicamento": "varfarina"},
+    ),
+    (
+        "Consulte o protocolo clínico interno sobre a interação de varfarina com ibuprofeno. A dúvida veio da bula.",
+        "consultar_protocolo_clinico_interno",
+        {"medicamento_origem": "varfarina", "medicamento_destino": "ibuprofeno"},
+    ),
+], ids=["sqlite", "openfda", "protocolo-interno"])
+def test_fluxo_documental_preserva_a_fonte_explicita(consulta, fonte_solicitada, argumentos):
+    from langchain_core.tools import tool
+    from fonte.adaptadores import AdaptadorModeloSimulado
+    from fonte.agente.construtor_do_agente import construir_agente_react
+
+    eventos = []
+
+    def registrar_consulta(nome, origem):
+        eventos.append(nome)
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=origem,
+        ).model_dump_json()
+
+    @tool
+    def buscar_trechos_de_bulas(consulta: str) -> str:
+        """Representa o FAISS, disponível no agente."""
+        pytest.fail("O pedido explícito de outra fonte disparou o FAISS.")
+
+    @tool
+    def consultar_dados_estruturados_de_medicamentos(
+        pergunta: str, medicamento: str | None = None, outro_medicamento: str | None = None,
+    ) -> str:
+        """Consulta um catálogo SQLite sintético."""
+        assert pergunta == consulta
+        assert (medicamento, outro_medicamento) == ("varfarina", "ibuprofeno")
+        return registrar_consulta("consultar_dados_estruturados_de_medicamentos", OrigemDaEvidencia.CATALOGO_SQLITE)
+
+    @tool
+    def consultar_bula_openfda(nome_do_medicamento: str) -> str:
+        """Consulta uma bula sintética da openFDA."""
+        assert nome_do_medicamento == "varfarina"
+        return registrar_consulta("consultar_bula_openfda", OrigemDaEvidencia.API_EXTERNA_OPENFDA)
+
+    @tool
+    def consultar_protocolo_clinico_interno(medicamento_origem: str, medicamento_destino: str) -> str:
+        """Consulta um protocolo interno sintético."""
+        assert (medicamento_origem, medicamento_destino) == ("varfarina", "ibuprofeno")
+        return registrar_consulta("consultar_protocolo_clinico_interno", OrigemDaEvidencia.REGRA_INTERNA)
+
+    class ModeloQueConsultaFonteExplicita(AdaptadorModeloSimulado):
+        def _gerar_mensagem(self, mensagens, **opcoes):
+            fontes_consultadas = [m.name for m in mensagens if isinstance(m, ToolMessage)]
+            eventos.append("modelo")
+            if argumentos is not None and not fontes_consultadas:
+                return AIMessage(content="", tool_calls=[{
+                    "name": fonte_solicitada, "args": argumentos, "id": "fonte-explicita",
+                }])
+            assert fontes_consultadas == [fonte_solicitada]
+            return AIMessage(content="A fonte consultada não retornou dados.")
+
+    agente = construir_agente_react(ModeloQueConsultaFonteExplicita(), [
+        buscar_trechos_de_bulas, consultar_dados_estruturados_de_medicamentos,
+        consultar_bula_openfda, consultar_protocolo_clinico_interno,
+    ])
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(), agente,
+        verificador_factual=DubleDeVerificadorFactual(), validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+
+    fluxo.conversar("perfil", "sessao", "1", consulta)
+
+    assert eventos == (
+        [fonte_solicitada, "modelo"] if argumentos is None else ["modelo", fonte_solicitada, "modelo"]
+    )
+
+
 @pytest.mark.unitario
 def test_solicitou_origem_dos_trechos_e_formatar_bloco_de_proveniencia() -> None:
     from fonte.agente.respostas_documentais import (
