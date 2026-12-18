@@ -156,19 +156,51 @@ class InferenciaPorModelo:
         import torch
 
         self._carregar_modelo_local()
-        entrada = self._tokenizador(premissa, hipotese, truncation=True, max_length=512, return_tensors="pt")
+        entrada = self._tokenizar_janelas(premissa, hipotese)
+        entrada.pop("overflow_to_sample_mapping", None)
         with torch.inference_mode():
-            probabilidades = torch.softmax(self._modelo(**entrada).logits[0], dim=-1)
-        posicao = int(probabilidades.argmax().item())
-        rotulo = str(self._modelo.config.id2label[posicao]).lower()
+            probabilidades = torch.softmax(self._modelo(**entrada).logits, dim=-1)
+        if probabilidades.ndim == 1:
+            probabilidades = probabilidades.unsqueeze(0)
+        return self._agregar_janelas(probabilidades)
+
+    def _tokenizar_janelas(self, premissa: str, hipotese: str) -> Any:
+        tokenizador = self._tokenizador
+        max_length, stride = 512, 128
+        try:
+            # O backend rápido exige uma janela de premissa maior que o stride.
+            if getattr(tokenizador, "is_fast", False) is True:
+                espaco_da_premissa = (
+                    max_length - len(tokenizador.tokenize(hipotese))
+                    - tokenizador.num_special_tokens_to_add(pair=True)
+                )
+                if espaco_da_premissa <= stride:
+                    raise ValueError("Espaço insuficiente para janelar a premissa.")
+            return tokenizador(
+                premissa, hipotese, truncation="only_first", max_length=max_length,
+                stride=stride, return_overflowing_tokens=True, padding=True, return_tensors="pt",
+            )
+        except (TypeError, ValueError):
+            return tokenizador(
+                premissa, hipotese, truncation=True, max_length=max_length, return_tensors="pt",
+            )
+
+    def _agregar_janelas(self, probabilidades: Any) -> tuple[ClassificacaoFactual, float]:
         mapa = {
             "entailment": ClassificacaoFactual.SUSTENTACAO,
             "contradiction": ClassificacaoFactual.CONTRADICAO,
             "neutral": ClassificacaoFactual.NEUTRALIDADE,
         }
-        if rotulo not in mapa:
-            raise ValueError(f"Rotulo NLI desconhecido: {rotulo}")
-        return mapa[rotulo], float(probabilidades[posicao])
+        confiancas: dict[ClassificacaoFactual, float] = {}
+        for janela in probabilidades:
+            posicao = int(janela.argmax().item())
+            rotulo = str(self._modelo.config.id2label[posicao]).lower()
+            if rotulo not in mapa:
+                raise ValueError(f"Rotulo NLI desconhecido: {rotulo}")
+            classe = mapa[rotulo]
+            confiancas[classe] = max(confiancas.get(classe, 0.0), float(janela[posicao]))
+        melhor_classe = next(classe for classe in mapa.values() if classe in confiancas)
+        return melhor_classe, confiancas[melhor_classe]
 
 
 class EstrategiaDeInferenciaComCache:

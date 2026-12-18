@@ -1,4 +1,8 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
+import torch
 from langchain_core.messages import AIMessage, ToolMessage
 from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
 from fonte.configuracao.contratos_de_dominio import (ClassificacaoFactual, EstadoDaConsulta, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte, TipoDeMemoria)
@@ -13,6 +17,98 @@ from testes.dubles.dubles_de_dominio import DubleDeRepositorioDeSessoes, DubleDe
 
 def evidencia(texto):
     return EvidenciaDocumental(identificador="fonte-1", referencia="bula", trecho_ou_dado=texto, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL)
+
+
+@pytest.fixture
+def inferencia_com_carregadores_simulados():
+    def construir(tokenizador, logits):
+        class ModeloSimulado:
+            config = SimpleNamespace(id2label={0: "neutral", 1: "entailment", 2: "contradiction"})
+
+            def eval(self):
+                pass
+
+            def __call__(self, *, input_ids):
+                quantidade_de_janelas = logits.shape[0] if logits.ndim == 2 else 1
+                assert input_ids.shape[0] == quantidade_de_janelas
+                return SimpleNamespace(logits=logits)
+
+        return InferenciaPorModelo(
+            "modelo-simulado", "1",
+            carregador_tokenizador=Mock(return_value=tokenizador),
+            carregador_modelo=Mock(return_value=ModeloSimulado()),
+        )
+
+    return construir
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize(
+    ("logits", "classe_esperada"),
+    [
+        ([[12.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 10.0]], ClassificacaoFactual.SUSTENTACAO),
+        ([[10.0, 0.0, 0.0], [0.0, 0.0, 5.0]], ClassificacaoFactual.CONTRADICAO),
+        ([[3.0, 0.0, 0.0], [6.0, 0.0, 0.0]], ClassificacaoFactual.NEUTRALIDADE),
+        ([[0.0, 4.0, 0.0], [0.0, 6.0, 0.0]], ClassificacaoFactual.SUSTENTACAO),
+    ],
+    ids=["prioriza-sustentacao", "prioriza-contradicao", "maxima-neutralidade", "maxima-sustentacao"],
+)
+def test_inferencia_por_modelo_agrega_janelas(logits, classe_esperada, inferencia_com_carregadores_simulados):
+    logits = torch.tensor(logits)
+    tokenizador = Mock(return_value={
+        "input_ids": torch.ones((len(logits), 512), dtype=torch.long),
+        "overflow_to_sample_mapping": torch.zeros(len(logits), dtype=torch.long),
+    })
+    estrategia = inferencia_com_carregadores_simulados(tokenizador, logits)
+
+    classe, confianca = estrategia.classificar("Premissa extensa.", "Hipótese.")
+
+    tokenizador.assert_called_once_with(
+        "Premissa extensa.", "Hipótese.", truncation="only_first", max_length=512,
+        stride=128, return_overflowing_tokens=True, padding=True, return_tensors="pt",
+    )
+    assert classe == classe_esperada
+    assert confianca == pytest.approx(float(logits[1].softmax(dim=-1).max()))
+
+
+@pytest.mark.unitario
+def test_inferencia_por_modelo_recua_para_tokenizador_simplificado(inferencia_com_carregadores_simulados):
+    def tokenizador(premissa, hipotese, *, truncation, max_length, return_tensors):
+        assert (premissa, hipotese) == ("Premissa.", "Hipótese.")
+        assert (truncation, max_length, return_tensors) == (True, 512, "pt")
+        return {"input_ids": torch.ones((1, 16), dtype=torch.long)}
+
+    logits = torch.tensor([0.0, 6.0, 0.0])
+    estrategia = inferencia_com_carregadores_simulados(tokenizador, logits)
+
+    classe, confianca = estrategia.classificar("Premissa.", "Hipótese.")
+
+    assert classe == ClassificacaoFactual.SUSTENTACAO
+    assert confianca == pytest.approx(float(logits.softmax(dim=-1)[1]))
+
+
+@pytest.mark.unitario
+@pytest.mark.parametrize("tokenizador_rapido", [False, True], ids=["value-error", "sem-espaco-para-stride"])
+def test_inferencia_por_modelo_recua_para_hipotese_longa(
+    tokenizador_rapido, inferencia_com_carregadores_simulados,
+):
+    hipotese = "palavra " * 520
+    entrada = {"input_ids": torch.ones((1, 512), dtype=torch.long)}
+    tokenizador = Mock(is_fast=tokenizador_rapido)
+    tokenizador.tokenize.return_value = hipotese.split()
+    tokenizador.num_special_tokens_to_add.return_value = 3
+    if tokenizador_rapido:
+        tokenizador.return_value = entrada
+    else:
+        tokenizador.side_effect = [ValueError("Hipótese longa demais."), entrada]
+    estrategia = inferencia_com_carregadores_simulados(tokenizador, torch.tensor([[6.0, 0.0, 0.0]]))
+
+    classe, confianca = estrategia.classificar("Premissa.", hipotese)
+
+    assert tokenizador.call_count == (1 if tokenizador_rapido else 2)
+    tokenizador.assert_called_with("Premissa.", hipotese, truncation=True, max_length=512, return_tensors="pt")
+    assert classe == ClassificacaoFactual.NEUTRALIDADE
+    assert confianca > 0.75
 
 
 def test_inferencia_deterministica_e_conflito():
