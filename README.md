@@ -365,6 +365,16 @@ flowchart LR
     Supervisor -->|pares insuficientes| Verificador
 ```
 
+Para inspecionar o efeito da coordenação, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`. O relatório local mostra a tarefa delegada, as fontes, a proposta, o parecer e a resposta publicada. No caso simulado sustentado, a proposta foi publicada sem alteração. No caso contraditório, a afirmação da proposta foi substituída por uma limitação.
+
+| Critério para este projeto | LangGraph | AutoGen AgentChat |
+|---|---|---|
+| Despacho e contrato de estado | Arestas do grafo e estado tipado dão forma à passagem de tarefa, artefato e parecer. [Subgrafos](https://docs.langchain.com/oss/python/langgraph/use-subgraphs) | A equipe organiza a conversa e pode selecionar o próximo agente. O fluxo teria de adaptar os contratos à API de mensagens e equipe. [AgentChat Teams](https://microsoft.github.io/autogen/stable/reference/python/autogen_agentchat.teams.html) |
+| Persistência e aprovação | Checkpoints por thread e `interrupt` com retomada suportam uma etapa explícita antes da publicação. [Persistência](https://docs.langchain.com/oss/python/langgraph/persistence) · [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) | `save_state` e `load_state` expõem o estado de agentes e equipes. O projeto precisaria mapear a gravação e a retomada ao ciclo da revisão documental. [Managing State](https://microsoft.github.io/autogen/stable/user-guide/agentchat-user-guide/tutorial/state.html) |
+| Observabilidade | O grafo usa os componentes LangChain já adotados e integra seus passos ao LangSmith. [Tracing](https://docs.langchain.com/langsmith/trace-with-langgraph) | A instrumentação da equipe pode exportar spans via OpenTelemetry. [Tracing and Observability](https://microsoft.github.io/autogen/stable/user-guide/agentchat-user-guide/tracing.html) |
+
+A escolha do LangGraph preserva o ReAct existente e representa diretamente a dependência observada no caso contraditório. A publicação consome o parecer do verificador como um artefato tipado. O comparativo de AutoGen é documental.
+
 ---
 
 ## Artefatos de Entrega e Evidências

@@ -1,5 +1,6 @@
 from langchain_core.messages import ToolMessage
 
+from avaliacao.demonstrar_coordenacao import demonstrar_coordenacao
 from fonte.agente.coordenacao_documental import (
     ParecerDocumental,
     ServicosDaCoordenacao,
@@ -33,3 +34,13 @@ def test_supervisor_delega_e_publica_parecer_do_verificador():
     assert resultado["proposta"].texto == "Proposta inicial sem sustentação."
     assert resultado["resposta"] == "Limitação: sem fonte."
     assert "messages" not in resultado
+
+
+def test_coordenacao_libera_proposta_sustentada_e_bloqueia_contradicao():
+    sustentado, contradicao = demonstrar_coordenacao()
+    assert sustentado["parecer"]["aprovado"]
+    assert not sustentado["proposta_alterada"]
+    assert contradicao["parecer"]["classificacao_factual"] == "contradicao"
+    assert not contradicao["parecer"]["aprovado"]
+    assert contradicao["proposta_alterada"]
+    assert contradicao["parecer"]["referencias_selecionadas"]

@@ -6,6 +6,7 @@ import inspect
 import json
 import logging
 import re
+from collections.abc import Callable
 from itertools import combinations
 from typing import Any, Literal
 
@@ -17,6 +18,7 @@ from fonte.agente.consultas_documentais_do_turno import (
     solicitou_bula_faiss_natural, solicitou_catalogo_sqlite,
 )
 from fonte.agente.coordenacao_documental import (
+    EstadoDaCoordenacao,
     ParecerDocumental,
     ServicosDaCoordenacao,
     TarefaDocumental,
@@ -354,6 +356,7 @@ class OrquestradorDeConversa:
         identificador_do_turno: str,
         consulta: str,
         observador_de_progresso: ObservadorDeProgresso | None = None,
+        observador_de_coordenacao: Callable[[EstadoDaCoordenacao], None] | None = None,
     ) -> str:
         if not all((identificador_do_perfil, identificador_da_sessao, identificador_do_turno, consulta.strip())):
             raise ValueError("Perfil, sessao, turno e consulta sao obrigatorios.")
@@ -719,6 +722,8 @@ class OrquestradorDeConversa:
         )
         parecer_final = resultado_coordenado["parecer"]
         resposta, aprovado, origem = resultado_coordenado["resposta"], parecer_final.aprovado, parecer_final.origem
+        if observador_de_coordenacao is not None:
+            observador_de_coordenacao(resultado_coordenado)
 
         emitir(
             EtapaDeProgresso.PERSISTENCIA,
