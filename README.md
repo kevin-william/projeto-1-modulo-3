@@ -385,6 +385,16 @@ O modo estruturado da conversa entrega `RespostaDaConsulta`, com texto, referên
 
 Quando a verificação encontra conflito entre fontes, o supervisor pausa antes da publicação. A tela exibe a proposta, a limitação e as referências. O revisor pode aprovar a publicação da limitação, rejeitar a proposta ou enviar uma edição à verificação automática. O identificador, a justificativa e o horário da decisão ficam no checkpoint. A retomada usa a mesma thread. Uma segunda consulta nessa thread é rejeitada enquanto a execução estiver ativa ou aguardando revisão.
 
+### Governança do fluxo documental
+
+| Risco no fluxo | Controle e evidência | Responsável |
+|---|---|---|
+| Autonomia excessiva ao usar dados de outro escopo | O contexto da consulta limita as fontes e pares aceitos, e a consulta SQL é somente leitura. Os testes de perfil, sessão e escopo verificam o isolamento. | Operador da aplicação mantém os limites e revisa incidentes de escopo. |
+| Um documento tentar instruir o agente | O nó de ferramentas isola trechos que contêm padrões explícitos de instrução ao agente. Um teste com fonte sintética demonstra a retirada do trecho e a preservação do restante. O turno emite o diagnóstico `evidencia_quarentenada`. | Operador da ingestão e do supervisor revê fontes sinalizadas. |
+| Uma proposta apresentar certeza sem evidência ou diante de conflito | O verificador limita a publicação. Conflito entre fontes abre revisão e uma edição humana passa novamente pela verificação. Os testes de coordenação e checkpoint mostram esses desfechos. | O verificador registra a decisão automatizada. O revisor humano registra autoria e justificativa da intervenção. |
+
+O filtro documental usa padrões explícitos. Paráfrases podem passar pelo filtro, de modo que o escopo, a verificação independente e a revisão continuam necessários. Use dados sintéticos na avaliação e nas evidências que serão compartilhadas.
+
 ---
 
 ## Artefatos de Entrega e Evidências

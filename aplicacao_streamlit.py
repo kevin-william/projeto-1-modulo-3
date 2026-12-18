@@ -101,7 +101,7 @@ ROTULOS_DE_FERRAMENTA_NO_PROGRESSO: dict[str, str] = {
 
 def formatar_mensagem_de_progresso(evento: EventoDeProgresso) -> str:
     """Converte um EventoDeProgresso em texto curto e seguro, sem dados pessoais."""
-    if evento.etapa in (EtapaDeProgresso.COORDENACAO, EtapaDeProgresso.REVISAO):
+    if evento.etapa in (EtapaDeProgresso.COORDENACAO, EtapaDeProgresso.REVISAO, EtapaDeProgresso.GUARDRAIL):
         return evento.mensagem_curta
     if evento.etapa == EtapaDeProgresso.CONSULTA_FONTE:
         nome_fonte = ROTULOS_DE_FERRAMENTA_NO_PROGRESSO.get(

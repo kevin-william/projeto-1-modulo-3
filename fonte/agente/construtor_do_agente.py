@@ -13,7 +13,7 @@ from langchain.agents.middleware import (
 )
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -44,6 +44,7 @@ from fonte.memoria.gerenciador_de_janela import (
     converter_para_mensagens_de_dominio,
     preservar_integridade_de_pares_de_ferramenta,
 )
+from fonte.verificacao.guardrail_documental import isolar_instrucoes_da_fonte
 
 
 class ResultadoDeExecucaoDoAgente(BaseModel):
@@ -194,6 +195,10 @@ def construir_agente_react(
         )
         return {"messages": resposta.result, "chamadas_ao_modelo": chamadas + 1}
 
+    def executar_ferramenta(requisicao, executar):
+        retorno = limitar_consultas_documentais.wrap_tool_call(requisicao, executar)
+        return isolar_instrucoes_da_fonte(retorno) if isinstance(retorno, ToolMessage) else retorno
+
     grafo = StateGraph(EstadoReAct)
     grafo.add_node("iniciar_turno", iniciar_turno)
     grafo.add_node("modelo", chamar_modelo)
@@ -202,7 +207,7 @@ def construir_agente_react(
         ToolNode(
             ferramentas_disponiveis,
             handle_tool_errors=tratar_erro_de_ferramenta,
-            wrap_tool_call=limitar_consultas_documentais.wrap_tool_call,
+            wrap_tool_call=executar_ferramenta,
         ),
     )
     grafo.add_edge(START, "iniciar_turno")

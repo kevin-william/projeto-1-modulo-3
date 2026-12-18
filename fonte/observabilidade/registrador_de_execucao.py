@@ -72,6 +72,7 @@ class EtapaDeProgresso(str, Enum):
     EXECUCAO_AGENTE = "execucao_agente"
     COORDENACAO = "coordenacao"
     REVISAO = "revisao"
+    GUARDRAIL = "guardrail"
     CONSULTA_FONTE = "consulta_fonte"
     VERIFICACAO = "verificacao"
     PERSISTENCIA = "persistencia"

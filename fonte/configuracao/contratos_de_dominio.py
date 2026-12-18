@@ -35,6 +35,7 @@ class DiagnosticoDaConsulta(str, Enum):
     CONSULTA_REUTILIZADA = "consulta_reutilizada"
     LIMITE_DE_CONSULTAS = "limite_de_consultas"
     FORA_DO_ESCOPO = "fora_do_escopo"
+    EVIDENCIA_QUARENTENADA = "evidencia_quarentenada"
 
 
 class NivelDeGravidade(str, Enum):

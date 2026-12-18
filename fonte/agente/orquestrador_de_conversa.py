@@ -728,6 +728,15 @@ class OrquestradorDeConversa:
                 if not isinstance(resposta_preliminar, str) or not resposta_preliminar.strip():
                     raise ValueError("O agente nao retornou resposta textual.")
                 retornos = [mensagem for mensagem in resultado["messages"] if isinstance(mensagem, ToolMessage)]
+                if any(
+                    isinstance(retorno.artifact, dict) and retorno.artifact.get("evidencias_isoladas")
+                    for retorno in retornos
+                ):
+                    emitir(
+                        EtapaDeProgresso.GUARDRAIL, EstadoDeProgresso.CONCLUSAO,
+                        componente="evidencia_quarentenada",
+                        mensagem_curta="A verificação isolou instruções vindas de uma fonte externa",
+                    )
             except Exception:
                 emitir(
                     EtapaDeProgresso.EXECUCAO_AGENTE,
