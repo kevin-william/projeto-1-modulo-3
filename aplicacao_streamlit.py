@@ -749,6 +749,7 @@ def montar_contexto_da_interface(
         rastreador_de_cache=rastreador_de_cache,
         modo_de_execucao=modo_cache,  # type: ignore[arg-type]
         repositorio_de_perfis=repositorio_de_perfis,
+        usar_a2a=True,
     )
 
     return ContextoDaInterface(

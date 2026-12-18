@@ -1,5 +1,6 @@
 """Supervisor e subgrafos com contratos explícitos de cooperação."""
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, TypedDict
@@ -10,6 +11,7 @@ from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
 from fonte.configuracao.contratos_de_dominio import EvidenciaDocumental, ResultadoDeConsultaDeFonte
+from fonte.agente.delegacao_a2a import FalhaDeDelegacaoA2A, RegistroDaDelegacaoA2A, delegar_por_a2a
 
 
 class TarefaDocumental(BaseModel):
@@ -22,6 +24,7 @@ class ArtefatoDePesquisa(BaseModel):
     minuta: str
     retornos_de_fonte: list[ToolMessage] = Field(default_factory=list)
     referencias: list[str] = Field(default_factory=list)
+    indisponivel: bool = False
 
 
 class PropostaDeResposta(BaseModel):
@@ -42,30 +45,43 @@ class EstadoDaCoordenacao(TypedDict, total=False):
     proposta: PropostaDeResposta
     parecer: ParecerDocumental
     resposta: str
+    delegacao_a2a: RegistroDaDelegacaoA2A
 
 
 @dataclass(frozen=True)
 class ServicosDaCoordenacao:
     pesquisar: Callable[[], tuple[str, list[ToolMessage]]]
     verificar: Callable[[str, list[ToolMessage]], ParecerDocumental]
+    usar_a2a: bool = False
 
 
 def construir_coordenacao_documental():
     """Compila supervisor hierárquico, pesquisador e verificador documental."""
     def pesquisar(
-        _estado: EstadoDaCoordenacao, runtime: Runtime[ServicosDaCoordenacao],
+        estado: EstadoDaCoordenacao, runtime: Runtime[ServicosDaCoordenacao],
     ) -> EstadoDaCoordenacao:
-        minuta, retornos = runtime.context.pesquisar()
-        referencias = []
-        for mensagem in retornos:
+        def consultar() -> ArtefatoDePesquisa:
+            minuta, retornos = runtime.context.pesquisar()
+            referencias = []
+            for mensagem in retornos:
+                try:
+                    fonte = ResultadoDeConsultaDeFonte.model_validate_json(mensagem.content)
+                except (TypeError, ValueError):
+                    continue
+                referencias.extend(evidencia.referencia for evidencia in fonte.evidencias)
+            return ArtefatoDePesquisa(
+                minuta=minuta, retornos_de_fonte=retornos, referencias=list(dict.fromkeys(referencias))
+            )
+
+        if runtime.context.usar_a2a:
             try:
-                fonte = ResultadoDeConsultaDeFonte.model_validate_json(mensagem.content)
-            except (TypeError, ValueError):
-                continue
-            referencias.extend(evidencia.referencia for evidencia in fonte.evidencias)
-        return {"pesquisa": ArtefatoDePesquisa(
-            minuta=minuta, retornos_de_fonte=retornos, referencias=list(dict.fromkeys(referencias))
-        )}
+                artefato, registro = asyncio.run(
+                    delegar_por_a2a(estado["tarefa"], consultar, ArtefatoDePesquisa)
+                )
+            except FalhaDeDelegacaoA2A as erro:
+                artefato, registro = ArtefatoDePesquisa(minuta="", indisponivel=True), erro.registro
+            return {"pesquisa": artefato, "delegacao_a2a": registro}
+        return {"pesquisa": consultar()}
 
     def destino(estado: EstadoDaCoordenacao) -> Literal["pesquisador", "verificador"]:
         return "verificador" if estado["tarefa"].pares == [] else "pesquisador"
@@ -79,6 +95,12 @@ def construir_coordenacao_documental():
     ) -> EstadoDaCoordenacao:
         proposta = estado.get("proposta", PropostaDeResposta(texto=""))
         pesquisa = estado.get("pesquisa", ArtefatoDePesquisa(minuta=""))
+        if pesquisa.indisponivel:
+            return {"parecer": ParecerDocumental(
+                resposta="Limitação: o pesquisador documental está indisponível.",
+                aprovado=False,
+                origem="",
+            )}
         return {"parecer": runtime.context.verificar(proposta.texto, pesquisa.retornos_de_fonte)}
 
     def publicar(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:

@@ -307,6 +307,7 @@ class OrquestradorDeConversa:
         repositorio_de_perfis: RepositorioDePerfis | None = None,
         limite_caracteres_contexto_perfil: int = LIMITE_CARACTERES_CONTEXTO_PERFIL,
         fluxo_documental_nivel_3: FluxoDocumentalNivel3 | None = None,
+        usar_a2a: bool = False,
     ) -> None:
         self.sessoes = repositorio_de_sessoes
         self.memoria = repositorio_de_memoria
@@ -314,6 +315,7 @@ class OrquestradorDeConversa:
         self.agente = agente
         self.modo_de_execucao = modo_de_execucao
         self.coordenacao = construir_coordenacao_documental()
+        self.usar_a2a = usar_a2a
         self.reconhecedor = reconhecedor or ReconhecedorDeIntencao()
         self.verificador_factual = verificador_factual
         self.validador_de_coerencia = validador_de_coerencia
@@ -718,7 +720,9 @@ class OrquestradorDeConversa:
             {"tarefa": TarefaDocumental(
                 identificador=identificador_do_turno, consulta=consulta_ao_agente, pares=pares_do_perfil,
             )},
-            context=ServicosDaCoordenacao(pesquisar=pesquisar, verificar=verificar),
+            context=ServicosDaCoordenacao(
+                pesquisar=pesquisar, verificar=verificar, usar_a2a=self.usar_a2a,
+            ),
         )
         parecer_final = resultado_coordenado["parecer"]
         resposta, aprovado, origem = resultado_coordenado["resposta"], parecer_final.aprovado, parecer_final.origem

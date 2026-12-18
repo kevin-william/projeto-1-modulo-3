@@ -206,6 +206,7 @@ def montar_dependencias_para_avaliacao(
     *,
     modelo_de_linguagem: BaseChatModel | None = None,
     cliente_openfda: ClienteApiExternaDeBulas | None = None,
+    usar_a2a: bool = False,
 ) -> DependenciasDeAvaliacao:
     """Monta explicitamente o agente integrador e o juiz conforme a configuracao."""
     banco_inicializado = inicializar_banco_de_dados(caminho_do_banco)
@@ -265,6 +266,7 @@ def montar_dependencias_para_avaliacao(
         validador_de_coerencia=ValidadorDeCoerenciaObservavel(
             ValidadorDeCoerenciaLogica(), observador
         ),
+        usar_a2a=usar_a2a,
     )
 
     if juiz_semantico is None:

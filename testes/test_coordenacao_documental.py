@@ -44,3 +44,25 @@ def test_coordenacao_libera_proposta_sustentada_e_bloqueia_contradicao():
     assert not contradicao["parecer"]["aprovado"]
     assert contradicao["proposta_alterada"]
     assert contradicao["parecer"]["referencias_selecionadas"]
+    for caso in (sustentado, contradicao):
+        assert caso["a2a"]["identificador_da_tarefa"]
+        assert caso["a2a"]["identificador_do_artefato"]
+        assert caso["a2a"]["estados"] == [
+            "TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED",
+        ]
+
+
+def test_supervisor_limita_resposta_quando_a_tarefa_a2a_falha():
+    def pesquisar():
+        raise RuntimeError("Falha simulada.")
+
+    def verificar(*_args):
+        raise AssertionError("Uma pesquisa que falhou não é evidência.")
+
+    estado = construir_coordenacao_documental().invoke(
+        {"tarefa": TarefaDocumental(identificador="turno-2", consulta="Consulte a bula.")},
+        context=ServicosDaCoordenacao(pesquisar=pesquisar, verificar=verificar, usar_a2a=True),
+    )
+    assert estado["delegacao_a2a"].estados[-1] == "TASK_STATE_FAILED"
+    assert not estado["parecer"].aprovado
+    assert "indisponível" in estado["resposta"]

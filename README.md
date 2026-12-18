@@ -375,6 +375,12 @@ Para inspecionar o efeito da coordenação, execute `.\.venv\Scripts\python.exe 
 
 A escolha do LangGraph preserva o ReAct existente e representa diretamente a dependência observada no caso contraditório. A publicação consome o parecer do verificador como um artefato tipado. O comparativo de AutoGen é documental.
 
+### Interoperabilidade A2A e aplicabilidade de ACP
+
+O Streamlit usa o SDK A2A 1.0 para descobrir a habilidade do pesquisador por Agent Card, enviar a tarefa por JSON-RPC e receber o artefato. O transporte ASGI interno executa as rotas do SDK no mesmo processo, sem abrir uma porta. O relatório de `avaliacao.demonstrar_coordenacao` registra a habilidade, os identificadores de tarefa e contexto, os estados observados e o identificador do artefato. Uma falha do pesquisador encerra a tarefa e gera uma limitação na resposta. [Especificação A2A](https://a2a-protocol.org/latest/specification/)
+
+ACP não se aplica à execução atual. O supervisor delega a um componente do próprio serviço, sem negociação comercial, carteira, custódia, remuneração ou liquidação entre as partes. Eventuais custos de API pertencem à conta operadora e não constituem pagamento entre agentes. A prestação contratada de um serviço de pesquisa por um agente externo, com preço acordado e entrega verificável, seria uma interação a ser reavaliada.
+
 ---
 
 ## Artefatos de Entrega e Evidências
