@@ -1045,3 +1045,77 @@ def test_recompoe_resposta_quando_apenas_frase_de_proveniencia_da_neutralidade()
     )
     assert not aprovado_bloqueado
     assert texto_bloqueado.startswith("Limitação:")
+
+
+@pytest.mark.integracao_local
+def test_fluxo_integrado_cenario_real_proveniencia_e_anti_afrouxamento() -> None:
+    frase_clinica = (
+        "O etoricoxibe aumentou o tempo de protrombina em pacientes em uso de varfarina."
+    )
+    frase_proveniencia = (
+        "Os trechos vêm do acervo integral de bulas profissionais de etoricoxibe (FAISS), "
+        "nos arquivos 105831002, 100290226 e 102351392; a openFDA não retornou registro para o produto."
+    )
+    ev = EvidenciaDocumental(
+        identificador="jv43_1",
+        referencia="FAISS (acervo integral) | 102351392_etoricoxibe_profissional.txt | medicamento=etoricoxibe | id_bula=102351392",
+        trecho_ou_dado=frase_clinica,
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+    )
+    resultado_faiss = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+        evidencias=[ev],
+    )
+    resultado_openfda = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+        origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
+        evidencias=[],
+    )
+
+    class AgenteComResposta:
+        def __init__(self, conteudo: str) -> None:
+            self._conteudo = conteudo
+
+        def invoke(self, entrada, config):
+            return {
+                "messages": [
+                    ToolMessage(content=resultado_faiss.model_dump_json(), name="buscar_trechos_de_bulas", tool_call_id="f1"),
+                    ToolMessage(content=resultado_openfda.model_dump_json(), name="consultar_bula_openfda", tool_call_id="o1"),
+                    AIMessage(content=self._conteudo),
+                ]
+            }
+
+    consulta = (
+        "O que a bula disponível no acervo diz sobre a interação de etoricoxibe com varfarina? "
+        "Cite a origem dos trechos encontrados."
+    )
+    fluxo_ok = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(),
+        DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        AgenteComResposta(f"{frase_clinica} {frase_proveniencia}"),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+    resposta_ok = fluxo_ok.conversar("perfil", "sessao", "turno-ok", consulta)
+    assert resposta_ok.startswith(frase_clinica)
+    assert frase_proveniencia not in resposta_ok
+    assert "Origem dos trechos encontrados:" in resposta_ok
+    assert "102351392_etoricoxibe_profissional.txt" in resposta_ok
+
+    # Contradicao clinica + frase de proveniencia continua bloqueada
+    fluxo_contradicao = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(),
+        DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        AgenteComResposta(
+            "O etoricoxibe não aumentou o tempo de protrombina em pacientes em uso de varfarina. "
+            + frase_proveniencia
+        ),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+    resposta_contradicao = fluxo_contradicao.conversar("perfil", "sessao", "turno-contra", consulta)
+    assert resposta_contradicao.startswith("Limitação:")
+    assert "contradicao" in resposta_contradicao
