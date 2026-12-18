@@ -158,7 +158,7 @@ def test_cache_nli_isola_decisoes_por_versao_de_preprocessamento(tmp_path: Path)
         ao_consultar_cache=lambda nivel, status: eventos_cache.append((nivel, status)),
     )
 
-    assert cache_atual.versao_preprocessamento == "nli-preproc-v2"
+    assert cache_atual.versao_preprocessamento == "nli-preproc-v3"
     assert cache_atual.classificar("Premissa.", "Hipótese.") == (ClassificacaoFactual.SUSTENTACAO, 0.80)
     assert eventos_cache == [("nivel_1_nli", "miss")]
     assert base_atual.chamadas == 1
@@ -222,3 +222,33 @@ def test_concorrencia_e_limite_de_armazenamento_preservam_sessoes(tmp_path: Path
     assert repo.contar_entradas() < 12
     # Sessoes e dados de origem permanecem 100% preservados
     assert len(sessoes.listar_mensagens("perfil_sintetico_ana", "streamlit:simulado:sessao_intacta")) == 2
+
+
+
+@pytest.mark.unitario
+def test_versao_preprocessamento_nli_v3_invalida_entradas_v2(tmp_path) -> None:
+    from fonte.cache.cache_decisoes_nli import VERSAO_PREPROCESSAMENTO_NLI, RepositorioDeCacheNliSqlite
+
+    assert VERSAO_PREPROCESSAMENTO_NLI == "nli-preproc-v3"
+    caminho = tmp_path / "cache_nli_v3.sqlite3"
+    inicializar_banco_de_dados(caminho)
+    repo = RepositorioDeCacheNliSqlite(caminho)
+    repo.registrar(
+        identificador_do_perfil="perfil-1",
+        modo="real",
+        nome_do_modelo="modelo",
+        revisao_do_modelo="rev",
+        premissa="Premissa longa.",
+        hipotese="Hipotese.",
+        classificacao=ClassificacaoFactual.NEUTRALIDADE,
+        confianca=0.99,
+        versao_preprocessamento="nli-preproc-v2",
+    )
+    assert repo.consultar(
+        identificador_do_perfil="perfil-1",
+        modo="real",
+        nome_do_modelo="modelo",
+        revisao_do_modelo="rev",
+        premissa="Premissa longa.",
+        hipotese="Hipotese.",
+    ) is None

@@ -1050,8 +1050,8 @@ def test_solicitou_origem_dos_trechos_e_formatar_bloco_de_proveniencia() -> None
 @pytest.mark.unitario
 @pytest.mark.parametrize("contraditoria", [False, True], ids=["sustentada", "contraditoria"])
 def test_orquestrador_orienta_nomear_o_par_em_cada_frase_e_mantem_bloqueio(contraditoria):
-    primeira = "O estudo simulado mediu um marcador na interação entre etoricoxibe e varfarina."
-    segunda = "O estudo simulado registrou a interação entre etoricoxibe e varfarina."
+    primeira = "O estudo simulado de 5 dias mediu um marcador na interação entre etoricoxibe e varfarina."
+    segunda = "O estudo simulado de 30 dias registrou a interação entre etoricoxibe e varfarina."
     fonte = evidencia(f"{primeira} {segunda}").model_copy(update={
         "referencia": "FAISS (amostra portátil) | bula_sintetica.txt | medicamento=etoricoxibe",
     })
@@ -1090,6 +1090,8 @@ def test_orquestrador_orienta_nomear_o_par_em_cada_frase_e_mantem_bloqueio(contr
         mensagem.type == "system"
         and "Nomeie os dois medicamentos em cada frase sobre a interação" in mensagem.content
         and "essa interação" in mensagem.content
+        and "Use uma afirmação por estudo, em frases separadas" in mensagem.content
+        and "Transcreva a recomendação da bula em frase própria" in mensagem.content
         for mensagem in mensagens
     )
     if contraditoria:
@@ -1313,3 +1315,50 @@ def test_fluxo_integrado_cenario_real_proveniencia_e_anti_afrouxamento() -> None
     resposta_contradicao = fluxo_contradicao.conversar("perfil", "sessao", "turno-contra", consulta)
     assert resposta_contradicao.startswith("Limitação:")
     assert "contradicao" in resposta_contradicao
+
+
+@pytest.mark.unitario
+def test_janelas_de_sentencas_no_verificador_nli() -> None:
+    from types import SimpleNamespace
+    import torch
+    from fonte.verificacao.verificador_factual import _gerar_janelas_de_sentencas
+
+    curta = "Frase um. Frase dois. Frase tres."
+    assert _gerar_janelas_de_sentencas(curta) == [curta]
+
+    longa = "Um. Dois. Tres. Quatro. Cinco. Seis."
+    assert _gerar_janelas_de_sentencas(longa) == [
+        "Um. Dois. Tres.",
+        "Dois. Tres. Quatro.",
+        "Tres. Quatro. Cinco.",
+        "Quatro. Cinco. Seis.",
+    ]
+
+    janelas_recebidas: list[str] = []
+
+    class TokenizadorSimples:
+        def __call__(self, premissa, hipotese, **kwargs):
+            janelas_recebidas.append(premissa)
+            return {"texto_janela": premissa}
+
+    class ModeloSimples:
+        config = SimpleNamespace(id2label={0: "entailment", 1: "neutral", 2: "contradiction"})
+
+        def eval(self):
+            return self
+
+        def __call__(self, texto_janela):
+            if "Quatro." in texto_janela and "Cinco." in texto_janela:
+                return SimpleNamespace(logits=torch.tensor([[8.0, 0.0, 0.0]]))
+            return SimpleNamespace(logits=torch.tensor([[0.0, 8.0, 0.0]]))
+
+    inf = InferenciaPorModelo(
+        "modelo-teste",
+        "rev-1",
+        carregador_tokenizador=lambda *a, **k: TokenizadorSimples(),
+        carregador_modelo=lambda *a, **k: ModeloSimples(),
+    )
+    classe, confianca = inf.classificar(longa, "Hipotese.")
+    assert classe == ClassificacaoFactual.SUSTENTACAO
+    assert confianca > 0.99
+    assert len(janelas_recebidas) == 4

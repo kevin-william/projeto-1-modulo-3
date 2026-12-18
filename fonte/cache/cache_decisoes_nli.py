@@ -13,7 +13,7 @@ from typing import Callable, Literal
 from fonte.configuracao.contratos_de_dominio import ClassificacaoFactual
 from fonte.cache.limite_compartilhado import aplicar_limite_compartilhado
 
-VERSAO_PREPROCESSAMENTO_NLI = "nli-preproc-v2"
+VERSAO_PREPROCESSAMENTO_NLI = "nli-preproc-v3"
 RelogioUtc = Callable[[], datetime]
 
 

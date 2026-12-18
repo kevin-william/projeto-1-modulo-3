@@ -61,6 +61,35 @@ def _eh_linha_estrutural_nao_factual(texto: str) -> bool:
     ))
 
 
+def _gerar_janelas_de_sentencas(premissa: str, tamanho_janela: int = 3) -> list[str]:
+    texto = " ".join(premissa.split())
+    if not texto:
+        return [""]
+    frases = [parte.strip() for parte in re.split(r"(?<=[.!?])\s+", texto) if parte.strip()]
+    if len(frases) <= tamanho_janela:
+        return [texto]
+    return [
+        " ".join(frases[i : i + tamanho_janela])
+        for i in range(len(frases) - tamanho_janela + 1)
+    ]
+
+
+def _agregar_classificacoes(
+    resultados: Sequence[tuple[ClassificacaoFactual, float]],
+) -> tuple[ClassificacaoFactual, float]:
+    confiancas: dict[ClassificacaoFactual, float] = {}
+    for classe, confianca in resultados:
+        confiancas[classe] = max(confiancas.get(classe, 0.0), confianca)
+    for prioridade in (
+        ClassificacaoFactual.SUSTENTACAO,
+        ClassificacaoFactual.CONTRADICAO,
+        ClassificacaoFactual.NEUTRALIDADE,
+    ):
+        if prioridade in confiancas:
+            return prioridade, confiancas[prioridade]
+    return ClassificacaoFactual.NEUTRALIDADE, 0.0
+
+
 class EstrategiaDeInferencia(Protocol):
     nome: str
     revisao: str
@@ -153,9 +182,16 @@ class InferenciaPorModelo:
             raise
 
     def classificar(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
+        self._carregar_modelo_local()
+        janelas = _gerar_janelas_de_sentencas(premissa)
+        if len(janelas) == 1:
+            return self._classificar_segmento(janelas[0], hipotese)
+        resultados = [self._classificar_segmento(janela, hipotese) for janela in janelas]
+        return _agregar_classificacoes(resultados)
+
+    def _classificar_segmento(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
         import torch
 
-        self._carregar_modelo_local()
         entrada = self._tokenizar_janelas(premissa, hipotese)
         entrada.pop("overflow_to_sample_mapping", None)
         with torch.inference_mode():
