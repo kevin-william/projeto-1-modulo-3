@@ -20,6 +20,7 @@ pydantic==2.14.4
 pydantic-settings==2.16.4
 httpx==0.29.0
 python-dotenv==1.2.4
+filelock==4.2.4
 
 # Busca Vetorial (FAISS)
 faiss-cpu==1.16.1

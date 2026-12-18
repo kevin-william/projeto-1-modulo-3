@@ -383,6 +383,8 @@ ACP não se aplica à execução atual. O supervisor delega a um componente do p
 
 O modo estruturado da conversa entrega `RespostaDaConsulta`, com texto, referências selecionadas, limitações, sinal de verificação e estado de revisão. O Streamlit acompanha os eventos emitidos pelo grafo na delegação, no retorno da pesquisa e na composição, além dos eventos de verificação e persistência do turno. O histórico de sessões antigas continua recuperável como texto.
 
+Quando a verificação encontra conflito entre fontes, o supervisor pausa antes da publicação. A tela exibe a proposta, a limitação e as referências. O revisor pode aprovar a publicação da limitação, rejeitar a proposta ou enviar uma edição à verificação automática. O identificador, a justificativa e o horário da decisão ficam no checkpoint. A retomada usa a mesma thread. Uma segunda consulta nessa thread é rejeitada enquanto a execução estiver ativa ou aguardando revisão.
+
 ---
 
 ## Artefatos de Entrega e Evidências

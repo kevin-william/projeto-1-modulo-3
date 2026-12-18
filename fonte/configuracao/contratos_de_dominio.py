@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from enum import Enum
 
-from pydantic import BaseModel, Field, field_validator
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class OrigemDaEvidencia(str, Enum):
@@ -74,6 +76,33 @@ class PapelDaMensagem(str, Enum):
 
 class EstadoDaRevisao(str, Enum):
     SEM_REVISAO_HUMANA = "sem_revisao_humana"
+    AGUARDANDO = "aguardando"
+    APROVADA = "aprovada"
+    REJEITADA = "rejeitada"
+    EDITADA = "editada"
+
+
+class DecisaoDeRevisao(BaseModel):
+    acao: Literal["aprovar", "rejeitar", "editar"]
+    revisor: str = Field(min_length=1, max_length=100)
+    justificativa: str = Field(min_length=1, max_length=1000)
+    texto_editado: str = Field(default="", max_length=4000)
+
+    @model_validator(mode="after")
+    def validar_campos(self):
+        if not self.revisor.strip() or not self.justificativa.strip():
+            raise ValueError("Revisor e justificativa são obrigatórios.")
+        if self.acao == "editar" and not self.texto_editado.strip():
+            raise ValueError("Informe o conteúdo revisado.")
+        return self
+
+
+class RevisaoPendente(BaseModel):
+    identificador: str
+    turno: str
+    proposta: str
+    motivo: str
+    referencias: list[str]
 
 
 class RespostaDaConsulta(BaseModel):
@@ -84,6 +113,7 @@ class RespostaDaConsulta(BaseModel):
     limitacoes: list[str] = Field(default_factory=list)
     verificada: bool | None = None
     estado_da_revisao: EstadoDaRevisao = EstadoDaRevisao.SEM_REVISAO_HUMANA
+    revisao_pendente: RevisaoPendente | None = None
 
 
 class MensagemDaConversa(BaseModel):

@@ -45,6 +45,7 @@ from fonte.configuracao.configuracao_do_sistema import (
 from fonte.configuracao.contratos_de_dominio import (
     ComparacaoFactualComEvidencia,
     DiagnosticoDaConsulta,
+    DecisaoDeRevisao,
     EstadoDaConsulta,
     EstadoDaLeituraDePerfil,
     EvidenciaDocumental,
@@ -65,7 +66,7 @@ from fonte.memoria.catalogo_medicamentos_faiss import (
     ResultadoDaSincronizacaoDoCatalogo,
     sincronizar_catalogo_com_tolerancia_a_falha,
 )
-from fonte.memoria.checkpoints_do_grafo import criar_checkpointer_local
+from fonte.memoria.checkpoints_do_grafo import AdmissaoDeTurnos, ExecucaoEmAndamento, criar_checkpointer_local
 from fonte.memoria.reconhecedor_de_intencao import consulta_exclusiva_de_medicamentos_cadastrados
 from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
 from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
@@ -100,7 +101,7 @@ ROTULOS_DE_FERRAMENTA_NO_PROGRESSO: dict[str, str] = {
 
 def formatar_mensagem_de_progresso(evento: EventoDeProgresso) -> str:
     """Converte um EventoDeProgresso em texto curto e seguro, sem dados pessoais."""
-    if evento.etapa == EtapaDeProgresso.COORDENACAO:
+    if evento.etapa in (EtapaDeProgresso.COORDENACAO, EtapaDeProgresso.REVISAO):
         return evento.mensagem_curta
     if evento.etapa == EtapaDeProgresso.CONSULTA_FONTE:
         nome_fonte = ROTULOS_DE_FERRAMENTA_NO_PROGRESSO.get(
@@ -196,13 +197,48 @@ def executar_turno_com_progresso(
             )
             raise resultado_do_turno["erro"]
 
+        aguardando = resultado_do_turno["resposta"].revisao_pendente is not None
         indicador.update(
-            label="Consulta concluída.",
+            label="Aguardando revisão humana." if aguardando else "Consulta concluída.",
             state="complete",
             expanded=False,
         )
 
     return resultado_do_turno["resposta"], eventos_do_turno
+
+
+def renderizar_revisao_pendente(orquestrador: OrquestradorDeConversa, perfil: str, sessao: str) -> None:
+    pendente = orquestrador.revisao_pendente(perfil, sessao)
+    if pendente is None:
+        return
+    st.warning(pendente.motivo)
+    st.text(pendente.proposta)
+    for referencia in pendente.referencias:
+        st.text(sanitizar_texto_de_evento(referencia, limite_de_caracteres=320))
+    with st.form(f"revisao_{pendente.identificador}"):
+        revisor = st.text_input("Nome ou identificador do revisor")
+        justificativa = st.text_area("Justificativa")
+        texto_editado = st.text_area("Texto revisado", value=pendente.proposta)
+        acoes = {
+            "aprovar": st.form_submit_button("Aprovar a limitação"),
+            "rejeitar": st.form_submit_button("Rejeitar proposta"),
+            "editar": st.form_submit_button("Reverificar e publicar edição"),
+        }
+    for acao, escolhida in acoes.items():
+        if not escolhida:
+            continue
+        try:
+            orquestrador.revisar_turno(
+                perfil, sessao, pendente.identificador,
+                DecisaoDeRevisao(
+                    acao=acao, revisor=revisor, justificativa=justificativa,
+                    texto_editado=texto_editado if acao == "editar" else "",
+                ),
+            )
+        except (ValueError, ExecucaoEmAndamento) as erro:
+            st.error(sanitizar_texto_de_evento(str(erro)))
+        else:
+            st.rerun()
 
 
 @dataclass
@@ -706,11 +742,12 @@ def montar_contexto_da_interface(
         buscador_vetorial=buscador_vetorial,
         consultor_sql=consultor_sql,
     )
+    checkpointer_local = criar_checkpointer_local(caminho_banco)
     agente_react = construir_agente_react(
         modelo_de_linguagem=modelo_de_linguagem,
         ferramentas=ferramentas,
         gerenciador_de_janela=gerenciador_de_janela,
-        checkpointer=criar_checkpointer_local(caminho_banco),
+        checkpointer=checkpointer_local,
     )
 
     observador = ObservadorDeTurnoDaInterface(
@@ -757,6 +794,8 @@ def montar_contexto_da_interface(
         modo_de_execucao=modo_cache,  # type: ignore[arg-type]
         repositorio_de_perfis=repositorio_de_perfis,
         usar_a2a=True,
+        checkpointer_da_coordenacao=checkpointer_local,
+        admissao_de_turnos=AdmissaoDeTurnos(caminho_banco),
     )
 
     return ContextoDaInterface(
@@ -1351,7 +1390,8 @@ def executar_aplicacao_streamlit() -> None:
         return
 
     consulta_do_usuario = st.chat_input(
-        "Pergunte sobre bulas, interações medicamentosas, alertas openFDA ou informe uma alergia..."
+        "Pergunte sobre bulas, interações medicamentosas, alertas openFDA ou informe uma alergia...",
+        disabled=contexto.orquestrador.revisao_pendente(perfil_selecionado, sessao_do_historico) is not None,
     )
 
     if consulta_do_usuario and consulta_do_usuario.strip():
@@ -1371,6 +1411,8 @@ def executar_aplicacao_streamlit() -> None:
             )
         except ErroDeContextoDePerfil as erro_perfil:
             st.error(erro_perfil.mensagem_para_usuario)
+        except ExecucaoEmAndamento as erro:
+            st.warning(str(erro))
         except ErroDoProvedorDeModelo:
             st.error("O provedor do modelo não concluiu a consulta. Tente enviar a pergunta novamente.")
         except Exception:
@@ -1394,7 +1436,10 @@ def executar_aplicacao_streamlit() -> None:
                 perfil_selecionado, sessao_do_historico
             )
             indice_da_resposta = len(historico_atualizado) - 1
-            st.session_state["inspecoes_da_visualizacao"][indice_da_resposta] = inspecao_do_turno
+            if resposta_do_agente.revisao_pendente is None:
+                st.session_state["inspecoes_da_visualizacao"][indice_da_resposta] = inspecao_do_turno
+
+    renderizar_revisao_pendente(contexto.orquestrador, perfil_selecionado, sessao_do_historico)
 
     historico = contexto.orquestrador.sessoes.listar_mensagens(
         perfil_selecionado, sessao_do_historico

@@ -28,6 +28,7 @@ docs/
 # Dados gerados em execucao e caches locais
 dados/*.sqlite3
 dados/*.checkpoints.sqlite3-*
+dados/*.checkpoints/
 dados/*.db
 dados/indices_memorias/
 saida/

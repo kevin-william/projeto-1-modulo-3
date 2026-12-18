@@ -571,6 +571,29 @@ def test_interface_apresenta_progresso_em_execucao_lenta_e_isola_turnos_e_perfis
 
 
 @pytest.mark.integracao_local
+def test_interface_rejeita_proposta_em_checkpoint_humano(tmp_path, monkeypatch):
+    from fonte.agente.orquestrador_de_conversa import _CONFLITO_DOCUMENTAL
+
+    monkeypatch.setattr(
+        OrquestradorDeConversa,
+        "_verificar_resposta_detalhada",
+        lambda *args, **kwargs: (_CONFLITO_DOCUMENTAL, False, "", []),
+    )
+    app = criar_app_teste_com_banco(tmp_path / "revisao_interface.sqlite3")
+    app.run()
+    app.chat_input[0].set_value("Consulte a bula de varfarina.").run()
+    assert not app.exception
+    assert len(app.chat_message) == 0
+    assert app.status[0].label == "Aguardando revisão humana."
+    next(campo for campo in app.text_input if campo.label == "Nome ou identificador do revisor").set_value("Revisor de teste")
+    next(campo for campo in app.text_area if campo.label == "Justificativa").set_value("Conflito de fontes.")
+    next(botao for botao in app.button if botao.label == "Rejeitar proposta").click().run()
+    assert not app.exception
+    assert len(app.chat_message) == 2
+    assert any("proposta foi rejeitada" in elemento.value for elemento in app.chat_message[-1].markdown)
+
+
+@pytest.mark.integracao_local
 def test_interface_encerra_indicador_de_progresso_em_erro_sem_expor_segredos(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

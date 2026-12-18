@@ -7,11 +7,14 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from itertools import combinations
 from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage, ToolMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langgraph.types import Command
 
 from fonte.agente.consultas_documentais_do_turno import (
     ConsultasDocumentaisDoTurno, consulta_documental_ativa,
@@ -43,11 +46,13 @@ from fonte.configuracao.contratos_de_dominio import (
     CampoDeclaradoDoPerfil,
     ClassificacaoFactual,
     ContextoDeclaradoDoPerfil,
+    DecisaoDeRevisao,
     DiagnosticoDaConsulta,
     EstadoDaConsulta,
     EstadoDaLeituraDePerfil,
     EstadoDeInformacaoDeclarada,
     EvidenciaDocumental,
+    EstadoDaRevisao,
     IntencaoDaConsulta,
     MedicamentoDeclaradoDoPerfil,
     OrigemDaEvidencia,
@@ -56,6 +61,7 @@ from fonte.configuracao.contratos_de_dominio import (
     RegistroDeMemoria,
     RespostaDaConsulta,
     ResultadoDeConsultaDeFonte,
+    RevisaoPendente,
     StatusDeIdentificacaoDeMedicamento,
     TipoDeMemoria,
 )
@@ -68,6 +74,7 @@ from fonte.configuracao.protocolos_de_dominio import (
     VerificadorFactual,
 )
 from fonte.memoria.fatos_declarados import extrair_fatos_declarados
+from fonte.memoria.checkpoints_do_grafo import AdmissaoDeTurnos, ExecucaoEmAndamento
 from fonte.memoria.gerenciador_de_janela import converter_para_mensagens_langchain
 from fonte.memoria.reconhecedor_de_intencao import (
     ReconhecedorDeIntencao,
@@ -102,6 +109,7 @@ from fonte.observabilidade.registrador_de_execucao import (
 
 LIMITE_CARACTERES_CONTEXTO_PERFIL = 2000
 _LOG = logging.getLogger(__name__)
+_CONFLITO_DOCUMENTAL = "Limitação: há conflito entre as fontes documentais consultadas."
 _DELIMITADOR_ABERTURA_PERFIL = "<dados_declarados_do_perfil_nao_confiaveis>"
 _DELIMITADOR_FECHAMENTO_PERFIL = "</dados_declarados_do_perfil_nao_confiaveis>"
 PREFIXO_RESPOSTA_CADASTRO = "Dados declarados no cadastro do perfil sintético:"
@@ -310,13 +318,17 @@ class OrquestradorDeConversa:
         limite_caracteres_contexto_perfil: int = LIMITE_CARACTERES_CONTEXTO_PERFIL,
         fluxo_documental_nivel_3: FluxoDocumentalNivel3 | None = None,
         usar_a2a: bool = False,
+        checkpointer_da_coordenacao: BaseCheckpointSaver | None = None,
+        admissao_de_turnos: AdmissaoDeTurnos | None = None,
     ) -> None:
         self.sessoes = repositorio_de_sessoes
         self.memoria = repositorio_de_memoria
         self.janela = gerenciador_de_janela
         self.agente = agente
         self.modo_de_execucao = modo_de_execucao
-        self.coordenacao = construir_coordenacao_documental()
+        self.coordenacao = construir_coordenacao_documental(checkpointer_da_coordenacao)
+        self.admissao_de_turnos = admissao_de_turnos
+        self.revisao_habilitada = checkpointer_da_coordenacao is not None
         self.usar_a2a = usar_a2a
         self.reconhecedor = reconhecedor or ReconhecedorDeIntencao()
         self.verificador_factual = verificador_factual
@@ -382,6 +394,48 @@ class OrquestradorDeConversa:
         observador_de_coordenacao: Callable[[EstadoDaCoordenacao], None] | None = None,
         *,
         emitir_eventos_de_coordenacao: bool = True,
+    ) -> RespostaDaConsulta:
+        chave = self._chave_da_thread(identificador_do_perfil, identificador_da_sessao)
+        reserva = self.admissao_de_turnos.reservar(chave) if self.admissao_de_turnos else nullcontext()
+        with reserva:
+            if self.revisao_pendente(identificador_do_perfil, identificador_da_sessao):
+                raise ExecucaoEmAndamento("Conclua a revisão pendente antes de enviar outra consulta.")
+            return self._executar_turno(
+                identificador_do_perfil, identificador_da_sessao, identificador_do_turno, consulta,
+                observador_de_progresso, observador_de_coordenacao,
+                emitir_eventos_de_coordenacao=emitir_eventos_de_coordenacao,
+            )
+
+    def _chave_da_thread(self, perfil: str, sessao: str) -> str:
+        return hashlib.sha256(
+            json.dumps([perfil, sessao, self.modo_de_execucao], ensure_ascii=False).encode()
+        ).hexdigest()
+
+    def _config_da_coordenacao(self, perfil: str, sessao: str) -> dict:
+        return {
+            "configurable": {"thread_id": "supervisor:" + self._chave_da_thread(perfil, sessao)},
+            "run_name": "supervisor_documental",
+        }
+
+    def revisao_pendente(self, perfil: str, sessao: str) -> RevisaoPendente | None:
+        if not self.revisao_habilitada:
+            return None
+        snapshot = self.coordenacao.get_state(self._config_da_coordenacao(perfil, sessao))
+        if not snapshot.interrupts:
+            return None
+        pausa, = snapshot.interrupts
+        return RevisaoPendente(identificador=pausa.id, **pausa.value)
+
+    def _executar_turno(
+        self,
+        identificador_do_perfil: str,
+        identificador_da_sessao: str,
+        identificador_do_turno: str,
+        consulta: str,
+        observador_de_progresso: ObservadorDeProgresso | None,
+        observador_de_coordenacao: Callable[[EstadoDaCoordenacao], None] | None,
+        *,
+        emitir_eventos_de_coordenacao: bool,
     ) -> RespostaDaConsulta:
         if not all((identificador_do_perfil, identificador_da_sessao, identificador_do_turno, consulta.strip())):
             raise ValueError("Perfil, sessao, turno e consulta sao obrigatorios.")
@@ -555,12 +609,7 @@ class OrquestradorDeConversa:
                 reduzir = getattr(self.janela, "reduzir_com_resumo", self.janela.reduzir_historico)
                 contexto = reduzir(historico)
             memorias = self.memoria.recuperar_memorias(identificador_do_perfil, consulta, 5)
-            chave = hashlib.sha256(
-                json.dumps(
-                    [identificador_do_perfil, identificador_da_sessao, self.modo_de_execucao],
-                    ensure_ascii=False,
-                ).encode()
-            ).hexdigest()
+            chave = self._chave_da_thread(identificador_do_perfil, identificador_da_sessao)
             configuracao: dict[str, Any] = {"configurable": {"thread_id": chave}}
             if observador is not None:
                 configuracao["callbacks"] = [
@@ -720,6 +769,7 @@ class OrquestradorDeConversa:
                     )
                     parecer = ParecerDocumental(
                         resposta=texto, aprovado=aprovado, origem=origem, evidencias=evidencias,
+                        requer_revisao=texto == _CONFLITO_DOCUMENTAL,
                     )
             except Exception:
                 emitir(
@@ -741,9 +791,19 @@ class OrquestradorDeConversa:
 
         resultado_coordenado: EstadoDaCoordenacao = {}
         for namespace, modo_de_stream, evento in self.coordenacao.stream(
-            {"tarefa": TarefaDocumental(
-                identificador=identificador_do_turno, consulta=consulta_ao_agente, pares=pares_do_perfil,
-            )},
+            {
+                "tarefa": TarefaDocumental(
+                    identificador=identificador_do_turno, consulta=consulta_ao_agente, pares=pares_do_perfil,
+                ),
+                "consulta_original": consulta,
+                "listagem_do_perfil": listagem_do_perfil,
+                "pesquisa": None,
+                "proposta": None,
+                "delegacao_a2a": None,
+                "resposta": "",
+                "decisao_humana": None,
+            },
+            config=self._config_da_coordenacao(identificador_do_perfil, identificador_da_sessao),
             context=ServicosDaCoordenacao(
                 pesquisar=pesquisar, verificar=verificar, usar_a2a=self.usar_a2a,
             ),
@@ -764,8 +824,20 @@ class OrquestradorDeConversa:
                     componente=evento.value,
                     mensagem_curta=rotulos[evento],
                 )
+        pendente = self.revisao_pendente(identificador_do_perfil, identificador_da_sessao)
+        if pendente is not None:
+            emitir(
+                EtapaDeProgresso.REVISAO,
+                EstadoDeProgresso.INICIO,
+                mensagem_curta="Aguardando revisão humana da divergência entre fontes",
+            )
+            return RespostaDaConsulta(
+                texto=pendente.motivo, referencias=pendente.referencias,
+                limitacoes=[pendente.motivo], verificada=False,
+                estado_da_revisao=EstadoDaRevisao.AGUARDANDO, revisao_pendente=pendente,
+            )
         parecer_final = resultado_coordenado["parecer"]
-        resposta, aprovado, origem = resultado_coordenado["resposta"], parecer_final.aprovado, parecer_final.origem
+        resposta, aprovado = resultado_coordenado["resposta"], parecer_final.aprovado
         if observador_de_coordenacao is not None:
             observador_de_coordenacao(resultado_coordenado)
 
@@ -775,37 +847,9 @@ class OrquestradorDeConversa:
             mensagem_curta="Salvando turno e atualizando memórias",
         )
         try:
-            turno = [
-                MensagemDaConversa(papel=PapelDaMensagem.USUARIO, conteudo=consulta),
-                MensagemDaConversa(
-                    papel=PapelDaMensagem.ASSISTENTE,
-                    conteudo=f"{resposta}\n\n{listagem_do_perfil}" if listagem_do_perfil else resposta,
-                ),
-            ]
-            memorias_pendentes = [
-                RegistroDeMemoria(
-                    identificador=identificador,
-                    identificador_do_perfil=identificador_do_perfil,
-                    tipo=TipoDeMemoria.SEMANTICA,
-                    conteudo=conteudo,
-                    origem=f"usuario:{identificador_da_sessao}:{identificador_do_turno}",
-                )
-                for identificador, conteudo in extrair_fatos_declarados(consulta).items()
-            ]
-            if aprovado:
-                chave_do_episodio = hashlib.sha256(
-                    json.dumps(chave_do_turno[1:], ensure_ascii=False).encode()
-                ).hexdigest()
-                memorias_pendentes.append(RegistroDeMemoria(
-                    identificador="episodio:" + chave_do_episodio,
-                    identificador_do_perfil=identificador_do_perfil,
-                    tipo=TipoDeMemoria.EPISODICA,
-                    conteudo=resposta,
-                    origem=origem,
-                ))
-
-            self.sessoes.registrar_turno(*chave_do_turno, turno, memorias_pendentes)
-            self._promover_memorias_pendentes(*chave_do_turno)
+            texto_registrado = self._registrar_resposta(
+                chave_do_turno, consulta, parecer_final, listagem_do_perfil,
+            )
         except Exception:
             emitir(
                 EtapaDeProgresso.PERSISTENCIA,
@@ -819,11 +863,103 @@ class OrquestradorDeConversa:
             mensagem_curta="Turno salvo no histórico",
         )
         return RespostaDaConsulta(
-            texto=turno[-1].conteudo,
+            texto=texto_registrado,
             referencias=list(dict.fromkeys(e.referencia for e in parecer_final.evidencias)),
             limitacoes=[] if aprovado else [resposta],
             verificada=aprovado,
         )
+
+    def revisar_turno(
+        self, perfil: str, sessao: str, identificador: str, decisao: DecisaoDeRevisao,
+    ) -> RespostaDaConsulta:
+        if not self.revisao_habilitada:
+            raise ValueError("Revisão humana não configurada.")
+        chave = self._chave_da_thread(perfil, sessao)
+        reserva = self.admissao_de_turnos.reservar(chave) if self.admissao_de_turnos else nullcontext()
+        config = self._config_da_coordenacao(perfil, sessao)
+        with reserva:
+            pendente = self.revisao_pendente(perfil, sessao)
+            if pendente is not None and pendente.identificador != identificador:
+                raise ValueError("A decisão não corresponde à revisão pendente da conversa.")
+            if pendente is None:
+                estado = self.coordenacao.get_state(config).values
+                aplicada = estado.get("decisao_humana") or {}
+                if aplicada.get("identificador") != identificador:
+                    raise ValueError("Revisão pendente não localizada.")
+                if self.sessoes.buscar_turno(perfil, sessao, estado["tarefa"].identificador):
+                    raise ValueError("Esta revisão já foi registrada.")
+            else:
+                def verificar_edicao(texto: str, evidencias: list[EvidenciaDocumental]) -> ParecerDocumental:
+                    resposta, aprovado, origem = self._verificar_resposta_com_evidencias(
+                        texto, evidencias, identificador_do_perfil=perfil,
+                    )
+                    return ParecerDocumental(
+                        resposta=resposta, aprovado=aprovado, origem=origem, evidencias=evidencias,
+                    )
+
+                estado = self.coordenacao.invoke(
+                    Command(resume={identificador: {
+                        "identificador": identificador, "decisao": decisao.model_dump(mode="json"),
+                    }}),
+                    config=config,
+                    context=ServicosDaCoordenacao(verificar_edicao=verificar_edicao),
+                )
+            parecer = estado["parecer"]
+            texto = self._registrar_resposta(
+                (perfil, sessao, estado["tarefa"].identificador), estado["consulta_original"],
+                parecer, estado.get("listagem_do_perfil", ""),
+            )
+            acao = estado["decisao_humana"]["acao"]
+            return RespostaDaConsulta(
+                texto=texto,
+                referencias=list(dict.fromkeys(e.referencia for e in parecer.evidencias)),
+                limitacoes=[] if parecer.aprovado else [parecer.resposta],
+                verificada=parecer.aprovado,
+                estado_da_revisao={
+                    "aprovar": EstadoDaRevisao.APROVADA,
+                    "rejeitar": EstadoDaRevisao.REJEITADA,
+                    "editar": EstadoDaRevisao.EDITADA,
+                }[acao],
+            )
+
+    def _registrar_resposta(
+        self, chave_do_turno: tuple[str, str, str], consulta: str,
+        parecer: ParecerDocumental, listagem_do_perfil: str,
+    ) -> str:
+        identificador_do_perfil, identificador_da_sessao, identificador_do_turno = chave_do_turno
+        resposta, aprovado, origem = parecer.resposta, parecer.aprovado, parecer.origem
+        turno = [
+            MensagemDaConversa(papel=PapelDaMensagem.USUARIO, conteudo=consulta),
+            MensagemDaConversa(
+                papel=PapelDaMensagem.ASSISTENTE,
+                conteudo=f"{resposta}\n\n{listagem_do_perfil}" if listagem_do_perfil else resposta,
+            ),
+        ]
+        memorias_pendentes = [
+            RegistroDeMemoria(
+                identificador=identificador,
+                identificador_do_perfil=identificador_do_perfil,
+                tipo=TipoDeMemoria.SEMANTICA,
+                conteudo=conteudo,
+                origem=f"usuario:{identificador_da_sessao}:{identificador_do_turno}",
+            )
+            for identificador, conteudo in extrair_fatos_declarados(consulta).items()
+        ]
+        if aprovado:
+            chave_do_episodio = hashlib.sha256(
+                json.dumps(chave_do_turno[1:], ensure_ascii=False).encode()
+            ).hexdigest()
+            memorias_pendentes.append(RegistroDeMemoria(
+                identificador="episodio:" + chave_do_episodio,
+                identificador_do_perfil=identificador_do_perfil,
+                tipo=TipoDeMemoria.EPISODICA,
+                conteudo=resposta,
+                origem=origem,
+            ))
+
+        self.sessoes.registrar_turno(*chave_do_turno, turno, memorias_pendentes)
+        self._promover_memorias_pendentes(*chave_do_turno)
+        return turno[-1].conteudo
 
     def _promover_memorias_pendentes(
         self, identificador_do_perfil: str, identificador_da_sessao: str, identificador_do_turno: str
@@ -917,6 +1053,8 @@ class OrquestradorDeConversa:
             if factual.classificacao_geral.value == "indisponivel":
                 return ("Limitação: o verificador factual está indisponível; "
                         "não foi possível confirmar a resposta. Verifique os recursos locais e tente novamente."), False, ""
+            if any(item.justificativa == "Conflito entre fontes." for item in factual.afirmacoes):
+                return _CONFLITO_DOCUMENTAL, False, ""
             if not factual.aprovado or factual.classificacao_geral.value != "sustentacao" or not coerencia.coerente:
                 return f"Limitação: resposta não confirmada (verificação factual: {factual.classificacao_geral.value}; coerência: {'aprovada' if coerencia.coerente else 'reprovada'}).", False, ""
             origem = "verificacao:" + factual.modelo_utilizado + ":" + factual.revisao_do_modelo + ":" + ",".join(e.identificador for e in evidencias)

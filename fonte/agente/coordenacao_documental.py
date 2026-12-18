@@ -4,15 +4,20 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from datetime import datetime, timezone
 from typing import Literal, TypedDict
 
 from langchain_core.messages import ToolMessage
 from langgraph.graph import END, START, StateGraph
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
+from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
-from fonte.configuracao.contratos_de_dominio import EvidenciaDocumental, ResultadoDeConsultaDeFonte
+from fonte.configuracao.contratos_de_dominio import (
+    DecisaoDeRevisao, EvidenciaDocumental, ResultadoDeConsultaDeFonte,
+)
 from fonte.agente.delegacao_a2a import FalhaDeDelegacaoA2A, RegistroDaDelegacaoA2A, delegar_por_a2a
 
 
@@ -39,6 +44,7 @@ class ParecerDocumental(BaseModel):
     aprovado: bool
     origem: str
     evidencias: list[EvidenciaDocumental] = Field(default_factory=list)
+    requer_revisao: bool = False
 
 
 class EventoDaCoordenacao(StrEnum):
@@ -54,22 +60,28 @@ class EstadoDaCoordenacao(TypedDict, total=False):
     parecer: ParecerDocumental
     resposta: str
     delegacao_a2a: RegistroDaDelegacaoA2A
+    consulta_original: str
+    listagem_do_perfil: str
+    decisao_humana: dict[str, str] | None
 
 
 @dataclass(frozen=True)
 class ServicosDaCoordenacao:
-    pesquisar: Callable[[], tuple[str, list[ToolMessage]]]
-    verificar: Callable[[str, list[ToolMessage]], ParecerDocumental]
+    pesquisar: Callable[[], tuple[str, list[ToolMessage]]] | None = None
+    verificar: Callable[[str, list[ToolMessage]], ParecerDocumental] | None = None
     usar_a2a: bool = False
+    verificar_edicao: Callable[[str, list[EvidenciaDocumental]], ParecerDocumental] | None = None
 
 
-def construir_coordenacao_documental():
+def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = None):
     """Compila supervisor hierárquico, pesquisador e verificador documental."""
     def pesquisar(
         estado: EstadoDaCoordenacao, runtime: Runtime[ServicosDaCoordenacao],
     ) -> EstadoDaCoordenacao:
         get_stream_writer()(EventoDaCoordenacao.DELEGACAO)
+
         def consultar() -> ArtefatoDePesquisa:
+            assert runtime.context.pesquisar is not None
             minuta, retornos = runtime.context.pesquisar()
             referencias = []
             for mensagem in retornos:
@@ -106,15 +118,52 @@ def construir_coordenacao_documental():
     def verificar(
         estado: EstadoDaCoordenacao, runtime: Runtime[ServicosDaCoordenacao],
     ) -> EstadoDaCoordenacao:
-        proposta = estado.get("proposta", PropostaDeResposta(texto=""))
-        pesquisa = estado.get("pesquisa", ArtefatoDePesquisa(minuta=""))
+        proposta = estado.get("proposta") or PropostaDeResposta(texto="")
+        pesquisa = estado.get("pesquisa") or ArtefatoDePesquisa(minuta="")
         if pesquisa.indisponivel:
             return {"parecer": ParecerDocumental(
                 resposta="Limitação: o pesquisador documental está indisponível.",
                 aprovado=False,
                 origem="",
             )}
+        assert runtime.context.verificar is not None
         return {"parecer": runtime.context.verificar(proposta.texto, pesquisa.retornos_de_fonte)}
+
+    def definir_publicacao(estado: EstadoDaCoordenacao) -> Literal["revisar", "publicar_resposta"]:
+        if checkpointer is not None and estado["parecer"].requer_revisao:
+            return "revisar"
+        return "publicar_resposta"
+
+    def revisar(
+        estado: EstadoDaCoordenacao, runtime: Runtime[ServicosDaCoordenacao],
+    ) -> EstadoDaCoordenacao:
+        parecer = estado["parecer"]
+        proposta = estado.get("proposta")
+        retomada = interrupt({
+            "turno": estado["tarefa"].identificador,
+            "proposta": proposta.texto if proposta else "",
+            "motivo": parecer.resposta,
+            "referencias": list(dict.fromkeys(e.referencia for e in parecer.evidencias)),
+        })
+        decisao = DecisaoDeRevisao.model_validate(retomada["decisao"])
+        if decisao.acao == "rejeitar":
+            parecer = ParecerDocumental(
+                resposta="Limitação: a proposta foi rejeitada na revisão humana.",
+                aprovado=False, origem="", evidencias=parecer.evidencias,
+            )
+        elif decisao.acao == "editar":
+            assert runtime.context is not None and runtime.context.verificar_edicao is not None
+            parecer = runtime.context.verificar_edicao(decisao.texto_editado, parecer.evidencias)
+        return {
+            "parecer": parecer,
+            "decisao_humana": {
+                "acao": decisao.acao,
+                "identificador": retomada["identificador"],
+                "revisor": decisao.revisor,
+                "justificativa": decisao.justificativa,
+                "horario_utc": datetime.now(timezone.utc).isoformat(),
+            },
+        }
 
     def publicar(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
         return {"resposta": estado["parecer"].resposta}
@@ -133,10 +182,12 @@ def construir_coordenacao_documental():
     supervisor.add_node("pesquisador", pesquisador.compile())
     supervisor.add_node("compor_resposta", compor)
     supervisor.add_node("verificador", verificador.compile())
+    supervisor.add_node("revisar", revisar)
     supervisor.add_node("publicar_resposta", publicar)
     supervisor.add_conditional_edges(START, destino)
     supervisor.add_edge("pesquisador", "compor_resposta")
     supervisor.add_edge("compor_resposta", "verificador")
-    supervisor.add_edge("verificador", "publicar_resposta")
+    supervisor.add_conditional_edges("verificador", definir_publicacao)
+    supervisor.add_edge("revisar", "publicar_resposta")
     supervisor.add_edge("publicar_resposta", END)
-    return supervisor.compile(name="supervisor_documental")
+    return supervisor.compile(checkpointer=checkpointer, name="supervisor_documental")
