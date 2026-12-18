@@ -20,10 +20,9 @@ htmlcov/
 # Jupyter Notebooks
 .ipynb_checkpoints/
 
-# Documentacao interna e arquivos Markdown
-# Apenas o README.md da raiz deve subir para o repositorio
+# Apenas o README.md da raiz deve ser versionado entre os arquivos Markdown
 docs/
-*.md
+*.[mM][dD]
 !/README.md
 
 # Dados gerados em execucao e caches locais
