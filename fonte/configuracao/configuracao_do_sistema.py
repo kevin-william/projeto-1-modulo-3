@@ -34,6 +34,10 @@ class ConfiguracaoDoSistema(BaseModel):
 
     caminho_do_banco_de_dados_sqlite: Path = Path("dados/banco_medicamentos.sqlite3")
     modo_do_indice_vetorial: Literal["amostra", "integral"] = "amostra"
+    backend_do_indice_vetorial: Literal["faiss", "pgvector"] = "faiss"
+    supabase_url: str = ""
+    supabase_chave: SecretStr | None = None
+    supabase_acervo: str = ""
     caminho_do_indice_vetorial_amostra: Path = Path("dados/indice_vetorial_amostra")
     caminho_do_indice_vetorial_integral: Path | None = None
 
@@ -142,6 +146,14 @@ def carregar_configuracao_do_sistema(
         modo_do_indice_vetorial=ler_variavel_com_alternativas(
             mapa_de_ambiente, ("MODO_DO_INDICE_VETORIAL",), "amostra"
         ).lower(),
+        backend_do_indice_vetorial=ler_variavel_com_alternativas(
+            mapa_de_ambiente, ("BACKEND_DO_INDICE_VETORIAL",), "faiss"
+        ).lower(),
+        supabase_url=ler_variavel_com_alternativas(mapa_de_ambiente, ("SUPABASE_URL",)),
+        supabase_chave=converter_texto_para_segredo(
+            ler_variavel_com_alternativas(mapa_de_ambiente, ("SUPABASE_SERVICE_ROLE_KEY",))
+        ),
+        supabase_acervo=ler_variavel_com_alternativas(mapa_de_ambiente, ("SUPABASE_ACERVO",)),
         caminho_do_indice_vetorial_amostra=Path(
             ler_variavel_com_alternativas(
                 mapa_de_ambiente,

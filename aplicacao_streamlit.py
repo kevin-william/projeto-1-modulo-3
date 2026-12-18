@@ -60,6 +60,7 @@ from fonte.configuracao.contratos_de_dominio import (
     StatusDeIdentificacaoDeMedicamento,
 )
 from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
+from fonte.ferramentas.buscador_pgvector import construir_buscador_pgvector
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
 from fonte.memoria.catalogo_medicamentos_faiss import (
@@ -651,6 +652,8 @@ def extrair_segredos_da_configuracao(configuracao: ConfiguracaoDoSistema) -> tup
         segredos.append(configuracao.chave_de_api_opencode_go.get_secret_value())
     if configuracao.chave_de_api_langsmith is not None:
         segredos.append(configuracao.chave_de_api_langsmith.get_secret_value())
+    if configuracao.supabase_chave is not None:
+        segredos.append(configuracao.supabase_chave.get_secret_value())
     return tuple(segredos)
 
 
@@ -711,8 +714,9 @@ def montar_contexto_da_interface(
 
     cliente_protocolo = ClienteProtocoloInternoSimuladoLocal()
     modo_do_indice = configuracao_efetiva.modo_do_indice_vetorial
+    usar_pgvector = configuracao_efetiva.backend_do_indice_vetorial == "pgvector"
     if modo_do_indice == "integral":
-        if configuracao_efetiva.caminho_do_indice_vetorial_integral is None:
+        if not usar_pgvector and configuracao_efetiva.caminho_do_indice_vetorial_integral is None:
             raise ValueError(
                 "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar definido quando "
                 "MODO_DO_INDICE_VETORIAL=integral."
@@ -723,12 +727,15 @@ def montar_contexto_da_interface(
         diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_amostra
         origem_do_indice = OrigemDaEvidencia.AMOSTRA_PORTATIL.value
 
-    buscador_vetorial = BuscadorVetorialFaiss(
-        diretorio_do_indice=diretorio_do_indice,
-        modo_do_indice=modo_do_indice,
-        exigir_manifesto=True,
-        ao_consultar_cache=ao_consultar_cache,
-    )
+    if usar_pgvector:
+        buscador_vetorial = construir_buscador_pgvector(configuracao_efetiva)
+    else:
+        buscador_vetorial = BuscadorVetorialFaiss(
+            diretorio_do_indice=diretorio_do_indice,
+            modo_do_indice=modo_do_indice,
+            exigir_manifesto=True,
+            ao_consultar_cache=ao_consultar_cache,
+        )
     consultor_sql = ConsultorSqlSeguroEmSqlite(caminho_banco)
     gerenciador_de_janela = GerenciadorDeJanelaComPoda()
     repositorio_de_sessoes = RepositorioDeSessoesSqlite(caminho_banco)
@@ -757,7 +764,7 @@ def montar_contexto_da_interface(
         "real" if configuracao_efetiva.modo_de_execucao_do_modelo != "simulado" else "simulado"
     )
     fluxo_documental = None
-    if habilitar_piloto_nivel_3:
+    if habilitar_piloto_nivel_3 and isinstance(buscador_vetorial, BuscadorVetorialFaiss):
         try:
             config_documental = (
                 configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"})

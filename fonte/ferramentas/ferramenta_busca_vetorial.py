@@ -186,51 +186,26 @@ def carregar_trechos_do_indice(caminho_json: Path) -> list[dict[str, Any]]:
     return trechos
 
 
-class BuscadorVetorialFaiss:
-    """Implementa `BuscadorVetorialDeBulas` conectando-se a um indice FAISS ja existente."""
+class BuscaVetorialComEscopo:
+    """Regras de escopo e proveniência comuns à busca local e ao PGVector."""
 
-    def __init__(
-        self,
-        diretorio_do_indice: Path,
-        modo_do_indice: Literal["amostra", "integral"] = "amostra",
-        vetorizador: VetorizadorCompativelComBulas | None = None,
-        limiar_minimo_de_similaridade: float = 0.05,
-        validar_manifesto: bool = True,
-        exigir_manifesto: bool = False,
-        ao_consultar_cache: Callable[[str, str], None] | None = None,
-    ) -> None:
-        self._diretorio_do_indice = Path(diretorio_do_indice)
-        self._modo_do_indice = modo_do_indice
-        self._vetorizador = vetorizador or VetorizadorCompativelComBulas()
-        self._limiar_minimo = limiar_minimo_de_similaridade
-        self._validar_manifesto = validar_manifesto
-        self._exigir_manifesto = exigir_manifesto
-        self._ao_consultar_cache = ao_consultar_cache
-        self.manifesto_validado: ManifestoDeIndiceFaiss | None = None
-        self._origem = (
-            OrigemDaEvidencia.ACERVO_INTEGRAL
-            if modo_do_indice == "integral"
-            else OrigemDaEvidencia.AMOSTRA_PORTATIL
-        )
-        self._indice, self._trechos = self._carregar_e_validar()
+    _rotulo_do_backend = "FAISS"
+
+    def _indexar_nomes(self, nomes) -> None:
         self._nomes_do_indice = {
-            _normalizar_nome_exato(trecho["medicamento_normalizado"]) for trecho in self._trechos
+            _normalizar_nome_exato(nome) for nome in nomes
         }
         self._nomes_por_base: dict[str, set[str]] = {}
         for nome in self._nomes_do_indice:
             if base := _base_monocomponente(nome):
                 self._nomes_por_base.setdefault(base, set()).add(nome)
 
-    def manifesto_ainda_vigente(self) -> bool:
-        """Confere se o manifesto em disco ainda descreve o índice carregado."""
-        if self.manifesto_validado is None:
-            return False
-        caminho = resolver_caminho_do_manifesto(self._diretorio_do_indice, self._modo_do_indice)
-        try:
-            atual = ManifestoDeIndiceFaiss.model_validate_json(caminho.read_bytes())
-        except (OSError, ValueError):
-            return False
-        return atual == self.manifesto_validado
+    def buscar_trechos_com_pontuacao(
+        self, consulta: str, quantidade_de_resultados: int = 4, *,
+        nomes_permitidos: set[str] | None = None, termo_no_trecho: str | None = None,
+        par_para_advertencia: tuple[str, str] | None = None,
+    ) -> list[tuple[float, dict[str, Any]]]:
+        raise NotImplementedError
 
     def _resolver_nome_solicitado(self, nome: str) -> set[str]:
         if nome in self._nomes_do_indice:
@@ -280,6 +255,143 @@ class BuscadorVetorialFaiss:
         if not texto or any(palavra not in palavras_gerais for palavra in restante.split()):
             return set(), True
         return set().union(*(self._resolver_nome_solicitado(nome) for nome in encontrados)), False
+
+    def buscar_trechos(
+        self,
+        consulta: str,
+        quantidade_de_resultados: int = 4,
+    ) -> ResultadoDeConsultaDeFonte:
+        """Implementa `BuscadorVetorialDeBulas` identificando a origem em cada evidencia."""
+        return self.buscar_trechos_com_escopo(consulta, consulta, quantidade_de_resultados)
+
+    def buscar_trechos_com_escopo(
+        self, consulta: str, consulta_original: str, quantidade_de_resultados: int = 4,
+    ) -> ResultadoDeConsultaDeFonte:
+        nomes, nao_resolvido = self._escopo_da_consulta(consulta_original)
+        interacao = extrair_interacao_explicita(consulta_original)
+        if interacao and nao_resolvido:
+            nomes = self._resolver_nome_solicitado(interacao[1])
+            if nomes:
+                interacao = (interacao[1], interacao[0])
+                nao_resolvido = False
+        if nao_resolvido:
+            pedido = [interacao[0], interacao[1]] if interacao else extrair_nomes_solicitados(consulta_original)
+            texto = normalizar_consulta_de_bula(consulta_original)
+            medicamento_explicito = (pedido and all(_base_monocomponente(nome) for nome in pedido)) or (
+                pedido is None and _base_monocomponente(texto) is not None
+            )
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=self._origem,
+                codigo_de_diagnostico=(
+                    DiagnosticoDaConsulta.MEDICAMENTO_AUSENTE if medicamento_explicito
+                    else DiagnosticoDaConsulta.ESCOPO_NAO_RESOLVIDO
+                ),
+                mensagem_de_diagnostico="Não foi possível identificar com segurança o medicamento solicitado no índice. Confira o nome ou esclareça a consulta.",
+            )
+        if consulta == consulta_original and not interacao and _NOMES_DE_FERRAMENTAS.search(consulta):
+            pedido = extrair_nomes_solicitados(consulta)
+            if pedido and len(pedido) == 1 and nomes == self._resolver_nome_solicitado(pedido[0]):
+                # A instrução para chamar a ferramenta define o escopo, não o tema do ranking.
+                consulta = pedido[0]
+        itens = self.buscar_trechos_com_pontuacao(
+            consulta, quantidade_de_resultados, nomes_permitidos=nomes or None,
+            termo_no_trecho=interacao[1] if interacao else None, par_para_advertencia=interacao,
+        )
+        if not itens and interacao:
+            nomes_do_outro = self._resolver_nome_solicitado(interacao[1])
+            if nomes_do_outro:
+                itens = self.buscar_trechos_com_pontuacao(
+                    consulta, quantidade_de_resultados, nomes_permitidos=nomes_do_outro, termo_no_trecho=interacao[0],
+                    par_para_advertencia=interacao,
+                )
+        if not itens:
+            return ResultadoDeConsultaDeFonte(
+                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
+                origem=self._origem,
+                evidencias=[],
+                codigo_de_diagnostico=(
+                    DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR if interacao
+                    else DiagnosticoDaConsulta.SEM_TRECHO_PERTINENTE
+                ),
+                mensagem_de_diagnostico=(
+                    f"Nenhum trecho pertinente foi encontrado no índice ({self._modo_do_indice})."
+                ),
+            )
+
+        etiqueta_origem = (
+            "acervo integral" if self._modo_do_indice == "integral" else "amostra portatil"
+        )
+        evidencias: list[EvidenciaDocumental] = []
+        for indice, (pontuacao, trecho) in enumerate(itens, start=1):
+            identificador = str(
+                trecho.get("span_id") or f"trecho-{trecho.get('posicao_faiss', indice)}"
+            )
+            arquivo = str(trecho["nome_arquivo"])
+            medicamento = str(trecho["medicamento_normalizado"])
+            id_bula = trecho.get("id_bula")
+            referencia_bula = f" | id_bula={id_bula}" if id_bula is not None and str(id_bula).strip() else ""
+            evidencias.append(
+                EvidenciaDocumental(
+                    identificador=identificador,
+                    referencia=(
+                        f"{self._rotulo_do_backend} ({etiqueta_origem}) | {arquivo} | "
+                        f"medicamento={medicamento}{referencia_bula} | similaridade={pontuacao:.3f}"
+                    ),
+                    trecho_ou_dado=str(trecho["texto"]),
+                    origem=self._origem,
+                )
+            )
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+            origem=self._origem,
+            evidencias=evidencias,
+        )
+
+
+class BuscadorVetorialFaiss(BuscaVetorialComEscopo):
+    """Implementa `BuscadorVetorialDeBulas` conectando-se a um indice FAISS ja existente."""
+
+    def __init__(
+        self,
+        diretorio_do_indice: Path,
+        modo_do_indice: Literal["amostra", "integral"] = "amostra",
+        vetorizador: VetorizadorCompativelComBulas | None = None,
+        limiar_minimo_de_similaridade: float = 0.05,
+        validar_manifesto: bool = True,
+        exigir_manifesto: bool = False,
+        ao_consultar_cache: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self._diretorio_do_indice = Path(diretorio_do_indice)
+        self._modo_do_indice = modo_do_indice
+        self._vetorizador = vetorizador or VetorizadorCompativelComBulas()
+        self._limiar_minimo = limiar_minimo_de_similaridade
+        self._validar_manifesto = validar_manifesto
+        self._exigir_manifesto = exigir_manifesto
+        self._ao_consultar_cache = ao_consultar_cache
+        self.manifesto_validado: ManifestoDeIndiceFaiss | None = None
+        self._origem = (
+            OrigemDaEvidencia.ACERVO_INTEGRAL
+            if modo_do_indice == "integral"
+            else OrigemDaEvidencia.AMOSTRA_PORTATIL
+        )
+        self._indice, self._trechos = self._carregar_e_validar()
+        self._indexar_nomes(trecho["medicamento_normalizado"] for trecho in self._trechos)
+
+    def iterar_trechos_com_vetores(self):
+        """Exporta vetores e metadados na ordem validada do índice."""
+        for posicao, trecho in enumerate(self._trechos):
+            yield trecho, self._indice.reconstruct(posicao).tolist()
+
+    def manifesto_ainda_vigente(self) -> bool:
+        """Confere se o manifesto em disco ainda descreve o índice carregado."""
+        if self.manifesto_validado is None:
+            return False
+        caminho = resolver_caminho_do_manifesto(self._diretorio_do_indice, self._modo_do_indice)
+        try:
+            atual = ManifestoDeIndiceFaiss.model_validate_json(caminho.read_bytes())
+        except (OSError, ValueError):
+            return False
+        return atual == self.manifesto_validado
 
     @property
     def total_de_vetores(self) -> int:
@@ -426,96 +538,6 @@ class BuscadorVetorialFaiss:
             resultados[posicao] = (pontuacao, {**trecho, "texto": excerto})
         return resultados
 
-    def buscar_trechos(
-        self,
-        consulta: str,
-        quantidade_de_resultados: int = 4,
-    ) -> ResultadoDeConsultaDeFonte:
-        """Implementa `BuscadorVetorialDeBulas` identificando a origem em cada evidencia."""
-        return self.buscar_trechos_com_escopo(consulta, consulta, quantidade_de_resultados)
-
-    def buscar_trechos_com_escopo(
-        self, consulta: str, consulta_original: str, quantidade_de_resultados: int = 4,
-    ) -> ResultadoDeConsultaDeFonte:
-        nomes, nao_resolvido = self._escopo_da_consulta(consulta_original)
-        interacao = extrair_interacao_explicita(consulta_original)
-        if interacao and nao_resolvido:
-            nomes = self._resolver_nome_solicitado(interacao[1])
-            if nomes:
-                interacao = (interacao[1], interacao[0])
-                nao_resolvido = False
-        if nao_resolvido:
-            pedido = [interacao[0], interacao[1]] if interacao else extrair_nomes_solicitados(consulta_original)
-            texto = normalizar_consulta_de_bula(consulta_original)
-            medicamento_explicito = (pedido and all(_base_monocomponente(nome) for nome in pedido)) or (
-                pedido is None and _base_monocomponente(texto) is not None
-            )
-            return ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=self._origem,
-                codigo_de_diagnostico=(
-                    DiagnosticoDaConsulta.MEDICAMENTO_AUSENTE if medicamento_explicito
-                    else DiagnosticoDaConsulta.ESCOPO_NAO_RESOLVIDO
-                ),
-                mensagem_de_diagnostico="Não foi possível identificar com segurança o medicamento solicitado no índice. Confira o nome ou esclareça a consulta.",
-            )
-        if consulta == consulta_original and not interacao and _NOMES_DE_FERRAMENTAS.search(consulta):
-            pedido = extrair_nomes_solicitados(consulta)
-            if pedido and len(pedido) == 1 and nomes == self._resolver_nome_solicitado(pedido[0]):
-                # A instrução para chamar a ferramenta define o escopo, não o tema do ranking.
-                consulta = pedido[0]
-        itens = self.buscar_trechos_com_pontuacao(
-            consulta, quantidade_de_resultados, nomes_permitidos=nomes or None,
-            termo_no_trecho=interacao[1] if interacao else None, par_para_advertencia=interacao,
-        )
-        if not itens and interacao:
-            nomes_do_outro = self._resolver_nome_solicitado(interacao[1])
-            if nomes_do_outro:
-                itens = self.buscar_trechos_com_pontuacao(
-                    consulta, quantidade_de_resultados, nomes_permitidos=nomes_do_outro, termo_no_trecho=interacao[0],
-                    par_para_advertencia=interacao,
-                )
-        if not itens:
-            return ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
-                origem=self._origem,
-                evidencias=[],
-                codigo_de_diagnostico=(
-                    DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR if interacao
-                    else DiagnosticoDaConsulta.SEM_TRECHO_PERTINENTE
-                ),
-                mensagem_de_diagnostico=(
-                    f"Nenhum trecho pertinente foi encontrado no índice ({self._modo_do_indice})."
-                ),
-            )
-
-        etiqueta_origem = (
-            "acervo integral" if self._modo_do_indice == "integral" else "amostra portatil"
-        )
-        evidencias: list[EvidenciaDocumental] = []
-        for indice, (pontuacao, trecho) in enumerate(itens, start=1):
-            identificador = str(
-                trecho.get("span_id") or f"trecho-{trecho.get('posicao_faiss', indice)}"
-            )
-            arquivo = str(trecho["nome_arquivo"])
-            medicamento = str(trecho["medicamento_normalizado"])
-            id_bula = trecho.get("id_bula")
-            referencia_bula = f" | id_bula={id_bula}" if id_bula is not None and str(id_bula).strip() else ""
-            evidencias.append(
-                EvidenciaDocumental(
-                    identificador=identificador,
-                    referencia=(
-                        f"FAISS ({etiqueta_origem}) | {arquivo} | "
-                        f"medicamento={medicamento}{referencia_bula} | similaridade={pontuacao:.3f}"
-                    ),
-                    trecho_ou_dado=str(trecho["texto"]),
-                    origem=self._origem,
-                )
-            )
-        return ResultadoDeConsultaDeFonte(
-            estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
-            origem=self._origem,
-            evidencias=evidencias,
-        )
 
 
 def construir_ferramenta_busca_vetorial(buscador: BuscadorVetorialDeBulas) -> BaseTool:
@@ -526,7 +548,7 @@ def construir_ferramenta_busca_vetorial(buscador: BuscadorVetorialDeBulas) -> Ba
         consulta: str,
         quantidade_de_resultados: int = 4,
     ) -> str:
-        """[Busca Vetorial FAISS] Recupera trechos de bulas com origem e similaridade."""
+        """[Busca vetorial] Recupera trechos de bulas com origem e similaridade."""
         resultado, _ = buscar_com_transformacao_de_consulta(
             buscador, consulta, quantidade_de_resultados
         )

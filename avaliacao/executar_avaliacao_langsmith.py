@@ -62,6 +62,7 @@ from fonte.configuracao.contratos_de_dominio import (
 )
 from fonte.configuracao.protocolos_de_dominio import ClienteApiExternaDeBulas
 from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
+from fonte.ferramentas.buscador_pgvector import construir_buscador_pgvector
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
 from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
@@ -232,9 +233,13 @@ def montar_dependencias_para_avaliacao(
         and configuracao.caminho_do_indice_vetorial_integral is not None
         else configuracao.caminho_do_indice_vetorial_amostra
     )
-    buscador_vetorial = BuscadorVetorialFaiss(
-        diretorio_do_indice=diretorio_indice,
-        modo_do_indice=configuracao.modo_do_indice_vetorial,
+    buscador_vetorial = (
+        construir_buscador_pgvector(configuracao)
+        if configuracao.backend_do_indice_vetorial == "pgvector"
+        else BuscadorVetorialFaiss(
+            diretorio_do_indice=diretorio_indice,
+            modo_do_indice=configuracao.modo_do_indice_vetorial,
+        )
     )
     consultor_sql = ConsultorSqlSeguroEmSqlite(banco_inicializado)
     gerenciador_de_janela = GerenciadorDeJanelaComPoda(limite_de_tokens=8000)
