@@ -841,7 +841,9 @@ def test_fluxo_integrado_consulta_multifrase_interacao_e_medicamento_unico(monke
         "O que a bula disponível no acervo diz sobre a interação de etoricoxibe com varfarina? "
         "Cite a origem dos trechos encontrados.",
     )
-    assert resposta_interacao == texto_interacao
+    assert resposta_interacao.startswith(texto_interacao)
+    assert "Origem dos trechos encontrados:" in resposta_interacao
+    assert "105831002_etoricoxibe_profissional.txt" in resposta_interacao
     assert consultas_recebidas_pelo_faiss[-1] == "O que diz a bula sobre interação de etoricoxibe com varfarina?"
 
     resposta_unico = fluxo.conversar(
@@ -850,7 +852,9 @@ def test_fluxo_integrado_consulta_multifrase_interacao_e_medicamento_unico(monke
         "turno-unico",
         "O que a bula disponível no acervo diz sobre etoricoxibe? Cite a origem dos trechos encontrados.",
     )
-    assert resposta_unico == texto_interacao
+    assert resposta_unico.startswith(texto_interacao)
+    assert "Origem dos trechos encontrados:" in resposta_unico
+    assert "105831002_etoricoxibe_profissional.txt" in resposta_unico
 
 
 @pytest.mark.unitario
@@ -900,3 +904,91 @@ def test_solicitou_origem_dos_trechos_e_formatar_bloco_de_proveniencia() -> None
     assert "100290226_etoricoxibe_profissional.txt" in linhas[1]
     assert "102351392_etoricoxibe_profissional.txt" in linhas[2]
     assert formatar_bloco_de_proveniencia([]) == ""
+
+
+@pytest.mark.unitario
+def test_orquestrador_orienta_separacao_e_anexa_proveniencia_somente_apos_aprovacao() -> None:
+    mensagens_recebidas = []
+    ev_sustentadora = EvidenciaDocumental(
+        identificador="ev-1",
+        referencia="FAISS (acervo integral) | 100290226_etoricoxibe_profissional.txt | medicamento=etoricoxibe | id_bula=100290226",
+        trecho_ou_dado="O etoricoxibe aumentou o tempo de protrombina em uso com varfarina.",
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+    )
+    ev_nao_usada = EvidenciaDocumental(
+        identificador="ev-2",
+        referencia="FAISS (acervo integral) | 999_etoricoxibe_profissional.txt | medicamento=etoricoxibe | id_bula=999",
+        trecho_ou_dado="Texto sobre varfarina sem sustentar a frase.",
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+    )
+    resultado_faiss = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+        evidencias=[ev_sustentadora, ev_nao_usada],
+    )
+
+    class AgenteEspiao:
+        def __init__(self, resposta_texto: str) -> None:
+            self._resposta_texto = resposta_texto
+
+        def invoke(self, entrada, config):
+            mensagens_recebidas.append(entrada["messages"])
+            return {
+                "messages": [
+                    ToolMessage(
+                        content=resultado_faiss.model_dump_json(),
+                        name="buscar_trechos_de_bulas",
+                        tool_call_id="f-1",
+                    ),
+                    AIMessage(content=self._resposta_texto),
+                ]
+            }
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(),
+        DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        AgenteEspiao("O etoricoxibe aumentou o tempo de protrombina em uso com varfarina."),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+    resposta = fluxo.conversar(
+        "perfil",
+        "sessao",
+        "t1",
+        "O que a bula diz sobre a interação de etoricoxibe com varfarina? Cite a origem dos trechos encontrados.",
+    )
+    assert any(
+        getattr(m, "type", None) == "system" and "origem dos trechos" in str(m.content).lower()
+        for m in mensagens_recebidas[0]
+    )
+    assert "Origem dos trechos encontrados:" in resposta
+    assert "100290226_etoricoxibe_profissional.txt" in resposta
+    assert "999_etoricoxibe_profissional.txt" not in resposta
+
+    # Sem pedido de origem, não anexa o bloco
+    resposta_sem_pedido = fluxo.conversar(
+        "perfil",
+        "sessao",
+        "t2",
+        "O que a bula diz sobre a interação de etoricoxibe com varfarina?",
+    )
+    assert "Origem dos trechos encontrados:" not in resposta_sem_pedido
+
+    # Resposta bloqueada não recebe bloco de proveniência
+    fluxo_bloqueado = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(),
+        DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        AgenteEspiao("Afirmacao sem suporte na bula."),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+    resposta_bloqueada = fluxo_bloqueado.conversar(
+        "perfil",
+        "sessao",
+        "t3",
+        "O que a bula diz sobre a interação de etoricoxibe com varfarina? Cite a origem dos trechos encontrados.",
+    )
+    assert resposta_bloqueada.startswith("Limitação:")
+    assert "Origem dos trechos encontrados:" not in resposta_bloqueada
