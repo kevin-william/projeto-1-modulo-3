@@ -425,7 +425,7 @@ O comando grava os identificadores de threads e runs em `saida/validacao_agent_s
 
 Execute `.\.venv\Scripts\python.exe -m avaliacao.avaliar_multiagente` para avaliar seis casos sintéticos. Os avaliadores medem a resposta publicada, os passos de cada papel e a trajetória observada dos nós e da tarefa A2A. Os casos incluem contradição, evidência ausente, fonte indisponível e retomada após uma decisão simulada de revisão humana.
 
-A primeira execução remota desse dataset usou os componentes simulados e obteve média 1,00 nas três granularidades. A exportação dessa execução está em `saida/avaliacao_multiagente_remota.json`. Para registrar uma nova execução, use `--remoto --saida` com outro caminho. [Experimento bulas-supervisor-9fe7ca78 no LangSmith](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/9d811146-ef3b-452c-8443-cf93354c3d2a/compare?selectedSessions=a127129f-e106-4c93-972c-2e697717f6a2)
+A avaliação da arquitetura final usou os componentes simulados e obteve média 1,00 nas três granularidades. O arquivo local é `saida/avaliacao_multiagente_final_langsmith.json`. Para registrar uma nova execução, use `--remoto --saida` com outro caminho. O experimento v2 permanece como referência anterior ao redesenho. [Experimento final bulas-supervisor-1d386d70](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/aa2f47e4-73e5-4662-90ed-721dc2cbcb71/compare?selectedSessions=9582e96c-0bdb-427e-96d9-ec7438a55ee5) · [Experimento v2](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/9d811146-ef3b-452c-8443-cf93354c3d2a/compare?selectedSessions=a127129f-e106-4c93-972c-2e697717f6a2)
 
 ### Auditoria dos padrões de coordenação
 
@@ -459,6 +459,12 @@ $env:PYTHONPATH=(Resolve-Path saida/ambiente_adk).Path
 .\.venv\Scripts\python.exe -m avaliacao.comparar_agenttool_adk
 Remove-Item Env:PYTHONPATH
 ```
+
+### Demonstração para a entrega multiagente
+
+No Streamlit simulado, selecione um perfil sintético, marque **Revisar antes de publicar** e envie uma consulta documental, por exemplo **Consulte a bula de etoricoxibe.** A interface mostra a delegação A2A, o retorno da pesquisa e a proposta. Preencha o identificador do revisor e a justificativa para retomar o mesmo turno. Para evidenciar o efeito de um parecer contraditório, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`.
+
+O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgraph-multiagent.pdf`. A publicação gerenciada, o acervo Supabase hospedado, o incidente comprovado em produção e a gravação institucional dependem dos respectivos ambientes e da participação do aluno.
 
 ---
 

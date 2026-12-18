@@ -594,6 +594,22 @@ def test_interface_rejeita_proposta_em_checkpoint_humano(tmp_path, monkeypatch):
 
 
 @pytest.mark.integracao_local
+def test_interface_permite_solicitar_revisao_de_consulta_normal(tmp_path):
+    app = criar_app_teste_com_banco(tmp_path / "demonstracao_revisao.sqlite3")
+    app.run()
+    app.checkbox[0].set_value(True)
+    app.chat_input[0].set_value("Consulte a bula de etoricoxibe.").run()
+    assert not app.exception
+    assert app.status[0].label == "Aguardando revisão humana."
+    assert len(app.chat_message) == 0
+    next(campo for campo in app.text_input if campo.label == "Nome ou identificador do revisor").set_value("Revisor de teste")
+    next(campo for campo in app.text_area if campo.label == "Justificativa").set_value("Referências conferidas.")
+    next(botao for botao in app.button if botao.label == "Aprovar publicação").click().run()
+    assert not app.exception
+    assert len(app.chat_message) == 2
+
+
+@pytest.mark.integracao_local
 def test_interface_encerra_indicador_de_progresso_em_erro_sem_expor_segredos(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

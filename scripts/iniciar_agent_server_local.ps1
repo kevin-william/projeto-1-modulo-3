@@ -5,8 +5,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projeto = Split-Path -Parent $PSScriptRoot
-$pythonDoProjeto = Join-Path $projeto '.venvScriptspython.exe'
-$cli = Join-Path $projeto '.venvScriptslanggraph.exe'
+$pythonDoProjeto = Join-Path $projeto '.venv/Scripts/python.exe'
+$cli = Join-Path $projeto '.venv/Scripts/langgraph.exe'
 if (!(Test-Path -LiteralPath $cli -PathType Leaf)) {
     throw 'Instale langgraph-cli[inmem] na venv do projeto.'
 }

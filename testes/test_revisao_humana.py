@@ -1,4 +1,6 @@
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -54,5 +56,17 @@ def test_trava_de_turno_rejeita_segundo_controlador_e_libera_outra_thread(tmp_pa
             pytest.fail("Uma segunda consulta foi admitida simultaneamente.")
         with segundo.reservar("outra-thread"):
             pass
+        subprocess.run([
+            sys.executable, "-c",
+            "from pathlib import Path\n"
+            "import sys\n"
+            "from fonte.memoria.checkpoints_do_grafo import AdmissaoDeTurnos, ExecucaoEmAndamento\n"
+            "try:\n"
+            "    with AdmissaoDeTurnos(Path(sys.argv[1])).reservar('mesma-thread'):\n"
+            "        raise SystemExit(1)\n"
+            "except ExecucaoEmAndamento:\n"
+            "    pass\n",
+            str(banco),
+        ], check=True, timeout=20)
     with segundo.reservar("mesma-thread"):
         pass

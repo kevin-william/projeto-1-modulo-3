@@ -138,6 +138,7 @@ def executar_turno_com_progresso(
     identificador_da_sessao: str,
     identificador_do_turno: str,
     consulta: str,
+    solicitar_revisao: bool = False,
 ) -> tuple[RespostaDaConsulta, list[EventoDeProgresso]]:
     """Executa o turno em thread dedicada e consome eventos de progresso na thread Streamlit."""
     fila_de_eventos: queue.Queue[EventoDeProgresso] = queue.Queue()
@@ -162,6 +163,7 @@ def executar_turno_com_progresso(
                 identificador_do_turno=identificador_do_turno,
                 consulta=consulta,
                 observador_de_progresso=enfileirar_evento,
+                **({"solicitar_revisao": True} if solicitar_revisao else {}),
             )
             resultado_do_turno["resposta"] = (
                 resposta if isinstance(resposta, RespostaDaConsulta) else RespostaDaConsulta(texto=resposta)
@@ -221,7 +223,7 @@ def renderizar_revisao_pendente(orquestrador: OrquestradorDeConversa, perfil: st
         justificativa = st.text_area("Justificativa")
         texto_editado = st.text_area("Texto revisado", value=pendente.proposta)
         acoes = {
-            "aprovar": st.form_submit_button("Aprovar a limitação"),
+            "aprovar": st.form_submit_button("Aprovar publicação"),
             "rejeitar": st.form_submit_button("Rejeitar proposta"),
             "editar": st.form_submit_button("Reverificar e publicar edição"),
         }
@@ -1397,9 +1399,11 @@ def executar_aplicacao_streamlit() -> None:
         st.error("Não foi possível iniciar a conversa. Verifique a configuração e os recursos locais.")
         return
 
+    pendente = contexto.orquestrador.revisao_pendente(perfil_selecionado, sessao_do_historico)
+    solicitar_revisao = st.checkbox("Revisar antes de publicar", disabled=pendente is not None)
     consulta_do_usuario = st.chat_input(
         "Pergunte sobre bulas, interações medicamentosas, alertas openFDA ou informe uma alergia...",
-        disabled=contexto.orquestrador.revisao_pendente(perfil_selecionado, sessao_do_historico) is not None,
+        disabled=pendente is not None,
     )
 
     if consulta_do_usuario and consulta_do_usuario.strip():
@@ -1416,6 +1420,7 @@ def executar_aplicacao_streamlit() -> None:
                 identificador_da_sessao=sessao_do_historico,
                 identificador_do_turno=identificador_do_turno,
                 consulta=consulta_do_usuario.strip(),
+                solicitar_revisao=solicitar_revisao,
             )
         except ErroDeContextoDePerfil as erro_perfil:
             st.error(erro_perfil.mensagem_para_usuario)
