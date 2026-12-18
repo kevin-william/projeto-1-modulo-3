@@ -304,6 +304,7 @@ class OrquestradorDeConversa:
         self.memoria = repositorio_de_memoria
         self.janela = gerenciador_de_janela
         self.agente = agente
+        self.modo_de_execucao = modo_de_execucao
         self.reconhecedor = reconhecedor or ReconhecedorDeIntencao()
         self.verificador_factual = verificador_factual
         self.validador_de_coerencia = validador_de_coerencia
@@ -520,7 +521,10 @@ class OrquestradorDeConversa:
                 contexto = reduzir(historico)
             memorias = self.memoria.recuperar_memorias(identificador_do_perfil, consulta, 5)
             chave = hashlib.sha256(
-                json.dumps([identificador_do_perfil, identificador_da_sessao], ensure_ascii=False).encode()
+                json.dumps(
+                    [identificador_do_perfil, identificador_da_sessao, self.modo_de_execucao],
+                    ensure_ascii=False,
+                ).encode()
             ).hexdigest()
             configuracao: dict[str, Any] = {"configurable": {"thread_id": chave}}
             if observador is not None:

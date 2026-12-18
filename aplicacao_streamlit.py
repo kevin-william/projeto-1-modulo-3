@@ -64,6 +64,7 @@ from fonte.memoria.catalogo_medicamentos_faiss import (
     ResultadoDaSincronizacaoDoCatalogo,
     sincronizar_catalogo_com_tolerancia_a_falha,
 )
+from fonte.memoria.checkpoints_do_grafo import criar_checkpointer_local
 from fonte.memoria.reconhecedor_de_intencao import consulta_exclusiva_de_medicamentos_cadastrados
 from fonte.memoria.gerenciador_de_janela import GerenciadorDeJanelaComPoda
 from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
@@ -702,6 +703,7 @@ def montar_contexto_da_interface(
         modelo_de_linguagem=modelo_de_linguagem,
         ferramentas=ferramentas,
         gerenciador_de_janela=gerenciador_de_janela,
+        checkpointer=criar_checkpointer_local(caminho_banco),
     )
 
     observador = ObservadorDeTurnoDaInterface(

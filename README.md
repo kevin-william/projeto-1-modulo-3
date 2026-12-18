@@ -341,6 +341,8 @@ flowchart LR
 
 O [manifesto da linha de base](avaliacao/linha_de_base_langgraph.json) registra a avaliação anterior à reconstrução. Para reproduzir a comparação, execute o comando de avaliação local na revisão indicada no manifesto e na revisão atual e compare as métricas e ferramentas acionadas por caso.
 
+No Streamlit, os checkpoints são persistidos em um SQLite separado, com o sufixo `.checkpoints.sqlite3` ao lado do banco configurado. A thread deriva do perfil autorizado, da sessão e do modo. O histórico visível usa os turnos confirmados no repositório de sessões, inclusive para conversas anteriores à instalação do checkpointer. A montagem local injeta `SqliteSaver`. A implantação gerenciada fornecerá seu próprio checkpointer na compilação do grafo.
+
 ---
 
 ## Artefatos de Entrega e Evidências

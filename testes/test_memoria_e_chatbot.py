@@ -1,4 +1,7 @@
 import sqlite3
+import subprocess
+import sys
+from textwrap import dedent
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -161,6 +164,44 @@ def test_checkpoint_real_reconstruido_por_sessao():
     conversa = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(), DubleDeGerenciadorDeJanelaDeContexto(20), agente)
     assert conversa.conversar("ana", "sessao", "1", "Tomo varfarina")
     assert conversa.conversar("ana", "sessao", "2", "O que fazer?")
+
+
+@pytest.mark.integracao_local
+def test_checkpoint_sqlite_retomado_em_outro_processo(tmp_path):
+    script = dedent("""
+        import sys
+        from contextlib import closing
+        from pathlib import Path
+
+        from langchain_core.messages import HumanMessage
+        from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
+        from fonte.agente.construtor_do_agente import construir_agente_react
+        from fonte.memoria.checkpoints_do_grafo import criar_checkpointer_local
+
+        saver = criar_checkpointer_local(Path(sys.argv[1]))
+        with closing(saver.conn):
+            agente = construir_agente_react(AdaptadorModeloSimulado(), [], checkpointer=saver)
+            thread = {"configurable": {"thread_id": "perfil-a:sessao:simulado"}}
+            if sys.argv[2] == "iniciar":
+                agente.invoke(
+                    {"messages": [HumanMessage(content="Consulta inicial.")]},
+                    thread,
+                    interrupt_before=["modelo"],
+                )
+                assert agente.get_state(thread).next == ("modelo",)
+            else:
+                snapshot = agente.get_state(thread)
+                assert snapshot.next == ("modelo",)
+                assert snapshot.values["messages"][0].content == "Consulta inicial."
+                for outra in ("perfil-b:sessao:simulado", "perfil-a:sessao:real"):
+                    assert not agente.get_state({"configurable": {"thread_id": outra}}).values
+                resposta = agente.invoke(None, thread)
+                assert [m.type for m in resposta["messages"]] == ["human", "ai"]
+                assert not agente.get_state(thread).next
+    """)
+    banco = str(tmp_path / "sessao.sqlite3")
+    for etapa in ("iniciar", "retomar"):
+        subprocess.run([sys.executable, "-c", script, banco, etapa], check=True, timeout=30)
 
 
 def test_resumo_incremental_persistido_e_orcado(tmp_path):
