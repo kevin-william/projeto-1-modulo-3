@@ -8,6 +8,7 @@ from fonte.agente.coordenacao_documental import (
     construir_coordenacao_documental,
 )
 from fonte.agente.roteamento_documental import rotear_consulta
+from fonte.verificacao.auditoria_de_instrucoes import VotoDeAgente, auditar_fidelidade, formar_consenso
 
 
 def test_supervisor_delega_e_publica_parecer_do_verificador():
@@ -47,6 +48,8 @@ def test_coordenacao_libera_proposta_sustentada_e_bloqueia_contradicao():
     assert not contradicao["parecer"]["aprovado"]
     assert contradicao["proposta_alterada"]
     assert contradicao["parecer"]["referencias_selecionadas"]
+    assert contradicao["consenso"]["divergencia"]
+    assert contradicao["consenso"]["pontuacao"] == 0.35
     for caso in (sustentado, contradicao):
         assert caso["a2a"]["identificador_da_tarefa"]
         assert caso["a2a"]["identificador_do_artefato"]
@@ -76,3 +79,18 @@ def test_router_seleciona_capacidade_respeitando_pedidos_compostos_e_escopo():
     assert rotear_consulta("Consulte na openFDA a bula.", None).destino == "pesquisador_regulatorio"
     assert rotear_consulta("Compare FAISS e openFDA.", None).destino == "pesquisador"
     assert rotear_consulta("Qual a interação entre eles?", []).destino == "verificador"
+
+
+def test_auditor_veta_proposta_plausivel_que_desrespeita_fonte_pedida():
+    voto = auditar_fidelidade(
+        "Consulte exclusivamente a openFDA.",
+        "Proposta documental sobre a consulta.", {"consultar_dados_estruturados_de_medicamentos"},
+        ["catálogo local"],
+    )
+    resultado = formar_consenso(
+        VotoDeAgente(agente="verificador", aprova=True, motivos=["Sustentação factual."]), voto,
+    )
+    assert not voto.aprova
+    assert resultado.divergencia
+    assert resultado.pontuacao == 0.65
+    assert not resultado.aprovado

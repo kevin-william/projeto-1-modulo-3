@@ -18,8 +18,8 @@ from fonte.agente.coordenacao_documental import EstadoDaCoordenacao, serializado
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema, carregar_configuracao_do_sistema
 from fonte.configuracao.contratos_de_dominio import DecisaoDeRevisao, EstadoDaConsulta, EstadoDaRevisao
 
-CONJUNTO = "bulas-supervisor-multiagente-v3"
-TRAJETORIA = ["rotear", "pesquisador", "compor_resposta", "verificador", "publicar_resposta"]
+CONJUNTO = "bulas-supervisor-multiagente-v4"
+TRAJETORIA = ["rotear", "pesquisador", "compor_resposta", "verificador", "auditor", "consenso", "publicar_resposta"]
 ROTAS_DAS_FERRAMENTAS = {
     "consultar_dados_estruturados_de_medicamentos": (
         "consulta-catalogo-sqlite", "pesquisador_catalogo",
@@ -104,6 +104,7 @@ def executar_caso(entradas: dict) -> dict:
         },
         "trajetoria": estado["trajetoria_observada"],
         "estados_a2a": estado["delegacao_a2a"].estados,
+        "consenso": estado["consenso"].model_dump(),
     }
 
 

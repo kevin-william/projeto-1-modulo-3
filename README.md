@@ -434,9 +434,11 @@ A primeira execução remota desse dataset usou os componentes simulados e obtev
 | Seleção de especialista | **Agent Router.** A decisão tipada inclui capacidade, destino e motivo. O registro distingue busca documental, catálogo, consulta regulatória e escopo insuficiente. A capacidade selecionada é validada no cartão A2A e enviada na mensagem. |
 | Delegação e composição | **Supervisor.** O grafo pai recebe a tarefa, incorpora o artefato de pesquisa e publica a resposta produzida pelo fluxo de verificação. |
 | Estado e permissões de escrita | **Supervisor.** O estado compartilhado é o canal de trabalho do grafo pai. O pesquisador devolve evidências e a minuta, e o verificador devolve o parecer. As mensagens internas permanecem no especialista. |
-| Divergência documental e escalonamento | **Supervisor.** O verificador informa o conflito e a política do grafo encaminha a decisão à revisão humana. A decisão fica vinculada ao checkpoint da mesma thread. |
+| Divergência e escalonamento | **Consenso ponderado.** O verificador avalia sustentação factual e o auditor avalia fidelidade às instruções. O supervisor usa os votos para liberar, limitar ou encaminhar à revisão humana. A decisão fica vinculada ao checkpoint. |
 
 Na versão anterior, a decisão inicial distinguia escopo insuficiente de pesquisa, e consultas a SQLite e openFDA passavam pelo mesmo nó `pesquisador`. O experimento v2 preserva essa trajetória. No redesenho, o caso de catálogo percorre `rotear → pesquisador_catalogo → compor_resposta → verificador → publicar_resposta`; o caso de openFDA passa por `pesquisador_regulatorio`. A execução v3 permite inspecionar o novo destino e a habilidade registrada.
+
+O auditor recebe a consulta, a proposta e as fontes do pesquisador. Ele verifica, entre outros pontos, a exclusividade de uma fonte solicitada e a reprodução de instruções externas. O auditor emite seu voto sem ler o parecer NLI. O peso factual é 0,65 e o peso de fidelidade é 0,35, com limiar de publicação de 0,80. Se o auditor vetar uma proposta aprovada pelo verificador, ela fica em revisão quando o checkpoint está habilitado. Se o parecer factual já limita a resposta, sua limitação é preservada, incluindo revisão ante conflito entre fontes. No caso sintético contraditório, o auditor aprovou o escopo e o verificador rejeitou a sustentação. A pontuação registrada foi 0,35. Há também um teste em que uma proposta factualmente sustentada recebe veto por usar uma fonte fora da instrução do usuário.
 
 ---
 

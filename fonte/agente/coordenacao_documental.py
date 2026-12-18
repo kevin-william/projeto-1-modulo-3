@@ -21,6 +21,9 @@ from fonte.configuracao.contratos_de_dominio import (
 )
 from fonte.agente.delegacao_a2a import FalhaDeDelegacaoA2A, RegistroDaDelegacaoA2A, delegar_por_a2a
 from fonte.agente.roteamento_documental import DecisaoDeRoteamento, DestinoDocumental, rotear_consulta
+from fonte.verificacao.auditoria_de_instrucoes import (
+    ConsensoDePublicacao, VotoDeAgente, auditar_fidelidade, formar_consenso,
+)
 
 
 class TarefaDocumental(BaseModel):
@@ -68,6 +71,8 @@ class EstadoDaCoordenacao(TypedDict, total=False):
     trajetoria_observada: list[str]
     solicitar_revisao: bool
     rota: DecisaoDeRoteamento
+    voto_do_auditor: VotoDeAgente
+    consenso: ConsensoDePublicacao
 
 
 @dataclass(frozen=True)
@@ -82,7 +87,7 @@ def serializador_documental() -> JsonPlusSerializer:
     return JsonPlusSerializer(allowed_msgpack_modules=[
         TarefaDocumental, ArtefatoDePesquisa, PropostaDeResposta, ParecerDocumental,
         RegistroDaDelegacaoA2A, EvidenciaDocumental, OrigemDaEvidencia,
-        DecisaoDeRoteamento,
+        DecisaoDeRoteamento, VotoDeAgente, ConsensoDePublicacao,
     ])
 
 
@@ -153,6 +158,30 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
             return "revisar"
         return "publicar_resposta"
 
+    def auditar(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
+        proposta = estado.get("proposta") or PropostaDeResposta(texto="")
+        pesquisa = estado.get("pesquisa") or ArtefatoDePesquisa(minuta="")
+        return {"voto_do_auditor": auditar_fidelidade(
+            estado["tarefa"].consulta, proposta.texto,
+            {m.name for m in pesquisa.retornos_de_fonte if m.name}, proposta.referencias,
+        )}
+
+    def consenso(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
+        parecer = estado["parecer"]
+        voto_factual = VotoDeAgente(
+            agente="verificador", aprova=parecer.aprovado,
+            motivos=["As fontes sustentaram a proposta."] if parecer.aprovado else [parecer.resposta],
+        )
+        resultado = formar_consenso(voto_factual, estado["voto_do_auditor"])
+        if parecer.aprovado and not resultado.aprovado:
+            parecer = parecer.model_copy(update={
+                "resposta": "Limitação: a auditoria identificou uma divergência nas instruções da consulta.",
+                "aprovado": False,
+                "origem": "",
+                "requer_revisao": True,
+            })
+        return {"parecer": parecer, "consenso": resultado}
+
     def revisar(
         estado: EstadoDaCoordenacao, runtime: Runtime[ServicosDaCoordenacao],
     ) -> EstadoDaCoordenacao:
@@ -204,12 +233,16 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
         supervisor.add_edge(especialista, "compor_resposta")
     supervisor.add_node("compor_resposta", compor)
     supervisor.add_node("verificador", verificador.compile())
+    supervisor.add_node("auditor", auditar)
+    supervisor.add_node("consenso", consenso)
     supervisor.add_node("revisar", revisar)
     supervisor.add_node("publicar_resposta", publicar)
     supervisor.add_edge(START, "rotear")
     supervisor.add_conditional_edges("rotear", destino)
     supervisor.add_edge("compor_resposta", "verificador")
-    supervisor.add_conditional_edges("verificador", definir_publicacao)
+    supervisor.add_edge("verificador", "auditor")
+    supervisor.add_edge("auditor", "consenso")
+    supervisor.add_conditional_edges("consenso", definir_publicacao)
     supervisor.add_edge("revisar", "publicar_resposta")
     supervisor.add_edge("publicar_resposta", END)
     return supervisor.compile(checkpointer=checkpointer, name="supervisor_documental")
