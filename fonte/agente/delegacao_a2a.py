@@ -55,15 +55,24 @@ def criar_cartao_do_pesquisador() -> AgentCard:
                 name="Pesquisar bulas",
                 description="Devolve minuta, fontes e referências para verificação.",
                 tags=["bulas", "pesquisa-documental"],
-            )
+            ),
+            AgentSkill(
+                id="consulta-catalogo-sqlite", name="Consultar catálogo",
+                description="Consulta o catálogo local com operação somente leitura.", tags=["sqlite"],
+            ),
+            AgentSkill(
+                id="consulta-regulatoria-openfda", name="Consultar openFDA",
+                description="Pesquisa a fonte regulatória openFDA.", tags=["openfda"],
+            ),
         ],
     )
 
 
 class _ExecutorDePesquisa(AgentExecutor):
-    def __init__(self, consulta: BaseModel, pesquisar: Callable[[], BaseModel]) -> None:
+    def __init__(self, consulta: BaseModel, pesquisar: Callable[[], BaseModel], habilidade: str) -> None:
         self._consulta = consulta
         self._pesquisar = pesquisar
+        self._habilidade = habilidade
         self._trava = asyncio.Lock()
         self._artefato: str | None = None
         self._falhou = False
@@ -76,6 +85,8 @@ class _ExecutorDePesquisa(AgentExecutor):
         await updater.update_status(TaskState.TASK_STATE_WORKING)
         texto = get_message_text(context.message)
         try:
+            if dict(context.message.metadata).get("habilidade") != self._habilidade:
+                raise ValueError("A mensagem não seleciona a capacidade delegada.")
             if type(self._consulta).model_validate_json(texto) != self._consulta:
                 raise ValueError("Tarefa fora do escopo da delegação.")
             async with self._trava:
@@ -103,10 +114,11 @@ class _ExecutorDePesquisa(AgentExecutor):
 
 async def delegar_por_a2a(
     tarefa: BaseModel, pesquisar: Callable[[], _Artefato], tipo_do_artefato: type[_Artefato],
+    *, habilidade: str = _HABILIDADE,
 ) -> tuple[_Artefato, RegistroDaDelegacaoA2A]:
     cartao = criar_cartao_do_pesquisador()
     handler = DefaultRequestHandler(
-        agent_executor=_ExecutorDePesquisa(tarefa, pesquisar),
+        agent_executor=_ExecutorDePesquisa(tarefa, pesquisar, habilidade),
         task_store=InMemoryTaskStore(),
         agent_card=cartao,
     )
@@ -115,16 +127,17 @@ async def delegar_por_a2a(
         *create_jsonrpc_routes(handler, "/"),
     ])
     registro = RegistroDaDelegacaoA2A(
-        identificador_da_tarefa="", identificador_do_contexto="", habilidade=_HABILIDADE, estados=[],
+        identificador_da_tarefa="", identificador_do_contexto="", habilidade=habilidade, estados=[],
     )
     artefato = None
     async with asyncio.timeout(90), httpx.AsyncClient(transport=httpx.ASGITransport(app)) as http:
         descoberto = await A2ACardResolver(http, _URL).get_agent_card()
-        if _HABILIDADE not in {skill.id for skill in descoberto.skills}:
-            raise ValueError("O cartão do especialista não anuncia a pesquisa documental.")
+        if habilidade not in {skill.id for skill in descoberto.skills}:
+            raise ValueError("O cartão do especialista não anuncia a capacidade selecionada.")
         cliente = await create_client(descoberto, client_config=ClientConfig(httpx_client=http))
         mensagem = new_text_message(tarefa.model_dump_json(), role=Role.ROLE_USER)
         mensagem.parts[0].media_type = "application/json"
+        mensagem.metadata.update({"habilidade": habilidade})
         try:
             async for evento in cliente.send_message(SendMessageRequest(message=mensagem)):
                 if evento.HasField("task"):

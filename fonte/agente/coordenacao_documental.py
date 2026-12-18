@@ -20,6 +20,7 @@ from fonte.configuracao.contratos_de_dominio import (
     DecisaoDeRevisao, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte,
 )
 from fonte.agente.delegacao_a2a import FalhaDeDelegacaoA2A, RegistroDaDelegacaoA2A, delegar_por_a2a
+from fonte.agente.roteamento_documental import DecisaoDeRoteamento, DestinoDocumental, rotear_consulta
 
 
 class TarefaDocumental(BaseModel):
@@ -66,6 +67,7 @@ class EstadoDaCoordenacao(TypedDict, total=False):
     decisao_humana: dict[str, str] | None
     trajetoria_observada: list[str]
     solicitar_revisao: bool
+    rota: DecisaoDeRoteamento
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,7 @@ def serializador_documental() -> JsonPlusSerializer:
     return JsonPlusSerializer(allowed_msgpack_modules=[
         TarefaDocumental, ArtefatoDePesquisa, PropostaDeResposta, ParecerDocumental,
         RegistroDaDelegacaoA2A, EvidenciaDocumental, OrigemDaEvidencia,
+        DecisaoDeRoteamento,
     ])
 
 
@@ -107,7 +110,9 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
         if runtime.context.usar_a2a:
             try:
                 artefato, registro = asyncio.run(
-                    delegar_por_a2a(estado["tarefa"], consultar, ArtefatoDePesquisa)
+                    delegar_por_a2a(
+                        estado["tarefa"], consultar, ArtefatoDePesquisa, habilidade=estado["rota"].capacidade,
+                    )
                 )
             except FalhaDeDelegacaoA2A as erro:
                 artefato, registro = ArtefatoDePesquisa(minuta="", indisponivel=True), erro.registro
@@ -117,8 +122,12 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
         get_stream_writer()(EventoDaCoordenacao.RETORNO)
         return {"pesquisa": artefato}
 
-    def destino(estado: EstadoDaCoordenacao) -> Literal["pesquisador", "verificador"]:
-        return "verificador" if estado["tarefa"].pares == [] else "pesquisador"
+    def decidir_rota(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
+        tarefa = estado["tarefa"]
+        return {"rota": rotear_consulta(tarefa.consulta, tarefa.pares)}
+
+    def destino(estado: EstadoDaCoordenacao) -> DestinoDocumental:
+        return estado["rota"].destino
 
     def compor(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
         pesquisa = estado["pesquisa"]
@@ -189,13 +198,16 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
     verificador.add_edge("avaliar_proposta", END)
 
     supervisor = StateGraph(EstadoDaCoordenacao, context_schema=ServicosDaCoordenacao)
-    supervisor.add_node("pesquisador", pesquisador.compile())
+    supervisor.add_node("rotear", decidir_rota)
+    for especialista in ("pesquisador", "pesquisador_catalogo", "pesquisador_regulatorio"):
+        supervisor.add_node(especialista, pesquisador.compile(name=especialista))
+        supervisor.add_edge(especialista, "compor_resposta")
     supervisor.add_node("compor_resposta", compor)
     supervisor.add_node("verificador", verificador.compile())
     supervisor.add_node("revisar", revisar)
     supervisor.add_node("publicar_resposta", publicar)
-    supervisor.add_conditional_edges(START, destino)
-    supervisor.add_edge("pesquisador", "compor_resposta")
+    supervisor.add_edge(START, "rotear")
+    supervisor.add_conditional_edges("rotear", destino)
     supervisor.add_edge("compor_resposta", "verificador")
     supervisor.add_conditional_edges("verificador", definir_publicacao)
     supervisor.add_edge("revisar", "publicar_resposta")

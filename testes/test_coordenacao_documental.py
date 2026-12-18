@@ -7,11 +7,14 @@ from fonte.agente.coordenacao_documental import (
     TarefaDocumental,
     construir_coordenacao_documental,
 )
+from fonte.agente.roteamento_documental import rotear_consulta
 
 
 def test_supervisor_delega_e_publica_parecer_do_verificador():
     grafo = construir_coordenacao_documental()
-    assert set(dict(grafo.get_subgraphs())) == {"pesquisador", "verificador"}
+    assert set(dict(grafo.get_subgraphs())) == {
+        "pesquisador", "pesquisador_catalogo", "pesquisador_regulatorio", "verificador",
+    }
     retorno = ToolMessage(content="Sem fonte verificável.", tool_call_id="fonte-1")
     tarefas_executadas = []
 
@@ -66,3 +69,10 @@ def test_supervisor_limita_resposta_quando_a_tarefa_a2a_falha():
     assert estado["delegacao_a2a"].estados[-1] == "TASK_STATE_FAILED"
     assert not estado["parecer"].aprovado
     assert "indisponível" in estado["resposta"]
+
+
+def test_router_seleciona_capacidade_respeitando_pedidos_compostos_e_escopo():
+    assert rotear_consulta("Consulte no SQLite a interação registrada.", None).destino == "pesquisador_catalogo"
+    assert rotear_consulta("Consulte na openFDA a bula.", None).destino == "pesquisador_regulatorio"
+    assert rotear_consulta("Compare FAISS e openFDA.", None).destino == "pesquisador"
+    assert rotear_consulta("Qual a interação entre eles?", []).destino == "verificador"

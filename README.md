@@ -427,6 +427,17 @@ Execute `.\.venv\Scripts\python.exe -m avaliacao.avaliar_multiagente` para avali
 
 A primeira execução remota desse dataset usou os componentes simulados e obteve média 1,00 nas três granularidades. A exportação dessa execução está em `saida/avaliacao_multiagente_remota.json`. Para registrar uma nova execução, use `--remoto --saida` com outro caminho. [Experimento bulas-supervisor-9fe7ca78 no LangSmith](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/9d811146-ef3b-452c-8443-cf93354c3d2a/compare?selectedSessions=a127129f-e106-4c93-972c-2e697717f6a2)
 
+### Auditoria dos padrões de coordenação
+
+| Mecanismo | Padrão e evidência |
+|---|---|
+| Seleção de especialista | **Agent Router.** A decisão tipada inclui capacidade, destino e motivo. O registro distingue busca documental, catálogo, consulta regulatória e escopo insuficiente. A capacidade selecionada é validada no cartão A2A e enviada na mensagem. |
+| Delegação e composição | **Supervisor.** O grafo pai recebe a tarefa, incorpora o artefato de pesquisa e publica a resposta produzida pelo fluxo de verificação. |
+| Estado e permissões de escrita | **Supervisor.** O estado compartilhado é o canal de trabalho do grafo pai. O pesquisador devolve evidências e a minuta, e o verificador devolve o parecer. As mensagens internas permanecem no especialista. |
+| Divergência documental e escalonamento | **Supervisor.** O verificador informa o conflito e a política do grafo encaminha a decisão à revisão humana. A decisão fica vinculada ao checkpoint da mesma thread. |
+
+Na versão anterior, a decisão inicial distinguia escopo insuficiente de pesquisa, e consultas a SQLite e openFDA passavam pelo mesmo nó `pesquisador`. O experimento v2 preserva essa trajetória. No redesenho, o caso de catálogo percorre `rotear → pesquisador_catalogo → compor_resposta → verificador → publicar_resposta`; o caso de openFDA passa por `pesquisador_regulatorio`. A execução v3 permite inspecionar o novo destino e a habilidade registrada.
+
 ---
 
 ## Artefatos de Entrega e Evidências

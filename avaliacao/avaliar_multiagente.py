@@ -18,8 +18,18 @@ from fonte.agente.coordenacao_documental import EstadoDaCoordenacao, serializado
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema, carregar_configuracao_do_sistema
 from fonte.configuracao.contratos_de_dominio import DecisaoDeRevisao, EstadoDaConsulta, EstadoDaRevisao
 
-CONJUNTO = "bulas-supervisor-multiagente-v2"
-TRAJETORIA = ["pesquisador", "compor_resposta", "verificador", "publicar_resposta"]
+CONJUNTO = "bulas-supervisor-multiagente-v3"
+TRAJETORIA = ["rotear", "pesquisador", "compor_resposta", "verificador", "publicar_resposta"]
+ROTAS_DAS_FERRAMENTAS = {
+    "consultar_dados_estruturados_de_medicamentos": (
+        "consulta-catalogo-sqlite", "pesquisador_catalogo",
+    ),
+    "consultar_bula_openfda": ("consulta-regulatoria-openfda", "pesquisador_regulatorio"),
+}
+
+
+def rota_esperada(ferramenta: str) -> tuple[str, str]:
+    return ROTAS_DAS_FERRAMENTAS.get(ferramenta, ("pesquisa-documental-de-bulas", "pesquisador"))
 
 
 def casos_de_referencia() -> list[dict]:
@@ -107,8 +117,9 @@ def avaliar_resposta(outputs: dict, reference_outputs: dict) -> dict:
 
 def avaliar_passos(outputs: dict, reference_outputs: dict) -> dict:
     passos = outputs["passos"]
+    habilidade, _ = rota_esperada(reference_outputs["ferramenta"])
     criterios = {
-        "supervisor": passos["tarefa_valida"] and passos["habilidade"] == "pesquisa-documental-de-bulas",
+        "supervisor": passos["tarefa_valida"] and passos["habilidade"] == habilidade,
         "research": (
             reference_outputs["ferramenta"] in passos["ferramentas"]
             and passos["fonte_indisponivel"] is reference_outputs["indisponivel"]
@@ -122,7 +133,8 @@ def avaliar_passos(outputs: dict, reference_outputs: dict) -> dict:
 def avaliar_trajetoria(outputs: dict, reference_outputs: dict) -> dict:
     estados = ["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED"]
     revisao = reference_outputs.get("revisao", False)
-    caminho = TRAJETORIA[:-1] if revisao else TRAJETORIA
+    caminho = list(TRAJETORIA[:-1] if revisao else TRAJETORIA)
+    _, caminho[1] = rota_esperada(reference_outputs.get("ferramenta", ""))
     retomada = outputs["resposta"]["estado_da_revisao"] == "aprovada"
     score = (
         outputs["trajetoria"] == caminho and outputs["estados_a2a"] == estados
