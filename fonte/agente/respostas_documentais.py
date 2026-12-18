@@ -38,6 +38,35 @@ def _sanitizar_referencia(referencia: str) -> str:
     return _PADRAO_CAMINHO_LOCAL.sub(lambda m: Path(m.group(0)).name, texto)
 
 
+_PADRAO_MARCADOR_PROVENIENCIA = re.compile(
+    r"\b(?:"
+    r"faiss|openfda|sqlite|acervo\s+integral|amostra\s+portatil|arquivos?|id_bula"
+    r"|origem\s+d(?:os|as)\s+trechos?"
+    r"|os\s+trechos?\s+(?:vem|vieram|foram)"
+    r"|nao\s+(?:retornou|encontrou)\s+registro"
+    r"|fontes?\s*:|referencias?\s*:"
+    r")"
+)
+_PADRAO_CONTEUDO_CLINICO = re.compile(
+    r"\b(?:"
+    r"\d+\s*(?:mg|mcg|ml|g|ui|%)"
+    r"|doses?|posologia|inr|protrombina|sangramento|hemorragi\w*|contraindicad\w*"
+    r"|interac(?:ao|oes)|interage\w*|aumenta\w*|reduz\w*|diminui\w*|monitor\w*"
+    r"|risco\w*|segur\w*|pode\s+tomar|nao\s+deve|reac(?:ao|oes)|efeito\w*"
+    r"|toxici\w*|insuficiencia|alergi\w*|administrac(?:ao|oes)|tratamento"
+    r"|clinic[oa]s?|grave|moderad\w*|leve"
+    r")\b"
+)
+
+
+def eh_frase_puramente_de_proveniencia_ou_busca(frase: str) -> bool:
+    """Identifica de forma conservadora frases apenas de origem/arquivos/status de busca."""
+    normalizada = " ".join(_normalizar_sem_acento(frase).split())
+    if not normalizada or _PADRAO_CONTEUDO_CLINICO.search(normalizada):
+        return False
+    return bool(_PADRAO_MARCADOR_PROVENIENCIA.search(normalizada))
+
+
 def formatar_bloco_de_proveniencia(evidencias: Sequence[EvidenciaDocumental]) -> str:
     """Formata de forma determinística e sanitizada a origem das evidências."""
     referencias: list[str] = []

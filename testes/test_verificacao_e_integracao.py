@@ -992,3 +992,56 @@ def test_orquestrador_orienta_separacao_e_anexa_proveniencia_somente_apos_aprova
     )
     assert resposta_bloqueada.startswith("Limitação:")
     assert "Origem dos trechos encontrados:" not in resposta_bloqueada
+
+
+@pytest.mark.unitario
+def test_recompoe_resposta_quando_apenas_frase_de_proveniencia_da_neutralidade() -> None:
+    from fonte.agente.respostas_documentais import eh_frase_puramente_de_proveniencia_ou_busca
+
+    frase_proveniencia_real = (
+        "Os trechos vêm do acervo integral de bulas profissionais de etoricoxibe (FAISS), "
+        "nos arquivos 105831002, 100290226 e 102351392; a openFDA não retornou registro para o produto."
+    )
+    assert eh_frase_puramente_de_proveniencia_ou_busca(frase_proveniencia_real)
+    assert not eh_frase_puramente_de_proveniencia_ou_busca(
+        "Segundo o FAISS, é seguro tomar 120 mg sem risco."
+    )
+    assert not eh_frase_puramente_de_proveniencia_ou_busca(
+        "O medicamento deve ser administrado pela manhã."
+    )
+
+    frase_clinica = "O etoricoxibe aumentou o tempo de protrombina em uso com varfarina."
+    ev = EvidenciaDocumental(
+        identificador="ev-1",
+        referencia="FAISS (acervo integral) | 102351392_etoricoxibe_profissional.txt | medicamento=etoricoxibe | id_bula=102351392",
+        trecho_ou_dado=frase_clinica,
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+    )
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(),
+        DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        object(),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+
+    texto, aprovado, _ = fluxo._verificar_resposta_com_evidencias(
+        f"{frase_clinica} {frase_proveniencia_real}",
+        [ev],
+        pediu_origem=True,
+    )
+    assert aprovado
+    assert texto.startswith(frase_clinica)
+    assert frase_proveniencia_real not in texto
+    assert "Origem dos trechos encontrados:" in texto
+    assert "102351392_etoricoxibe_profissional.txt" in texto
+
+    # Frase clínica neutra adicional continua bloqueando
+    texto_bloqueado, aprovado_bloqueado, _ = fluxo._verificar_resposta_com_evidencias(
+        f"{frase_clinica} A dose recomendada e de 300 mg ao dia.",
+        [ev],
+        pediu_origem=True,
+    )
+    assert not aprovado_bloqueado
+    assert texto_bloqueado.startswith("Limitação:")

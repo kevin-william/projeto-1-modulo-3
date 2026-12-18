@@ -16,6 +16,7 @@ from fonte.agente.consultas_documentais_do_turno import (
     ConsultasDocumentaisDoTurno, consulta_documental_ativa, solicitou_catalogo_sqlite,
 )
 from fonte.agente.respostas_documentais import (
+    eh_frase_puramente_de_proveniencia_ou_busca,
     formatar_bloco_de_proveniencia,
     redigir_interacao_do_catalogo,
     selecionar_frase_da_bula,
@@ -774,6 +775,31 @@ class OrquestradorDeConversa:
             )
             coerencia = self.validador_de_coerencia.validar(resposta, evidencias)
             parcial = False
+            if coerencia.coerente and factual.classificacao_geral == ClassificacaoFactual.NEUTRALIDADE:
+                sustentadas_clinicas = [
+                    item.afirmacao for item in factual.afirmacoes
+                    if item.classificacao == ClassificacaoFactual.SUSTENTACAO
+                ]
+                nao_sustentadas = [
+                    item for item in factual.afirmacoes
+                    if item.classificacao != ClassificacaoFactual.SUSTENTACAO
+                ]
+                if (
+                    sustentadas_clinicas
+                    and nao_sustentadas
+                    and all(
+                        item.classificacao == ClassificacaoFactual.NEUTRALIDADE
+                        and eh_frase_puramente_de_proveniencia_ou_busca(item.afirmacao)
+                        for item in nao_sustentadas
+                    )
+                ):
+                    tentativa = " ".join(sustentadas_clinicas)
+                    if tentativa and tentativa != resposta:
+                        factual = self._executar_verificador_factual(
+                            tentativa, evidencias, identificador_do_perfil=identificador_do_perfil
+                        )
+                        coerencia = self.validador_de_coerencia.validar(tentativa, evidencias)
+                        resposta = tentativa
             if pode_reformular and coerencia.coerente and factual.classificacao_geral == ClassificacaoFactual.NEUTRALIDADE:
                 sustentadas = [
                     item.afirmacao for item in factual.afirmacoes
