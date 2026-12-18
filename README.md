@@ -412,12 +412,14 @@ O [manifesto LangGraph](langgraph.json) exporta o assistente `supervisor_documen
 .\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"
 $env:LANGSMITH_TRACING="false"
 $env:BACKEND_DO_INDICE_VETORIAL="faiss"
-.\.venv\Scripts\langgraph.exe dev --no-reload --no-browser
+.\scripts\iniciar_agent_server_local.ps1
 # Em outro terminal
 .\.venv\Scripts\python.exe -m scripts.validar_agent_server
 ```
 
 O comando grava os identificadores de threads e runs em `saida/validacao_agent_server.json`. Para a implantação gerenciada, use o manifesto e configure no serviço os modos de execução, o backend PGVector e as variáveis do LangSmith. Os metadados permitem correlacionar o run com a tarefa devolvida pelo pesquisador. A configuração do manifesto oculta entradas e saídas no LangSmith. O servidor local em memória destina-se à validação. [Agent Server local](https://docs.langchain.com/oss/python/langgraph/local-server) · [Estrutura de implantação](https://docs.langchain.com/oss/python/langgraph/application-structure)
+
+**Incidente observado em desenvolvimento.** No run local `01a2877e-922a-704b-8ff3-ed63f5aee735`, uma mudança de dependência na venv acionou o recarregamento automático. O servidor aceitou o run, mas a chamada de espera recebeu HTTP 500 porque o processo gRPC auxiliar deixou de aceitar conexões. A inicialização agora valida dependências e desabilita o recarregamento. A repetição da consulta normal e da pausa/retomada foi concluída e exportada em `saida/validacao_agent_server.json`. A evidência de incidente da implantação gerenciada permanece pendente.
 
 ### Avaliação do supervisor multiagente
 
