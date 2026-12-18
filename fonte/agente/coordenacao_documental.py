@@ -39,6 +39,7 @@ class ArtefatoDePesquisa(BaseModel):
     referencias: list[str] = Field(default_factory=list)
     indisponivel: bool = False
     identificador_da_tarefa: str = ""
+    fontes_preparadas: set[str] = Field(default_factory=set)
 
 
 class PropostaDeResposta(BaseModel):
@@ -88,6 +89,7 @@ class ServicosDaCoordenacao:
     verificar: Callable[[str, list[ToolMessage]], ParecerDocumental] | None = None
     usar_a2a: bool = False
     verificar_edicao: Callable[[str, list[EvidenciaDocumental]], ParecerDocumental] | None = None
+    referencias_preparadas: tuple[str, ...] = ()
 
 
 def serializador_documental() -> JsonPlusSerializer:
@@ -108,7 +110,7 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
         def consultar(tarefa: TarefaDocumental) -> ArtefatoDePesquisa:
             assert runtime.context.pesquisar is not None
             minuta, retornos = runtime.context.pesquisar()
-            referencias = []
+            referencias = list(runtime.context.referencias_preparadas)
             for mensagem in retornos:
                 try:
                     fonte = ResultadoDeConsultaDeFonte.model_validate_json(mensagem.content)
@@ -118,6 +120,7 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
             return ArtefatoDePesquisa(
                 minuta=minuta, retornos_de_fonte=retornos, referencias=list(dict.fromkeys(referencias)),
                 identificador_da_tarefa=tarefa.identificador,
+                fontes_preparadas={"buscar_trechos_de_bulas"} if runtime.context.referencias_preparadas else set(),
             )
 
         ferramenta = AgentTool("pesquisador_documental", TarefaDocumental, ArtefatoDePesquisa, consultar)
@@ -183,7 +186,8 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
         ferramenta = AgentTool("auditor_de_instrucoes", EntradaDoAuditor, VotoDeAgente, executar_auditoria)
         return {"voto_do_auditor": ferramenta.invoke(EntradaDoAuditor(
             consulta=estado["tarefa"].consulta, proposta=proposta.texto,
-            ferramentas={m.name for m in pesquisa.retornos_de_fonte if m.name}, referencias=proposta.referencias,
+            ferramentas={m.name for m in pesquisa.retornos_de_fonte if m.name} | pesquisa.fontes_preparadas,
+            referencias=proposta.referencias,
         ))}
 
     def consenso(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:

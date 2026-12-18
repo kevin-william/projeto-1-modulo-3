@@ -820,6 +820,7 @@ class OrquestradorDeConversa:
             config=self._config_da_coordenacao(identificador_do_perfil, identificador_da_sessao),
             context=ServicosDaCoordenacao(
                 pesquisar=pesquisar, verificar=verificar, usar_a2a=self.usar_a2a,
+                referencias_preparadas=tuple(e.referencia for e in evidencias_do_cache),
             ),
             stream_mode=["values", "custom", "updates"],
             subgraphs=True,
