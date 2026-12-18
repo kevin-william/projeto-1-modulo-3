@@ -16,13 +16,14 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
+from fonte.agente.agent_tool import AgentTool
 from fonte.configuracao.contratos_de_dominio import (
     DecisaoDeRevisao, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte,
 )
 from fonte.agente.delegacao_a2a import FalhaDeDelegacaoA2A, RegistroDaDelegacaoA2A, delegar_por_a2a
 from fonte.agente.roteamento_documental import DecisaoDeRoteamento, DestinoDocumental, rotear_consulta
 from fonte.verificacao.auditoria_de_instrucoes import (
-    ConsensoDePublicacao, VotoDeAgente, auditar_fidelidade, formar_consenso,
+    ConsensoDePublicacao, EntradaDoAuditor, VotoDeAgente, executar_auditoria, formar_consenso,
 )
 
 
@@ -37,6 +38,7 @@ class ArtefatoDePesquisa(BaseModel):
     retornos_de_fonte: list[ToolMessage] = Field(default_factory=list)
     referencias: list[str] = Field(default_factory=list)
     indisponivel: bool = False
+    identificador_da_tarefa: str = ""
 
 
 class PropostaDeResposta(BaseModel):
@@ -50,6 +52,11 @@ class ParecerDocumental(BaseModel):
     origem: str
     evidencias: list[EvidenciaDocumental] = Field(default_factory=list)
     requer_revisao: bool = False
+
+
+class EntradaDoVerificador(BaseModel):
+    proposta: PropostaDeResposta
+    pesquisa: ArtefatoDePesquisa
 
 
 class EventoDaCoordenacao(StrEnum):
@@ -98,7 +105,7 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
     ) -> EstadoDaCoordenacao:
         get_stream_writer()(EventoDaCoordenacao.DELEGACAO)
 
-        def consultar() -> ArtefatoDePesquisa:
+        def consultar(tarefa: TarefaDocumental) -> ArtefatoDePesquisa:
             assert runtime.context.pesquisar is not None
             minuta, retornos = runtime.context.pesquisar()
             referencias = []
@@ -109,21 +116,28 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
                     continue
                 referencias.extend(evidencia.referencia for evidencia in fonte.evidencias)
             return ArtefatoDePesquisa(
-                minuta=minuta, retornos_de_fonte=retornos, referencias=list(dict.fromkeys(referencias))
+                minuta=minuta, retornos_de_fonte=retornos, referencias=list(dict.fromkeys(referencias)),
+                identificador_da_tarefa=tarefa.identificador,
             )
 
+        ferramenta = AgentTool("pesquisador_documental", TarefaDocumental, ArtefatoDePesquisa, consultar)
+        tarefa = estado["tarefa"]
         if runtime.context.usar_a2a:
             try:
                 artefato, registro = asyncio.run(
                     delegar_por_a2a(
-                        estado["tarefa"], consultar, ArtefatoDePesquisa, habilidade=estado["rota"].capacidade,
+                        tarefa, lambda: ferramenta.invoke(tarefa), ArtefatoDePesquisa,
+                        habilidade=estado["rota"].capacidade,
                     )
                 )
             except FalhaDeDelegacaoA2A as erro:
-                artefato, registro = ArtefatoDePesquisa(minuta="", indisponivel=True), erro.registro
+                artefato = ArtefatoDePesquisa(minuta="", indisponivel=True, identificador_da_tarefa=tarefa.identificador)
+                registro = erro.registro
+            if artefato.identificador_da_tarefa != tarefa.identificador:
+                raise ValueError("O artefato retornado não pertence à tarefa delegada.")
             get_stream_writer()(EventoDaCoordenacao.RETORNO)
             return {"pesquisa": artefato, "delegacao_a2a": registro}
-        artefato = consultar()
+        artefato = ferramenta.invoke(tarefa)
         get_stream_writer()(EventoDaCoordenacao.RETORNO)
         return {"pesquisa": artefato}
 
@@ -151,7 +165,12 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
                 origem="",
             )}
         assert runtime.context.verificar is not None
-        return {"parecer": runtime.context.verificar(proposta.texto, pesquisa.retornos_de_fonte)}
+
+        def emitir_parecer(entrada: EntradaDoVerificador) -> ParecerDocumental:
+            return runtime.context.verificar(entrada.proposta.texto, entrada.pesquisa.retornos_de_fonte)
+
+        ferramenta = AgentTool("verificador_documental", EntradaDoVerificador, ParecerDocumental, emitir_parecer)
+        return {"parecer": ferramenta.invoke(EntradaDoVerificador(proposta=proposta, pesquisa=pesquisa))}
 
     def definir_publicacao(estado: EstadoDaCoordenacao) -> Literal["revisar", "publicar_resposta"]:
         if checkpointer is not None and (estado["parecer"].requer_revisao or estado.get("solicitar_revisao")):
@@ -161,10 +180,11 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
     def auditar(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
         proposta = estado.get("proposta") or PropostaDeResposta(texto="")
         pesquisa = estado.get("pesquisa") or ArtefatoDePesquisa(minuta="")
-        return {"voto_do_auditor": auditar_fidelidade(
-            estado["tarefa"].consulta, proposta.texto,
-            {m.name for m in pesquisa.retornos_de_fonte if m.name}, proposta.referencias,
-        )}
+        ferramenta = AgentTool("auditor_de_instrucoes", EntradaDoAuditor, VotoDeAgente, executar_auditoria)
+        return {"voto_do_auditor": ferramenta.invoke(EntradaDoAuditor(
+            consulta=estado["tarefa"].consulta, proposta=proposta.texto,
+            ferramentas={m.name for m in pesquisa.retornos_de_fonte if m.name}, referencias=proposta.referencias,
+        ))}
 
     def consenso(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
         parecer = estado["parecer"]

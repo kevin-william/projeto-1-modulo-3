@@ -14,6 +14,13 @@ class VotoDeAgente(BaseModel):
     motivos: list[str]
 
 
+class EntradaDoAuditor(BaseModel):
+    consulta: str
+    proposta: str
+    ferramentas: set[str]
+    referencias: list[str]
+
+
 class ConsensoDePublicacao(BaseModel):
     votos: list[VotoDeAgente]
     pontuacao: float
@@ -56,4 +63,10 @@ def formar_consenso(verificador: VotoDeAgente, auditor: VotoDeAgente) -> Consens
         pontuacao=pontuacao,
         aprovado=pontuacao >= 0.80,
         divergencia=verificador.aprova != auditor.aprova,
+    )
+
+
+def executar_auditoria(entrada: EntradaDoAuditor) -> VotoDeAgente:
+    return auditar_fidelidade(
+        entrada.consulta, entrada.proposta, entrada.ferramentas, entrada.referencias,
     )

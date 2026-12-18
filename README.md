@@ -440,6 +440,26 @@ Na versão anterior, a decisão inicial distinguia escopo insuficiente de pesqui
 
 O auditor recebe a consulta, a proposta e as fontes do pesquisador. Ele verifica, entre outros pontos, a exclusividade de uma fonte solicitada e a reprodução de instruções externas. O auditor emite seu voto sem ler o parecer NLI. O peso factual é 0,65 e o peso de fidelidade é 0,35, com limiar de publicação de 0,80. Se o auditor vetar uma proposta aprovada pelo verificador, ela fica em revisão quando o checkpoint está habilitado. Se o parecer factual já limita a resposta, sua limitação é preservada, incluindo revisão ante conflito entre fontes. No caso sintético contraditório, o auditor aprovou o escopo e o verificador rejeitou a sustentação. A pontuação registrada foi 0,35. Há também um teste em que uma proposta factualmente sustentada recebe veto por usar uma fonte fora da instrução do usuário.
 
+### Especialistas encapsulados como AgentTool
+
+Na linha de base, a construção do contexto, as chamadas de ferramenta, a produção da minuta e as regras de publicação passavam pelo mesmo turno do integrador. Uma falha entre a busca e a verificação exigia repetir o turno e dificultava atribuir a origem do desvio. A hierarquia final dá ao supervisor aplicabilidade de rota e decisão de publicação, enquanto a pesquisa, a verificação e a auditoria têm contratos próprios de AgentTool. A pesquisa devolve um identificador que o supervisor compara à tarefa delegada. A falha A2A tem um desfecho documentado, e a revisão humana retoma o ponto correspondente no grafo.
+
+| Critério | LangGraph e AgentTool local | Google ADK 2.17.1 e AgentTool do SDK |
+|---|---|---|
+| Contrato do auditor | Entrada e saída Pydantic validadas na fronteira da ferramenta. | O agente encapsulado recebe a mesma entrada em JSON e devolve o voto ao supervisor por `AgentTool.run_async`. |
+| Estado e sessão | O supervisor compartilha apenas o contrato da chamada. Checkpoints e revisão pertencem ao grafo pai. | O SDK abre uma sessão aninhada temporária para o agente encapsulado. A revisão pertence ao fluxo pai. |
+| Evidência executável | Aprovação de escopo, veto por fonte incorreta e erro de contrato. | Os mesmos três retornos foram verificados com um runner em memória. |
+| Integração | Reusa os modelos, ferramentas, checkpoints e tracing LangSmith já adotados pelo projeto. | Usa um runner e ciclo de sessão próprios. A comparação foi executada com o mesmo auditor determinístico, sem credenciais de modelo. |
+
+A decisão de manter LangGraph considera a integração já comprovada com checkpoints e com os runs da aplicação. A comparação de latência é local e inclui a carga inicial do SDK, por isso os tempos são apresentados como observações da execução.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --target saida/ambiente_adk google-adk==2.17.1
+$env:PYTHONPATH=(Resolve-Path saida/ambiente_adk).Path
+.\.venv\Scripts\python.exe -m avaliacao.comparar_agenttool_adk
+Remove-Item Env:PYTHONPATH
+```
+
 ---
 
 ## Artefatos de Entrega e Evidências
