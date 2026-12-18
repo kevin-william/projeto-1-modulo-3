@@ -65,7 +65,10 @@ class FluxoDocumentalNivel3:
         if manifesto is None:
             raise ValueError("O piloto exige um índice FAISS com manifesto validado.")
         carga = json.dumps(manifesto.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-        versoes = versoes.model_copy(update={"sha256_manifesto_faiss": hashlib.sha256(carga.encode()).hexdigest()})
+        versoes = versoes.model_copy(update={
+            "sha256_manifesto_faiss": hashlib.sha256(carga.encode()).hexdigest(),
+            "versao_da_busca_faiss": "faiss-advertencias-v1",
+        })
 
         return cls(repositorio, None, verificador_factual, validador_de_coerencia, versoes, buscador_faiss=buscador)
 

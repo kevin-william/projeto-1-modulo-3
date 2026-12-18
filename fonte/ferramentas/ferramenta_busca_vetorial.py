@@ -84,6 +84,26 @@ def _base_monocomponente(nome: str) -> str | None:
     return None
 
 
+_INDICATIVO_DE_ADVERTENCIA = re.compile(
+    r"\b(?:evit(?:ar|e|ad[oa]s?)|contraindicad[oa]s?|desaconselhad[oa]s?|"
+    r"nao (?:e )?recomendad[oa]s?|nao se recomenda)\b"
+)
+
+
+def _padrao_de_mencao(nome: str) -> re.Pattern[str]:
+    base = _base_monocomponente(nome)
+    termos = sorted({nome, base} if base else {nome})
+    return re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, termos)) + r")(?!\w)")
+
+
+def _extrair_advertencia_do_par(texto: str, nomes_do_par: tuple[re.Pattern[str], ...]) -> str | None:
+    for frase in re.split(r"(?<=[.!?])\s+", texto):
+        normalizada = _normalizar_nome_exato(frase)
+        if _INDICATIVO_DE_ADVERTENCIA.search(normalizada) and all(nome.search(normalizada) for nome in nomes_do_par):
+            return " ".join(frase.split())
+    return None
+
+
 _PADROES_DE_PEDIDO_EXPLICITO = (
     re.compile(r"\bsobre\s+(.+)$"),
     re.compile(r"\bbulas?\s+(?:de|do|da)\s+(.+)$"),
@@ -358,6 +378,7 @@ class BuscadorVetorialFaiss:
         quantidade_de_resultados: int = 4,
         *, nomes_permitidos: set[str] | None = None,
         termo_no_trecho: str | None = None,
+        par_para_advertencia: tuple[str, str] | None = None,
     ) -> list[tuple[float, dict[str, Any]]]:
         """Executa busca vetorial retornando pares `(pontuacao, metadados_do_trecho)`."""
         if not consulta.strip() or quantidade_de_resultados <= 0:
@@ -365,10 +386,19 @@ class BuscadorVetorialFaiss:
         vetor_consulta = np.asarray(
             [self._vetorizador.embed_query(consulta)], dtype=np.float32
         )
-        quantidade_efetiva = self._indice.ntotal if nomes_permitidos else min(quantidade_de_resultados, self._indice.ntotal)
+        nomes_do_par = (
+            tuple(_padrao_de_mencao(nome) for nome in par_para_advertencia)
+            if par_para_advertencia and quantidade_de_resultados > 1 else ()
+        )
+        padrao_do_termo = _padrao_de_mencao(termo_no_trecho) if termo_no_trecho else None
+        quantidade_efetiva = (
+            self._indice.ntotal if nomes_permitidos or nomes_do_par
+            else min(quantidade_de_resultados, self._indice.ntotal)
+        )
         pontuacoes, posicoes = self._indice.search(vetor_consulta, quantidade_efetiva)
 
         resultados: list[tuple[float, dict[str, Any]]] = []
+        advertencia = None
         for pontuacao, posicao in zip(pontuacoes[0], posicoes[0]):
             if posicao < 0:
                 continue
@@ -378,15 +408,22 @@ class BuscadorVetorialFaiss:
             trecho = self._trechos[int(posicao)]
             if nomes_permitidos and _normalizar_nome_exato(trecho["medicamento_normalizado"]) not in nomes_permitidos:
                 continue
-            if termo_no_trecho:
-                base = _base_monocomponente(termo_no_trecho)
-                termos = {termo_no_trecho, base} if base else {termo_no_trecho}
-                normalizado = _normalizar_nome_exato(trecho["texto"])
-                if not any(re.search(r"(?<!\w)" + re.escape(termo) + r"(?!\w)", normalizado) for termo in termos):
-                    continue
-            resultados.append((valor_pontuacao, trecho))
-            if len(resultados) >= quantidade_de_resultados:
+            if padrao_do_termo and not padrao_do_termo.search(_normalizar_nome_exato(trecho["texto"])):
+                continue
+            item = (valor_pontuacao, trecho)
+            if len(resultados) < quantidade_de_resultados:
+                resultados.append(item)
+            if nomes_do_par and advertencia is None:
+                excerto = _extrair_advertencia_do_par(trecho["texto"], nomes_do_par)
+                if excerto:
+                    advertencia = (item, excerto)
+            if len(resultados) == quantidade_de_resultados and (not nomes_do_par or advertencia is not None):
                 break
+        if advertencia is not None and len(resultados) > 1:
+            item, excerto = advertencia
+            posicao = resultados.index(item) if item in resultados else -1
+            pontuacao, trecho = item
+            resultados[posicao] = (pontuacao, {**trecho, "texto": excerto})
         return resultados
 
     def buscar_trechos(
@@ -426,13 +463,16 @@ class BuscadorVetorialFaiss:
             if pedido and len(pedido) == 1 and nomes == self._resolver_nome_solicitado(pedido[0]):
                 # A instrução para chamar a ferramenta define o escopo, não o tema do ranking.
                 consulta = pedido[0]
-        itens = self.buscar_trechos_com_pontuacao(consulta, quantidade_de_resultados, nomes_permitidos=nomes or None,
-                                                  termo_no_trecho=interacao[1] if interacao else None)
+        itens = self.buscar_trechos_com_pontuacao(
+            consulta, quantidade_de_resultados, nomes_permitidos=nomes or None,
+            termo_no_trecho=interacao[1] if interacao else None, par_para_advertencia=interacao,
+        )
         if not itens and interacao:
             nomes_do_outro = self._resolver_nome_solicitado(interacao[1])
             if nomes_do_outro:
                 itens = self.buscar_trechos_com_pontuacao(
                     consulta, quantidade_de_resultados, nomes_permitidos=nomes_do_outro, termo_no_trecho=interacao[0],
+                    par_para_advertencia=interacao,
                 )
         if not itens:
             return ResultadoDeConsultaDeFonte(

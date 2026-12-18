@@ -63,6 +63,7 @@ class VersoesDeProcessamento(BaseModel):
     modelo_utilizado: str = ""
     revisao_do_modelo: str = ""
     sha256_manifesto_faiss: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    versao_da_busca_faiss: str | None = None
 
 
 class AnaliseDocumentalVerificada(BaseModel):

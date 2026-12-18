@@ -625,7 +625,11 @@ class OrquestradorDeConversa:
                         "Nomeie os dois medicamentos em cada frase sobre a interação, inclusive nas "
                         "recomendações da fonte e nas condições de uso concomitante. Cada frase deve "
                         "identificar o par por si só. Substitua referências como 'essa interação' "
-                        "pelos nomes dos dois medicamentos e preserve as condições da fonte."
+                        "pelos nomes dos dois medicamentos e preserve as condições da fonte. "
+                        "Use uma afirmação por estudo, em frases separadas. Mantenha duração, "
+                        "doses e resultados vinculados ao estudo que os descreve. Transcreva "
+                        "a recomendação da bula em frase própria quando o trecho recuperado "
+                        "a declarar explicitamente."
                     )))
                 token = consulta_documental_ativa.set(rodada)
                 try:

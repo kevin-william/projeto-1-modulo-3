@@ -388,6 +388,57 @@ def test_busca_respeita_produto_e_nao_converte_marca_em_principio_ativo(monkeypa
 
 
 @pytest.mark.unitario
+def test_busca_de_interacao_inclui_advertencia_do_par_no_limite_de_resultados(
+    monkeypatch, tmp_path,
+) -> None:
+    import numpy as np
+    from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
+
+    class Indice:
+        ntotal = 5
+
+        def search(self, vetor, quantidade):
+            return (
+                np.array([[0.95, 0.90, 0.85, 0.75, 0.65]], dtype="float32")[:, :quantidade],
+                np.array([[0, 1, 2, 3, 4]])[:, :quantidade],
+            )
+
+    trechos = [
+        {
+            "span_id": f"trecho-{posicao}", "medicamento_normalizado": "alfa",
+            "nome_arquivo": f"bula_sintetica_{posicao}.txt", "texto": texto,
+        }
+        for posicao, texto in enumerate([
+            "Um estudo de alfa com beta mediu o marcador.",
+            "Evitar alfa com gama. Um estudo de alfa com beta mediu outro marcador.",
+            "Um estudo de alfa com beta mediu a exposição.",
+            "O texto descreve outro produto. Evitar alfa com beta. O texto passa a outro estudo.",
+            "O uso concomitante de alfa com beta é contraindicado.",
+        ])
+    ]
+    monkeypatch.setattr(BuscadorVetorialFaiss, "_carregar_e_validar", lambda self: (Indice(), trechos))
+    buscador = BuscadorVetorialFaiss(tmp_path)
+    consulta = "O que diz a bula sobre interação de alfa com beta?"
+
+    busca = buscador.buscar_trechos(consulta, 3)
+    assert [e.identificador for e in busca.evidencias] == ["trecho-0", "trecho-1", "trecho-3"]
+    assert busca.evidencias[-1].trecho_ou_dado == "Evitar alfa com beta."
+    assert "bula_sintetica_3.txt" in busca.evidencias[-1].referencia
+    assert "similaridade=0.750" in busca.evidencias[-1].referencia
+    assert trechos[3]["texto"].startswith("O texto descreve outro produto.")
+
+    busca_com_advertencia_no_ranking = buscador.buscar_trechos(consulta, 4)
+    assert [e.identificador for e in busca_com_advertencia_no_ranking.evidencias] == [
+        "trecho-0", "trecho-1", "trecho-2", "trecho-3",
+    ]
+
+    busca_unitaria = buscador.buscar_trechos(consulta, 1)
+    assert [e.identificador for e in busca_unitaria.evidencias] == ["trecho-0"]
+    busca_sem_par = buscador.buscar_trechos("bula de alfa", 3)
+    assert [e.identificador for e in busca_sem_par.evidencias] == ["trecho-0", "trecho-1", "trecho-2"]
+
+
+@pytest.mark.unitario
 def test_extrair_interacao_explicita_ignora_frases_seguintes_e_busca_faiss_multifrase(
     monkeypatch, tmp_path
 ) -> None:
