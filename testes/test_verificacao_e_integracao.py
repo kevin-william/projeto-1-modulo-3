@@ -1048,6 +1048,59 @@ def test_solicitou_origem_dos_trechos_e_formatar_bloco_de_proveniencia() -> None
 
 
 @pytest.mark.unitario
+@pytest.mark.parametrize("contraditoria", [False, True], ids=["sustentada", "contraditoria"])
+def test_orquestrador_orienta_nomear_o_par_em_cada_frase_e_mantem_bloqueio(contraditoria):
+    primeira = "O estudo simulado mediu um marcador na interação entre etoricoxibe e varfarina."
+    segunda = "O estudo simulado registrou a interação entre etoricoxibe e varfarina."
+    fonte = evidencia(f"{primeira} {segunda}").model_copy(update={
+        "referencia": "FAISS (amostra portátil) | bula_sintetica.txt | medicamento=etoricoxibe",
+    })
+    resultado_faiss = ResultadoDeConsultaDeFonte(
+        estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
+        origem=fonte.origem,
+        evidencias=[fonte],
+    )
+    segunda_candidata = segunda.replace("registrou", "não registrou") if contraditoria else segunda
+    resposta_candidata = f"{primeira} {segunda_candidata}"
+    agente = Mock()
+    agente.invoke.return_value = {"messages": [
+        ToolMessage(
+            content=resultado_faiss.model_dump_json(),
+            name="buscar_trechos_de_bulas",
+            tool_call_id="f1",
+        ),
+        AIMessage(content=resposta_candidata),
+    ]}
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(),
+        DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        agente,
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=ValidadorDeCoerenciaLogica(),
+    )
+
+    resposta = fluxo.conversar(
+        "perfil", "sessao", "turno",
+        "O que a bula diz sobre a interação de etoricoxibe com varfarina?",
+    )
+
+    mensagens = agente.invoke.call_args.args[0]["messages"]
+    assert any(
+        mensagem.type == "system"
+        and "Nomeie os dois medicamentos em cada frase sobre a interação" in mensagem.content
+        and "essa interação" in mensagem.content
+        for mensagem in mensagens
+    )
+    if contraditoria:
+        assert resposta.startswith("Limitação:")
+        assert "verificação factual: contradicao" in resposta
+        assert primeira not in resposta
+    else:
+        assert resposta_candidata in resposta
+
+
+@pytest.mark.unitario
 def test_orquestrador_orienta_separacao_e_anexa_proveniencia_somente_apos_aprovacao() -> None:
     mensagens_recebidas = []
     ev_sustentadora = EvidenciaDocumental(

@@ -611,6 +611,13 @@ class OrquestradorDeConversa:
                     pares=tuple(pares_do_perfil or ([interacao] if interacao else [])),
                     par_do_perfil=pares_do_perfil is not None,
                 )
+                if rodada.pares or entidades.intencao == IntencaoDaConsulta.INTERACAO_MEDICAMENTOSA:
+                    mensagens.insert(-1, SystemMessage(content=(
+                        "Nomeie os dois medicamentos em cada frase sobre a interação, inclusive nas "
+                        "recomendações da fonte e nas condições de uso concomitante. Cada frase deve "
+                        "identificar o par por si só. Substitua referências como 'essa interação' "
+                        "pelos nomes dos dois medicamentos e preserve as condições da fonte."
+                    )))
                 token = consulta_documental_ativa.set(rodada)
                 try:
                     resultado = self.agente.invoke(
