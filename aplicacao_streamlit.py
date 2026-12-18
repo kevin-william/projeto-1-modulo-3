@@ -53,6 +53,7 @@ from fonte.configuracao.contratos_de_dominio import (
     RegistroDeMemoria,
     ResultadoDeCoerenciaLogica,
     ResultadoDeConsultaDeFonte,
+    RespostaDaConsulta,
     ResultadoDeVerificacaoFactual,
     ResumoDeSessao,
     StatusDeIdentificacaoDeMedicamento,
@@ -99,6 +100,8 @@ ROTULOS_DE_FERRAMENTA_NO_PROGRESSO: dict[str, str] = {
 
 def formatar_mensagem_de_progresso(evento: EventoDeProgresso) -> str:
     """Converte um EventoDeProgresso em texto curto e seguro, sem dados pessoais."""
+    if evento.etapa == EtapaDeProgresso.COORDENACAO:
+        return evento.mensagem_curta
     if evento.etapa == EtapaDeProgresso.CONSULTA_FONTE:
         nome_fonte = ROTULOS_DE_FERRAMENTA_NO_PROGRESSO.get(
             evento.componente, evento.componente or "fonte auxiliar"
@@ -133,7 +136,7 @@ def executar_turno_com_progresso(
     identificador_da_sessao: str,
     identificador_do_turno: str,
     consulta: str,
-) -> tuple[str, list[EventoDeProgresso]]:
+) -> tuple[RespostaDaConsulta, list[EventoDeProgresso]]:
     """Executa o turno em thread dedicada e consome eventos de progresso na thread Streamlit."""
     fila_de_eventos: queue.Queue[EventoDeProgresso] = queue.Queue()
     resultado_do_turno: dict[str, Any] = {}
@@ -150,12 +153,16 @@ def executar_turno_com_progresso(
 
     def executar_em_segundo_plano() -> None:
         try:
-            resultado_do_turno["resposta"] = orquestrador.conversar(
+            conversar = getattr(orquestrador, "conversar_estruturado", orquestrador.conversar)
+            resposta = conversar(
                 identificador_do_perfil=identificador_do_perfil,
                 identificador_da_sessao=identificador_da_sessao,
                 identificador_do_turno=identificador_do_turno,
                 consulta=consulta,
                 observador_de_progresso=enfileirar_evento,
+            )
+            resultado_do_turno["resposta"] = (
+                resposta if isinstance(resposta, RespostaDaConsulta) else RespostaDaConsulta(texto=resposta)
             )
         except BaseException as erro:  # noqa: BLE001
             resultado_do_turno["erro"] = erro
@@ -195,7 +202,7 @@ def executar_turno_com_progresso(
             expanded=False,
         )
 
-    return str(resultado_do_turno["resposta"]), eventos_do_turno
+    return resultado_do_turno["resposta"], eventos_do_turno
 
 
 @dataclass
@@ -1124,6 +1131,8 @@ def renderizar_inspecao_do_turno(
     )
 
     with st.expander("Inspeção de ferramentas, fontes e verificação", expanded=False):
+        for referencia in inspecao.referencias_citadas:
+            st.text(f"Evidência selecionada · {referencia}")
         if not inspecao.chamadas_de_ferramentas:
             st.write("Nenhuma ferramenta foi acionada neste turno.")
         else:
@@ -1373,7 +1382,14 @@ def executar_aplicacao_streamlit() -> None:
             chave_contexto = (perfil_selecionado, identificador_da_sessao, modo_selecionado)
             st.session_state["progresso_por_contexto"][chave_contexto] = eventos_de_progresso
             st.session_state["progresso_da_visualizacao"] = eventos_de_progresso
-            inspecao_do_turno = contexto.observador.consolidar_inspecao(resposta_do_agente)
+            inspecao_do_turno = contexto.observador.consolidar_inspecao(resposta_do_agente.texto)
+            if resposta_do_agente.referencias:
+                inspecao_do_turno.referencias_citadas = [
+                    sanitizar_texto_de_evento(
+                        referencia, extrair_segredos_da_configuracao(configuracao), limite_de_caracteres=320,
+                    )
+                    for referencia in resposta_do_agente.referencias
+                ]
             historico_atualizado = contexto.orquestrador.sessoes.listar_mensagens(
                 perfil_selecionado, sessao_do_historico
             )

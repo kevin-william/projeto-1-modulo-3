@@ -436,7 +436,7 @@ def test_interface_streamlit_executa_conversa_multiturno_com_inspecao_e_selo(
 def test_interface_exibe_falha_do_provedor_e_permite_nova_tentativa(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conversar = OrquestradorDeConversa.conversar
+    conversar = OrquestradorDeConversa.conversar_estruturado
     consulta = "Consulte a bula de etoricoxibe."
     entregas = iter((False, True, False))
 
@@ -445,7 +445,7 @@ def test_interface_exibe_falha_do_provedor_e_permite_nova_tentativa(
             raise ErroDoProvedorDeModelo("OpenCode Go: HTTP 400. detalhe-privado")
         return conversar(self, **argumentos)
 
-    monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_com_falha_temporaria)
+    monkeypatch.setattr(OrquestradorDeConversa, "conversar_estruturado", conversar_com_falha_temporaria)
     aplicacao = criar_app_teste_com_banco(tmp_path / "falha_provedor.sqlite3")
     aplicacao.run()
     aplicacao.chat_input[0].set_value(consulta).run()
@@ -524,7 +524,7 @@ def test_interface_apresenta_progresso_em_execucao_lenta_e_isola_turnos_e_perfis
     import time
     from fonte.observabilidade import EstadoDeProgresso, EtapaDeProgresso, EventoDeProgresso
 
-    conversar_original = OrquestradorDeConversa.conversar
+    conversar_original = OrquestradorDeConversa.conversar_estruturado
 
     def conversar_lento_com_evento_estranho(self, **argumentos):
         observador = argumentos.get("observador_de_progresso")
@@ -543,7 +543,7 @@ def test_interface_apresenta_progresso_em_execucao_lenta_e_isola_turnos_e_perfis
         time.sleep(0.08)
         return conversar_original(self, **argumentos)
 
-    monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_lento_com_evento_estranho)
+    monkeypatch.setattr(OrquestradorDeConversa, "conversar_estruturado", conversar_lento_com_evento_estranho)
     aplicacao = criar_app_teste_com_banco(tmp_path / "progresso_lento.sqlite3")
     aplicacao.run()
     aplicacao.chat_input[0].set_value(
@@ -577,7 +577,7 @@ def test_interface_encerra_indicador_de_progresso_em_erro_sem_expor_segredos(
     def conversar_com_erro_interno(self, **argumentos):
         raise RuntimeError("falha interna com token=sk_segredo_nao_exibir")
 
-    monkeypatch.setattr(OrquestradorDeConversa, "conversar", conversar_com_erro_interno)
+    monkeypatch.setattr(OrquestradorDeConversa, "conversar_estruturado", conversar_com_erro_interno)
     aplicacao = criar_app_teste_com_banco(tmp_path / "progresso_erro.sqlite3")
     aplicacao.run()
     aplicacao.chat_input[0].set_value("Consulte a bula de etoricoxibe.").run()

@@ -9,6 +9,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
 from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
+from fonte.configuracao.contratos_de_dominio import RespostaDaConsulta
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
     EvidenciaDocumental,
@@ -125,6 +126,29 @@ def test_emite_eventos_em_ordem_real_com_identidade_e_sem_dados_pessoais() -> No
         assert "123.456.789-00" not in serializado
         assert "dipirona" not in serializado.lower()
         assert "sk_123456" not in serializado
+
+
+@pytest.mark.parametrize("chamar_ferramenta", [True, False])
+def test_saida_estruturada_chega_apos_coordenacao_e_verificacao(chamar_ferramenta):
+    orquestrador = OrquestradorDeConversa(
+        repositorio_de_sessoes=DubleDeRepositorioDeSessoes(),
+        repositorio_de_memoria=DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        gerenciador_de_janela=DubleDeGerenciadorDeJanelaDeContexto(),
+        agente=_AgenteComCallbacks(chamar_ferramenta=chamar_ferramenta),
+        verificador_factual=DubleDeVerificadorFactual(),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    eventos = []
+    resultado = orquestrador.conversar_estruturado(
+        "perfil_ana", "sessao", "turno", "Consulte a bula de varfarina.", eventos.append,
+    )
+    assert RespostaDaConsulta.model_validate_json(resultado.model_dump_json()) == resultado
+    assert resultado.verificada is chamar_ferramenta
+    assert bool(resultado.referencias) is chamar_ferramenta
+    assert bool(resultado.limitacoes) is not chamar_ferramenta
+    coordenacao = [e.componente for e in eventos if e.etapa == EtapaDeProgresso.COORDENACAO]
+    assert coordenacao == ["delegacao", "retorno", "composicao"]
+    assert eventos[-1].etapa == EtapaDeProgresso.PERSISTENCIA
 
 
 @pytest.mark.unitario

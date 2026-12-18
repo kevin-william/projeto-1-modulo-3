@@ -3,10 +3,12 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Literal, TypedDict
 
 from langchain_core.messages import ToolMessage
 from langgraph.graph import END, START, StateGraph
+from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
@@ -39,6 +41,12 @@ class ParecerDocumental(BaseModel):
     evidencias: list[EvidenciaDocumental] = Field(default_factory=list)
 
 
+class EventoDaCoordenacao(StrEnum):
+    DELEGACAO = "delegacao"
+    RETORNO = "retorno"
+    COMPOSICAO = "composicao"
+
+
 class EstadoDaCoordenacao(TypedDict, total=False):
     tarefa: TarefaDocumental
     pesquisa: ArtefatoDePesquisa
@@ -60,6 +68,7 @@ def construir_coordenacao_documental():
     def pesquisar(
         estado: EstadoDaCoordenacao, runtime: Runtime[ServicosDaCoordenacao],
     ) -> EstadoDaCoordenacao:
+        get_stream_writer()(EventoDaCoordenacao.DELEGACAO)
         def consultar() -> ArtefatoDePesquisa:
             minuta, retornos = runtime.context.pesquisar()
             referencias = []
@@ -80,14 +89,18 @@ def construir_coordenacao_documental():
                 )
             except FalhaDeDelegacaoA2A as erro:
                 artefato, registro = ArtefatoDePesquisa(minuta="", indisponivel=True), erro.registro
+            get_stream_writer()(EventoDaCoordenacao.RETORNO)
             return {"pesquisa": artefato, "delegacao_a2a": registro}
-        return {"pesquisa": consultar()}
+        artefato = consultar()
+        get_stream_writer()(EventoDaCoordenacao.RETORNO)
+        return {"pesquisa": artefato}
 
     def destino(estado: EstadoDaCoordenacao) -> Literal["pesquisador", "verificador"]:
         return "verificador" if estado["tarefa"].pares == [] else "pesquisador"
 
     def compor(estado: EstadoDaCoordenacao) -> EstadoDaCoordenacao:
         pesquisa = estado["pesquisa"]
+        get_stream_writer()(EventoDaCoordenacao.COMPOSICAO)
         return {"proposta": PropostaDeResposta(texto=pesquisa.minuta, referencias=pesquisa.referencias)}
 
     def verificar(

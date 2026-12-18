@@ -381,6 +381,8 @@ O Streamlit usa o SDK A2A 1.0 para descobrir a habilidade do pesquisador por Age
 
 ACP não se aplica à execução atual. O supervisor delega a um componente do próprio serviço, sem negociação comercial, carteira, custódia, remuneração ou liquidação entre as partes. Eventuais custos de API pertencem à conta operadora e não constituem pagamento entre agentes. A prestação contratada de um serviço de pesquisa por um agente externo, com preço acordado e entrega verificável, seria uma interação a ser reavaliada.
 
+O modo estruturado da conversa entrega `RespostaDaConsulta`, com texto, referências selecionadas, limitações, sinal de verificação e estado de revisão. O Streamlit acompanha os eventos emitidos pelo grafo na delegação, no retorno da pesquisa e na composição, além dos eventos de verificação e persistência do turno. O histórico de sessões antigas continua recuperável como texto.
+
 ---
 
 ## Artefatos de Entrega e Evidências

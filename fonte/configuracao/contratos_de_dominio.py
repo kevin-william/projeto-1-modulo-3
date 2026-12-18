@@ -72,6 +72,20 @@ class PapelDaMensagem(str, Enum):
     FERRAMENTA = "ferramenta"
 
 
+class EstadoDaRevisao(str, Enum):
+    SEM_REVISAO_HUMANA = "sem_revisao_humana"
+
+
+class RespostaDaConsulta(BaseModel):
+    """Saída pública do turno, com referências das evidências selecionadas."""
+
+    texto: str
+    referencias: list[str] = Field(default_factory=list)
+    limitacoes: list[str] = Field(default_factory=list)
+    verificada: bool | None = None
+    estado_da_revisao: EstadoDaRevisao = EstadoDaRevisao.SEM_REVISAO_HUMANA
+
+
 class MensagemDaConversa(BaseModel):
     """Mensagem neutra de conversa, independente de bibliotecas de orquestracao."""
 

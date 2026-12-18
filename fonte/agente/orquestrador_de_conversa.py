@@ -19,6 +19,7 @@ from fonte.agente.consultas_documentais_do_turno import (
 )
 from fonte.agente.coordenacao_documental import (
     EstadoDaCoordenacao,
+    EventoDaCoordenacao,
     ParecerDocumental,
     ServicosDaCoordenacao,
     TarefaDocumental,
@@ -53,6 +54,7 @@ from fonte.configuracao.contratos_de_dominio import (
     MensagemDaConversa,
     PapelDaMensagem,
     RegistroDeMemoria,
+    RespostaDaConsulta,
     ResultadoDeConsultaDeFonte,
     StatusDeIdentificacaoDeMedicamento,
     TipoDeMemoria,
@@ -360,6 +362,27 @@ class OrquestradorDeConversa:
         observador_de_progresso: ObservadorDeProgresso | None = None,
         observador_de_coordenacao: Callable[[EstadoDaCoordenacao], None] | None = None,
     ) -> str:
+        return self.conversar_estruturado(
+            identificador_do_perfil,
+            identificador_da_sessao,
+            identificador_do_turno,
+            consulta,
+            observador_de_progresso,
+            observador_de_coordenacao,
+            emitir_eventos_de_coordenacao=False,
+        ).texto
+
+    def conversar_estruturado(
+        self,
+        identificador_do_perfil: str,
+        identificador_da_sessao: str,
+        identificador_do_turno: str,
+        consulta: str,
+        observador_de_progresso: ObservadorDeProgresso | None = None,
+        observador_de_coordenacao: Callable[[EstadoDaCoordenacao], None] | None = None,
+        *,
+        emitir_eventos_de_coordenacao: bool = True,
+    ) -> RespostaDaConsulta:
         if not all((identificador_do_perfil, identificador_da_sessao, identificador_do_turno, consulta.strip())):
             raise ValueError("Perfil, sessao, turno e consulta sao obrigatorios.")
 
@@ -422,7 +445,7 @@ class OrquestradorDeConversa:
                     EstadoDeProgresso.CONCLUSAO,
                     mensagem_curta="Turno sincronizado",
                 )
-                return anterior[1].conteudo
+                return RespostaDaConsulta(texto=anterior[1].conteudo)
 
             mensagem_contexto_perfil: str | None = None
             consulta_ao_agente = consulta
@@ -472,7 +495,7 @@ class OrquestradorDeConversa:
                         raise
                     emitir(EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.CONCLUSAO,
                            mensagem_curta="Turno salvo no histórico")
-                    return resposta_cadastral
+                    return RespostaDaConsulta(texto=resposta_cadastral)
                 mensagem_contexto_perfil, _ = construir_mensagem_de_contexto_do_perfil(
                     leitura_perfil.perfil,
                     limite_de_caracteres=self.limite_caracteres_contexto_perfil,
@@ -716,14 +739,31 @@ class OrquestradorDeConversa:
             )
             return parecer
 
-        resultado_coordenado = self.coordenacao.invoke(
+        resultado_coordenado: EstadoDaCoordenacao = {}
+        for namespace, modo_de_stream, evento in self.coordenacao.stream(
             {"tarefa": TarefaDocumental(
                 identificador=identificador_do_turno, consulta=consulta_ao_agente, pares=pares_do_perfil,
             )},
             context=ServicosDaCoordenacao(
                 pesquisar=pesquisar, verificar=verificar, usar_a2a=self.usar_a2a,
             ),
-        )
+            stream_mode=["values", "custom"],
+            subgraphs=True,
+        ):
+            if modo_de_stream == "values" and not namespace:
+                resultado_coordenado = evento
+            elif emitir_eventos_de_coordenacao and isinstance(evento, EventoDaCoordenacao):
+                rotulos = {
+                    EventoDaCoordenacao.DELEGACAO: "Supervisor delegou a pesquisa documental",
+                    EventoDaCoordenacao.RETORNO: "Pesquisador retornou o resultado da consulta",
+                    EventoDaCoordenacao.COMPOSICAO: "Supervisor compôs a proposta para verificação",
+                }
+                emitir(
+                    EtapaDeProgresso.COORDENACAO,
+                    EstadoDeProgresso.INICIO if evento == EventoDaCoordenacao.DELEGACAO else EstadoDeProgresso.CONCLUSAO,
+                    componente=evento.value,
+                    mensagem_curta=rotulos[evento],
+                )
         parecer_final = resultado_coordenado["parecer"]
         resposta, aprovado, origem = resultado_coordenado["resposta"], parecer_final.aprovado, parecer_final.origem
         if observador_de_coordenacao is not None:
@@ -778,7 +818,12 @@ class OrquestradorDeConversa:
             EstadoDeProgresso.CONCLUSAO,
             mensagem_curta="Turno salvo no histórico",
         )
-        return turno[-1].conteudo
+        return RespostaDaConsulta(
+            texto=turno[-1].conteudo,
+            referencias=list(dict.fromkeys(e.referencia for e in parecer_final.evidencias)),
+            limitacoes=[] if aprovado else [resposta],
+            verificada=aprovado,
+        )
 
     def _promover_memorias_pendentes(
         self, identificador_do_perfil: str, identificador_da_sessao: str, identificador_do_turno: str
