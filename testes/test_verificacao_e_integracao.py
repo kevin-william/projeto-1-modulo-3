@@ -842,8 +842,20 @@ def test_programa_faiss_para_interacao_natural_antes_de_chamar_o_modelo():
     assert chamadas == ["O que diz a bula sobre interação de omeprazol com clopidogrel?", "modelo"]
 
 
-@pytest.mark.parametrize("contradicao", [False, True])
-def test_busca_da_buspirona_recorre_a_frase_do_faiss_so_em_neutralidade(contradicao):
+@pytest.mark.parametrize("consulta", [
+    "Use a ferramenta buscar_trechos_de_bulas sobre cloridrato de buspirona.",
+    "O que a bula disponível no acervo diz sobre buspirona?",
+], ids=["ferramenta-explicita", "pedido-natural"])
+@pytest.mark.parametrize(("contradicao", "coerente"), [
+    (False, True), (True, True), (False, False),
+], ids=["neutra", "contraditoria", "incoerente"])
+def test_busca_da_buspirona_recorre_a_frase_do_faiss_so_em_neutralidade(
+    consulta, contradicao, coerente, monkeypatch,
+):
+    from fonte.agente import orquestrador_de_conversa
+
+    selecionar_frase = Mock(wraps=orquestrador_de_conversa.selecionar_frase_da_bula)
+    monkeypatch.setattr(orquestrador_de_conversa, "selecionar_frase_da_bula", selecionar_frase)
     trecho = "Em um estudo descrito na bula, a buspirona foi avaliada com um segundo medicamento."
     dado = EvidenciaDocumental(
         identificador="buspirona-1", referencia="FAISS | medicamento=cloridrato de buspirona",
@@ -867,16 +879,24 @@ def test_busca_da_buspirona_recorre_a_frase_do_faiss_so_em_neutralidade(contradi
                 return ClassificacaoFactual.CONTRADICAO, 1.0
             return super().classificar(premissa, hipotese)
 
+    class CoerenciaDeTeste(DubleDeValidadorDeCoerencia):
+        def validar(self, resposta, evidencias):
+            resultado = super().validar(resposta, evidencias)
+            return resultado.model_copy(update={"coerente": coerente})
+
     fluxo = OrquestradorDeConversa(
         DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
         DubleDeGerenciadorDeJanelaDeContexto(), AgenteComParafrase(),
         verificador_factual=VerificadorFactualPorInferencia(InferenciaDeTeste()),
-        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+        validador_de_coerencia=CoerenciaDeTeste(),
     )
-    resposta = fluxo.conversar("perfil", "sessao", "1", "Use a ferramenta buscar_trechos_de_bulas sobre cloridrato de buspirona.")
-    if contradicao:
-        assert "contradicao" in resposta and trecho not in resposta
+    resposta = fluxo.conversar("perfil", "sessao", "1", consulta)
+    if contradicao or not coerente:
+        selecionar_frase.assert_not_called()
+        bloqueio_esperado = "contradicao" if contradicao else "coerência: reprovada"
+        assert resposta.startswith("Limitação:") and bloqueio_esperado in resposta
     else:
+        selecionar_frase.assert_called_once()
         assert resposta.startswith(trecho) and "dose específica" not in resposta
 
 

@@ -1033,8 +1033,9 @@ class OrquestradorDeConversa:
         if sqlite_explicito and interacao and not resposta.lstrip().startswith("{"):
             resposta = redigir_interacao_do_catalogo(evidencias) or resposta
         produto_para_trecho_literal = None
-        if not interacao and len(nomes_pedidos) == 1 and re.search(
-            r"\bbuscar_trechos_de_bulas\b", consulta_original, re.I,
+        if not interacao and len(nomes_pedidos) == 1 and (
+            re.search(r"\bbuscar_trechos_de_bulas\b", consulta_original, re.I)
+            or solicitou_bula_faiss_natural(consulta_original)
         ):
             produto_para_trecho_literal = next(iter(nomes_pedidos))
         texto_final, aprovado, origem = self._verificar_resposta_com_evidencias(
