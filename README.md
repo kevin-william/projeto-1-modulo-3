@@ -420,6 +420,15 @@ $env:BACKEND_DO_INDICE_VETORIAL="faiss"
 
 O comando grava os identificadores de threads e runs em `saida/validacao_agent_server.json`. Para a implantação gerenciada, use o manifesto e configure no serviço os modos de execução, o backend PGVector e as variáveis do LangSmith. Os metadados permitem correlacionar o run com a tarefa devolvida pelo pesquisador. A configuração do manifesto oculta entradas e saídas no LangSmith. O servidor local em memória destina-se à validação. [Agent Server local](https://docs.langchain.com/oss/python/langgraph/local-server) · [Estrutura de implantação](https://docs.langchain.com/oss/python/langgraph/application-structure)
 
+Para publicar a revisão no LangSmith Cloud, use uma credencial com acesso ao **Agent Server** no workspace. Preencha `LANGGRAPH_HOST_API_KEY` se a credencial de deploy for diferente da usada nas avaliações. O comando empacota o commit `HEAD` e usa apenas o acervo e a chave do Supabase, os modos simulados e as opções de tracing como configuração do servidor. O Cloud fornece a credencial de tracing do deployment. [Criar um Agent Server no Cloud](https://docs.langchain.com/langsmith/deploy-to-cloud)
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.publicar_agent_server --nome bulas-supervisor-rubrica
+.\.venv\Scripts\python.exe -m scripts.validar_agent_server --url https://<agent-server> --autenticar --exigir-pgvector --saida saida/validacao_agent_server_hospedado.json
+```
+
+Use a URL fornecida pelo deploy. Se a chave de acesso aos runs for própria, configure `LANGGRAPH_API_KEY` no `.env`. Para a validação local com FAISS, use o comando anterior de loopback sem essas opções.
+
 **Incidente observado em desenvolvimento.** No run local `01a2877e-922a-704b-8ff3-ed63f5aee735`, uma mudança de dependência na venv acionou o recarregamento automático. O servidor aceitou o run, mas a chamada de espera recebeu HTTP 500 porque o processo gRPC auxiliar deixou de aceitar conexões. A inicialização agora valida dependências e desabilita o recarregamento. A repetição da consulta normal e da pausa/retomada foi concluída e exportada em `saida/validacao_agent_server.json`. A evidência de incidente da implantação gerenciada permanece pendente.
 
 ### Avaliação do supervisor multiagente

@@ -1,7 +1,7 @@
 {
   "$schema": "https://langgra.ph/schema.json",
   "python_version": "3.12",
-  "dependencies": ["./requirements.txt"],
+  "dependencies": ["."],
   "graphs": {
     "supervisor_documental": "./fonte/agente/deployment.py:grafo"
   },

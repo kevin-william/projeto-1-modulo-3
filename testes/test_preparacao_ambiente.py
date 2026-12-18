@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import json
 import subprocess
 from pathlib import Path
 
@@ -64,6 +65,19 @@ def test_lock_cobre_todas_as_dependencias_diretas_e_fixa_versoes() -> None:
     assert all(operador == "==" for operador in travadas.values())
     faltantes = sorted(set(diretas) - set(travadas))
     assert not faltantes, f"Dependencias diretas ausentes no lock: {faltantes}"
+
+
+def test_manifesto_do_agent_server_instala_dependencias_da_raiz():
+    manifesto = json.loads((RAIZ_DO_PROJETO / "langgraph.json").read_text(encoding="utf-8"))
+    dependencias_locais = [
+        RAIZ_DO_PROJETO / dependencia
+        for dependencia in manifesto["dependencies"]
+        if dependencia.startswith(".")
+    ]
+    assert RAIZ_DO_PROJETO in dependencias_locais
+    assert all(diretorio.is_dir() for diretorio in dependencias_locais)
+    modulo, _ = manifesto["graphs"]["supervisor_documental"].split(":", 1)
+    assert (RAIZ_DO_PROJETO / modulo).is_file()
 
 
 def test_preparacao_em_ambiente_limpo_e_repeticao_preserva_banco_e_env(tmp_path: Path) -> None:
