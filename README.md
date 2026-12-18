@@ -303,7 +303,7 @@ $env:HF_HOME="saida/cache_huggingface"
 - `fonte/cache/`: cache de decisões NLI isolado por perfil/modo e validação do manifesto FAISS. O reaproveitamento de análises no Nível 3 está suspenso até que seja possível comprovar independência de perfil, escopo e validade das fontes. `CACHE_LIMITE_MB` limita a soma estimada das entradas nas tabelas de cache; a exclusão de linhas não reduz necessariamente o tamanho físico do arquivo SQLite.
   O piloto de Nível 3 é habilitado explicitamente na montagem de um contexto de teste com `montar_contexto_da_interface(configuracao, habilitar_piloto_nivel_3=True)`. Ele compartilha apenas artefatos de bulas direcionais do FAISS e vincula cada entrada à versão do manifesto validado. A inicialização normal do Streamlit mantém o piloto desativado.
 - `fonte/verificacao/`: verificação factual por NLI (`verificador_factual.py`, suportando substituto determinístico, `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` rev `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c` e cache Nível 1 de decisões NLI em `fonte/cache/cache_decisoes_nli.py` isolado por perfil/modo) e guardrail de coerência lógica (`validador_de_coerencia.py`).
-- `fonte/agente/`: agente ReAct em `StateGraph` com `ToolNode`, `tools_condition`, checkpoint por thread, poda e limite de chamadas, integrado pelo `OrquestradorDeConversa`.
+- `fonte/agente/`: ReAct em `StateGraph` e supervisor documental com subgrafos de pesquisa e verificação, integrados pelo `OrquestradorDeConversa`.
 - `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com seleção e cadastro dinâmico de perfis sintéticos na barra lateral (múltiplos medicamentos do catálogo com posologia própria e rótulos sem dados clínicos), listagem e retomada de sessões salvas por perfil e modo (usando identificadores estáveis sem expor texto sensível), modo configurado no ambiente, botão de nova conversa, indicador de progresso ao vivo via fila de eventos no contexto da thread principal (`st.status`, sem porcentagens fictícias), painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
 - `avaliacao/`: conjunto Ground Truth versionado (`1.0.0`), avaliadores compatíveis com LangSmith (`intermediate_step_correctness`, `corretude_semantica` e `verificacao_factual`) e executor CLI local/remoto.
 - `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`) e geração da amostra portátil FAISS (`gerar_amostra_portatil_faiss.py`).
@@ -354,6 +354,16 @@ O grafo alternativo planeja subtarefas documentais, executa cada uma pelo mesmo 
 | Fonte indisponível | 0/1 consulta verificada, 1 chamada de ferramenta | 0/1 consulta verificada, 2 chamadas de ferramenta após a repetição |
 
 O ReAct permanece como padrão para consultas simples. O planejamento explícito melhora a cobertura no caso composto ao separar o escopo dos pares, com custo adicional de chamadas e latência. Para a fonte indisponível, a tentativa extra mantém a limitação visível. O JSON da comparação registra latência, referências, resposta e cada tentativa. As medições locais dependem do ambiente.
+
+### Cooperação entre pesquisador e verificador
+
+O supervisor usa um workflow hierárquico. O subgrafo pesquisador executa o ReAct e publica uma minuta, retornos documentais e referências. O supervisor constrói a proposta a partir desse artefato e a delega ao subgrafo de verificação. O parecer contém a decisão, as evidências selecionadas e o texto que pode ser publicado. O histórico de mensagens do pesquisador e as etapas internas de validação ficam fora do estado compartilhado.
+
+```mermaid
+flowchart LR
+    Supervisor --> Pesquisador --> Proposta --> Verificador --> Publicacao[Publicação]
+    Supervisor -->|pares insuficientes| Verificador
+```
 
 ---
 

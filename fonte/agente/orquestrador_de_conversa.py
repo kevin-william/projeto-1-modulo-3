@@ -9,12 +9,18 @@ import re
 from itertools import combinations
 from typing import Any, Literal
 
-from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
+from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage, ToolMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from fonte.agente.consultas_documentais_do_turno import (
     ConsultasDocumentaisDoTurno, consulta_documental_ativa,
     solicitou_bula_faiss_natural, solicitou_catalogo_sqlite,
+)
+from fonte.agente.coordenacao_documental import (
+    ParecerDocumental,
+    ServicosDaCoordenacao,
+    TarefaDocumental,
+    construir_coordenacao_documental,
 )
 from fonte.agente.respostas_documentais import (
     eh_frase_puramente_de_proveniencia_ou_busca,
@@ -305,6 +311,7 @@ class OrquestradorDeConversa:
         self.janela = gerenciador_de_janela
         self.agente = agente
         self.modo_de_execucao = modo_de_execucao
+        self.coordenacao = construir_coordenacao_documental()
         self.reconhecedor = reconhecedor or ReconhecedorDeIntencao()
         self.verificador_factual = verificador_factual
         self.validador_de_coerencia = validador_de_coerencia
@@ -590,10 +597,7 @@ class OrquestradorDeConversa:
             mensagem_curta="Contexto preparado",
         )
 
-        if pares_do_perfil == []:
-            resposta_preliminar = ""
-            mensagens_para_verificacao = []
-        else:
+        def pesquisar() -> tuple[str, list[ToolMessage]]:
             emitir(
                 EtapaDeProgresso.EXECUCAO_AGENTE,
                 EstadoDeProgresso.INICIO,
@@ -646,7 +650,7 @@ class OrquestradorDeConversa:
                 resposta_preliminar = resultado["messages"][-1].content
                 if not isinstance(resposta_preliminar, str) or not resposta_preliminar.strip():
                     raise ValueError("O agente nao retornou resposta textual.")
-                mensagens_para_verificacao = resultado["messages"]
+                retornos = [mensagem for mensagem in resultado["messages"] if isinstance(mensagem, ToolMessage)]
             except Exception:
                 emitir(
                     EtapaDeProgresso.EXECUCAO_AGENTE,
@@ -659,44 +663,62 @@ class OrquestradorDeConversa:
                 EstadoDeProgresso.CONCLUSAO,
                 mensagem_curta="Resposta preliminar obtida",
             )
+            return resposta_preliminar, retornos
 
-        emitir(
-            EtapaDeProgresso.VERIFICACAO,
-            EstadoDeProgresso.INICIO,
-            mensagem_curta="Verificando evidências factuais e coerência lógica",
-        )
-        try:
-            if pares_do_perfil == []:
-                resposta = ("Limitação: faltam dois medicamentos distintos no perfil para verificar "
-                            "uma interação. Informe os nomes do par que deseja consultar.")
-                aprovado, origem = False, ""
-            else:
-                resposta, aprovado, origem, _ = self._verificar_resposta_detalhada(
-                    resposta_preliminar,
-                    mensagens_para_verificacao,
-                    identificador_do_perfil=identificador_do_perfil,
-                    consulta_original=consulta_direcional_faiss(*par_faiss) if par_faiss else consulta,
-                    pares_do_perfil=pares_do_perfil,
-                    analise_documental=analise_em_cache,
-                    evidencias_do_cache=evidencias_do_cache,
-                    pediu_origem=solicitou_origem_dos_trechos(consulta),
-                )
-        except Exception:
+        def verificar(proposta: str, retornos: list[ToolMessage]) -> ParecerDocumental:
             emitir(
                 EtapaDeProgresso.VERIFICACAO,
-                EstadoDeProgresso.FALHA,
-                mensagem_curta="Falha durante a verificação factual e lógica",
+                EstadoDeProgresso.INICIO,
+                mensagem_curta="Verificando evidências factuais e coerência lógica",
             )
-            raise
-        emitir(
-            EtapaDeProgresso.VERIFICACAO,
-            EstadoDeProgresso.CONCLUSAO,
-            mensagem_curta=(
-                "Verificação concluída: resposta confirmada"
-                if aprovado
-                else "Verificação concluída: limitação aplicada"
-            ),
+            try:
+                if pares_do_perfil == []:
+                    parecer = ParecerDocumental(
+                        resposta=("Limitação: faltam dois medicamentos distintos no perfil para verificar "
+                                  "uma interação. Informe os nomes do par que deseja consultar."),
+                        aprovado=False,
+                        origem="",
+                    )
+                else:
+                    texto, aprovado, origem, evidencias = self._verificar_resposta_detalhada(
+                        proposta,
+                        retornos,
+                        identificador_do_perfil=identificador_do_perfil,
+                        consulta_original=consulta_direcional_faiss(*par_faiss) if par_faiss else consulta,
+                        pares_do_perfil=pares_do_perfil,
+                        analise_documental=analise_em_cache,
+                        evidencias_do_cache=evidencias_do_cache,
+                        pediu_origem=solicitou_origem_dos_trechos(consulta),
+                    )
+                    parecer = ParecerDocumental(
+                        resposta=texto, aprovado=aprovado, origem=origem, evidencias=evidencias,
+                    )
+            except Exception:
+                emitir(
+                    EtapaDeProgresso.VERIFICACAO,
+                    EstadoDeProgresso.FALHA,
+                    mensagem_curta="Falha durante a verificação factual e lógica",
+                )
+                raise
+            emitir(
+                EtapaDeProgresso.VERIFICACAO,
+                EstadoDeProgresso.CONCLUSAO,
+                mensagem_curta=(
+                    "Verificação concluída: resposta confirmada"
+                    if parecer.aprovado
+                    else "Verificação concluída: limitação aplicada"
+                ),
+            )
+            return parecer
+
+        resultado_coordenado = self.coordenacao.invoke(
+            {"tarefa": TarefaDocumental(
+                identificador=identificador_do_turno, consulta=consulta_ao_agente, pares=pares_do_perfil,
+            )},
+            context=ServicosDaCoordenacao(pesquisar=pesquisar, verificar=verificar),
         )
+        parecer_final = resultado_coordenado["parecer"]
+        resposta, aprovado, origem = resultado_coordenado["resposta"], parecer_final.aprovado, parecer_final.origem
 
         emitir(
             EtapaDeProgresso.PERSISTENCIA,
