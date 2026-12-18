@@ -303,7 +303,7 @@ $env:HF_HOME="saida/cache_huggingface"
 - `fonte/cache/`: cache de decisões NLI isolado por perfil/modo e validação do manifesto FAISS. O reaproveitamento de análises no Nível 3 está suspenso até que seja possível comprovar independência de perfil, escopo e validade das fontes. `CACHE_LIMITE_MB` limita a soma estimada das entradas nas tabelas de cache; a exclusão de linhas não reduz necessariamente o tamanho físico do arquivo SQLite.
   O piloto de Nível 3 é habilitado explicitamente na montagem de um contexto de teste com `montar_contexto_da_interface(configuracao, habilitar_piloto_nivel_3=True)`. Ele compartilha apenas artefatos de bulas direcionais do FAISS e vincula cada entrada à versão do manifesto validado. A inicialização normal do Streamlit mantém o piloto desativado.
 - `fonte/verificacao/`: verificação factual por NLI (`verificador_factual.py`, suportando substituto determinístico, `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` rev `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c` e cache Nível 1 de decisões NLI em `fonte/cache/cache_decisoes_nli.py` isolado por perfil/modo) e guardrail de coerência lógica (`validador_de_coerencia.py`).
-- `fonte/agente/`: agente ReAct moderno (`create_agent`, `MemorySaver`, `ToolErrorMiddleware`, `ModelCallLimitMiddleware` e poda por `@wrap_model_call`) e agente integrador único (`OrquestradorDeConversa`).
+- `fonte/agente/`: agente ReAct em `StateGraph` com `ToolNode`, `tools_condition`, checkpoint por thread, poda e limite de chamadas, integrado pelo `OrquestradorDeConversa`.
 - `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com seleção e cadastro dinâmico de perfis sintéticos na barra lateral (múltiplos medicamentos do catálogo com posologia própria e rótulos sem dados clínicos), listagem e retomada de sessões salvas por perfil e modo (usando identificadores estáveis sem expor texto sensível), modo configurado no ambiente, botão de nova conversa, indicador de progresso ao vivo via fila de eventos no contexto da thread principal (`st.status`, sem porcentagens fictícias), painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
 - `avaliacao/`: conjunto Ground Truth versionado (`1.0.0`), avaliadores compatíveis com LangSmith (`intermediate_step_correctness`, `corretude_semantica` e `verificacao_factual`) e executor CLI local/remoto.
 - `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`) e geração da amostra portátil FAISS (`gerar_amostra_portatil_faiss.py`).
@@ -329,7 +329,17 @@ O verificador factual utiliza a revisão fixada `8adb042d524ecd5c26d3e3ba0e3fbcf
 
 O verificador pula cabeçalhos e introduções reconhecidos como puramente estruturais e verifica as afirmações da resposta. Quando trechos de uma mesma origem recebem classificações divergentes acima do limiar, a sustentação prevalece. Sustentação e contradição entre origens distintas bloqueiam a resposta por conflito entre fontes. Uma contradição acima do limiar também bloqueia a resposta quando falta sustentação.
 
-Em conformidade com a Aula 08, o agente é construído com `create_agent` e middlewares (`ToolErrorMiddleware`, `ModelCallLimitMiddleware`, `@wrap_model_call`), enquanto `OrquestradorDeConversa`, `MemorySaver` e os repositórios SQLite cumprem os papéis associados às interfaces legadas `create_openai_tools_agent`, `AgentExecutor` e `RunnableWithMessageHistory`.
+O agente ReAct é um **Router** no espectro LLM Call, Chain e Router. Depois de cada chamada ao modelo, `tools_condition` examina a mensagem gerada e decide se o grafo executa ferramentas e volta ao modelo ou encerra o turno. O `ToolNode` aplica o escopo documental do turno e transforma falhas em retornos que o agente pode tratar. A compilação recebe um checkpointer e usa `MemorySaver` por padrão.
+
+```mermaid
+flowchart LR
+    Inicio --> preparar[iniciar_turno] --> modelo
+    modelo -->|pedido de ferramenta| ferramentas[ToolNode]
+    ferramentas --> modelo
+    modelo -->|resposta ou limite de chamadas| Fim
+```
+
+O [manifesto da linha de base](avaliacao/linha_de_base_langgraph.json) registra a avaliação anterior à reconstrução. Para reproduzir a comparação, execute o comando de avaliação local na revisão indicada no manifesto e na revisão atual e compare as métricas e ferramentas acionadas por caso.
 
 ---
 

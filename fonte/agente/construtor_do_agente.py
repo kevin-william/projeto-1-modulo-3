@@ -1,25 +1,26 @@
-"""Construtor do agente ReAct moderno (`create_agent` + `MemorySaver` + middlewares)."""
+"""Grafo ReAct explícito com roteamento de ferramentas e checkpoint por thread."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
-from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
-    ModelCallLimitMiddleware,
     ModelRequest,
-    ToolErrorMiddleware,
+    ModelResponse,
     wrap_model_call,
 )
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphRecursionError
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import BaseModel, Field
 
 from fonte.cadeias.modelos_de_prompt import construir_prompt_sistema_ptcf
@@ -54,6 +55,10 @@ class ResultadoDeExecucaoDoAgente(BaseModel):
     retornos_de_ferramentas: list[str] = Field(default_factory=list)
     limite_de_passos_atingido: bool = False
     mensagens_totais_no_estado: int = 0
+
+
+class EstadoReAct(MessagesState):
+    chamadas_ao_modelo: int
 
 
 def construir_middleware_de_poda(
@@ -145,28 +150,66 @@ def construir_agente_react(
     gerenciador_de_janela: GerenciadorDeJanelaDeContexto | None = None,
     limite_de_chamadas_ao_modelo: int = 6,
 ) -> Any:
-    """Constroi o agente ReAct moderno (`create_agent` + `MemorySaver` + middlewares).
-
-    Equivalencia de rubrica (Aula 08): substitui o legado
-    `initialize_agent(..., AgentType.ZERO_SHOT_REACT_DESCRIPTION)` por grafo de estados
-    nativo com checkpointing em memoria e tratamento controlado de erros de ferramentas.
-    """
-    middlewares: list[AgentMiddleware[Any, Any]] = [
-        ToolErrorMiddleware(on_error=tratar_erro_de_ferramenta),
-        ModelCallLimitMiddleware(run_limit=limite_de_chamadas_ao_modelo, exit_behavior="end"),
-        programar_consultas_documentais,
-        limitar_consultas_documentais,
-    ]
-    if gerenciador_de_janela is not None:
-        middlewares.append(construir_middleware_de_poda(gerenciador_de_janela))
-
-    return create_agent(
-        model=modelo_de_linguagem,
-        tools=list(ferramentas),
-        system_prompt=prompt_de_sistema or construir_prompt_sistema_ptcf(resposta_direta=True),
-        middleware=middlewares,
-        checkpointer=checkpointer if checkpointer is not None else MemorySaver(),
+    """Compila o ciclo modelo → ferramentas → modelo, com parada condicional."""
+    mensagem_de_sistema = SystemMessage(
+        content=prompt_de_sistema or construir_prompt_sistema_ptcf(resposta_direta=True)
     )
+    ferramentas_disponiveis = list(ferramentas)
+    poda = (
+        construir_middleware_de_poda(gerenciador_de_janela)
+        if gerenciador_de_janela is not None
+        else None
+    )
+
+    def iniciar_turno(_estado: EstadoReAct) -> dict[str, int]:
+        return {"chamadas_ao_modelo": 0}
+
+    def chamar_modelo(estado: EstadoReAct, config: RunnableConfig) -> dict[str, Any]:
+        chamadas = estado["chamadas_ao_modelo"]
+        if chamadas >= limite_de_chamadas_ao_modelo:
+            return {"messages": [AIMessage(content="Model call limit atingido neste turno.")]}
+
+        def executar(requisicao: ModelRequest) -> ModelResponse:
+            mensagens = list(requisicao.messages)
+            if requisicao.system_message is not None:
+                mensagens.insert(0, requisicao.system_message)
+            modelo = requisicao.model
+            if requisicao.tools:
+                modelo = modelo.bind_tools(requisicao.tools)
+            return ModelResponse(result=[modelo.invoke(mensagens, config=config)])
+
+        def executar_com_poda(requisicao: ModelRequest) -> ModelResponse:
+            if poda is not None:
+                return poda.wrap_model_call(requisicao, executar)
+            return executar(requisicao)
+
+        resposta = programar_consultas_documentais.wrap_model_call(
+            ModelRequest(
+                model=modelo_de_linguagem,
+                messages=list(estado["messages"]),
+                system_message=mensagem_de_sistema,
+                tools=ferramentas_disponiveis,
+            ),
+            executar_com_poda,
+        )
+        return {"messages": resposta.result, "chamadas_ao_modelo": chamadas + 1}
+
+    grafo = StateGraph(EstadoReAct)
+    grafo.add_node("iniciar_turno", iniciar_turno)
+    grafo.add_node("modelo", chamar_modelo)
+    grafo.add_node(
+        "tools",
+        ToolNode(
+            ferramentas_disponiveis,
+            handle_tool_errors=tratar_erro_de_ferramenta,
+            wrap_tool_call=limitar_consultas_documentais.wrap_tool_call,
+        ),
+    )
+    grafo.add_edge(START, "iniciar_turno")
+    grafo.add_edge("iniciar_turno", "modelo")
+    grafo.add_conditional_edges("modelo", tools_condition, {"tools": "tools", END: END})
+    grafo.add_edge("tools", "modelo")
+    return grafo.compile(checkpointer=checkpointer if checkpointer is not None else MemorySaver())
 
 
 def extrair_ferramentas_e_retornos_do_turno(
