@@ -10,13 +10,14 @@ from typing import Literal, TypedDict
 from langchain_core.messages import ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.config import get_stream_writer
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from fonte.configuracao.contratos_de_dominio import (
-    DecisaoDeRevisao, EvidenciaDocumental, ResultadoDeConsultaDeFonte,
+    DecisaoDeRevisao, EvidenciaDocumental, OrigemDaEvidencia, ResultadoDeConsultaDeFonte,
 )
 from fonte.agente.delegacao_a2a import FalhaDeDelegacaoA2A, RegistroDaDelegacaoA2A, delegar_por_a2a
 
@@ -63,6 +64,8 @@ class EstadoDaCoordenacao(TypedDict, total=False):
     consulta_original: str
     listagem_do_perfil: str
     decisao_humana: dict[str, str] | None
+    trajetoria_observada: list[str]
+    solicitar_revisao: bool
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,13 @@ class ServicosDaCoordenacao:
     verificar: Callable[[str, list[ToolMessage]], ParecerDocumental] | None = None
     usar_a2a: bool = False
     verificar_edicao: Callable[[str, list[EvidenciaDocumental]], ParecerDocumental] | None = None
+
+
+def serializador_documental() -> JsonPlusSerializer:
+    return JsonPlusSerializer(allowed_msgpack_modules=[
+        TarefaDocumental, ArtefatoDePesquisa, PropostaDeResposta, ParecerDocumental,
+        RegistroDaDelegacaoA2A, EvidenciaDocumental, OrigemDaEvidencia,
+    ])
 
 
 def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = None):
@@ -130,7 +140,7 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
         return {"parecer": runtime.context.verificar(proposta.texto, pesquisa.retornos_de_fonte)}
 
     def definir_publicacao(estado: EstadoDaCoordenacao) -> Literal["revisar", "publicar_resposta"]:
-        if checkpointer is not None and estado["parecer"].requer_revisao:
+        if checkpointer is not None and (estado["parecer"].requer_revisao or estado.get("solicitar_revisao")):
             return "revisar"
         return "publicar_resposta"
 
@@ -142,7 +152,7 @@ def construir_coordenacao_documental(checkpointer: BaseCheckpointSaver | None = 
         retomada = interrupt({
             "turno": estado["tarefa"].identificador,
             "proposta": proposta.texto if proposta else "",
-            "motivo": parecer.resposta,
+            "motivo": parecer.resposta if parecer.requer_revisao else "Foi solicitada revisão antes da publicação.",
             "referencias": list(dict.fromkeys(e.referencia for e in parecer.evidencias)),
         })
         decisao = DecisaoDeRevisao.model_validate(retomada["decisao"])

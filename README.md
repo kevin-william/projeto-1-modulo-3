@@ -419,6 +419,12 @@ $env:BACKEND_DO_INDICE_VETORIAL="faiss"
 
 O comando grava os identificadores de threads e runs em `saida/validacao_agent_server.json`. Para a implantação gerenciada, use o manifesto e configure no serviço os modos de execução, o backend PGVector e as variáveis do LangSmith. Os metadados permitem correlacionar o run com a tarefa devolvida pelo pesquisador. A configuração do manifesto oculta entradas e saídas no LangSmith. O servidor local em memória destina-se à validação. [Agent Server local](https://docs.langchain.com/oss/python/langgraph/local-server) · [Estrutura de implantação](https://docs.langchain.com/oss/python/langgraph/application-structure)
 
+### Avaliação do supervisor multiagente
+
+Execute `.\.venv\Scripts\python.exe -m avaliacao.avaliar_multiagente` para avaliar seis casos sintéticos. Os avaliadores medem a resposta publicada, os passos de cada papel e a trajetória observada dos nós e da tarefa A2A. Os casos incluem contradição, evidência ausente, fonte indisponível e retomada após uma decisão simulada de revisão humana.
+
+A primeira execução remota desse dataset usou os componentes simulados e obteve média 1,00 nas três granularidades. A exportação dessa execução está em `saida/avaliacao_multiagente_remota.json`. Para registrar uma nova execução, use `--remoto --saida` com outro caminho. [Experimento bulas-supervisor-9fe7ca78 no LangSmith](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/9d811146-ef3b-452c-8443-cf93354c3d2a/compare?selectedSessions=a127129f-e106-4c93-972c-2e697717f6a2)
+
 ---
 
 ## Artefatos de Entrega e Evidências

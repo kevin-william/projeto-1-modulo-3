@@ -6,12 +6,16 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 from langgraph.checkpoint.sqlite import SqliteSaver
+from fonte.agente.coordenacao_documental import serializador_documental
 
 
 def criar_checkpointer_local(caminho_do_banco: Path) -> SqliteSaver:
     """Separa os checkpoints do banco consultado pelas ferramentas do agente."""
     arquivo = caminho_do_banco.with_name(f"{caminho_do_banco.stem}.checkpoints.sqlite3")
-    return SqliteSaver(sqlite3.connect(arquivo, check_same_thread=False, timeout=10))
+    return SqliteSaver(
+        sqlite3.connect(arquivo, check_same_thread=False, timeout=10),
+        serde=serializador_documental(),
+    )
 
 
 class ExecucaoEmAndamento(RuntimeError):

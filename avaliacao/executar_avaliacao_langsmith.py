@@ -15,6 +15,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.language_models import BaseChatModel
+from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from aplicacao_streamlit import (
     AgenteObservavel,
@@ -208,6 +209,7 @@ def montar_dependencias_para_avaliacao(
     modelo_de_linguagem: BaseChatModel | None = None,
     cliente_openfda: ClienteApiExternaDeBulas | None = None,
     usar_a2a: bool = False,
+    checkpointer_da_coordenacao: BaseCheckpointSaver | None = None,
 ) -> DependenciasDeAvaliacao:
     """Monta explicitamente o agente integrador e o juiz conforme a configuracao."""
     banco_inicializado = inicializar_banco_de_dados(caminho_do_banco)
@@ -272,6 +274,7 @@ def montar_dependencias_para_avaliacao(
             ValidadorDeCoerenciaLogica(), observador
         ),
         usar_a2a=usar_a2a,
+        checkpointer_da_coordenacao=checkpointer_da_coordenacao,
     )
 
     if juiz_semantico is None:

@@ -394,6 +394,7 @@ class OrquestradorDeConversa:
         observador_de_coordenacao: Callable[[EstadoDaCoordenacao], None] | None = None,
         *,
         emitir_eventos_de_coordenacao: bool = True,
+        solicitar_revisao: bool = False,
     ) -> RespostaDaConsulta:
         chave = self._chave_da_thread(identificador_do_perfil, identificador_da_sessao)
         reserva = self.admissao_de_turnos.reservar(chave) if self.admissao_de_turnos else nullcontext()
@@ -404,6 +405,7 @@ class OrquestradorDeConversa:
                 identificador_do_perfil, identificador_da_sessao, identificador_do_turno, consulta,
                 observador_de_progresso, observador_de_coordenacao,
                 emitir_eventos_de_coordenacao=emitir_eventos_de_coordenacao,
+                solicitar_revisao=solicitar_revisao,
             )
 
     def _chave_da_thread(self, perfil: str, sessao: str) -> str:
@@ -436,6 +438,7 @@ class OrquestradorDeConversa:
         observador_de_coordenacao: Callable[[EstadoDaCoordenacao], None] | None,
         *,
         emitir_eventos_de_coordenacao: bool,
+        solicitar_revisao: bool,
     ) -> RespostaDaConsulta:
         if not all((identificador_do_perfil, identificador_da_sessao, identificador_do_turno, consulta.strip())):
             raise ValueError("Perfil, sessao, turno e consulta sao obrigatorios.")
@@ -799,6 +802,7 @@ class OrquestradorDeConversa:
             return parecer
 
         resultado_coordenado: EstadoDaCoordenacao = {}
+        trajetoria_observada = []
         for namespace, modo_de_stream, evento in self.coordenacao.stream(
             {
                 "tarefa": TarefaDocumental(
@@ -811,16 +815,19 @@ class OrquestradorDeConversa:
                 "delegacao_a2a": None,
                 "resposta": "",
                 "decisao_humana": None,
+                "solicitar_revisao": solicitar_revisao,
             },
             config=self._config_da_coordenacao(identificador_do_perfil, identificador_da_sessao),
             context=ServicosDaCoordenacao(
                 pesquisar=pesquisar, verificar=verificar, usar_a2a=self.usar_a2a,
             ),
-            stream_mode=["values", "custom"],
+            stream_mode=["values", "custom", "updates"],
             subgraphs=True,
         ):
             if modo_de_stream == "values" and not namespace:
                 resultado_coordenado = evento
+            elif modo_de_stream == "updates" and not namespace:
+                trajetoria_observada.extend(no for no in evento if not no.startswith("__"))
             elif emitir_eventos_de_coordenacao and isinstance(evento, EventoDaCoordenacao):
                 rotulos = {
                     EventoDaCoordenacao.DELEGACAO: "Supervisor delegou a pesquisa documental",
@@ -833,6 +840,10 @@ class OrquestradorDeConversa:
                     componente=evento.value,
                     mensagem_curta=rotulos[evento],
                 )
+        if observador_de_coordenacao is not None:
+            observador_de_coordenacao(
+                {**resultado_coordenado, "trajetoria_observada": trajetoria_observada}
+            )
         pendente = self.revisao_pendente(identificador_do_perfil, identificador_da_sessao)
         if pendente is not None:
             emitir(
@@ -847,8 +858,6 @@ class OrquestradorDeConversa:
             )
         parecer_final = resultado_coordenado["parecer"]
         resposta, aprovado = resultado_coordenado["resposta"], parecer_final.aprovado
-        if observador_de_coordenacao is not None:
-            observador_de_coordenacao(resultado_coordenado)
 
         emitir(
             EtapaDeProgresso.PERSISTENCIA,
