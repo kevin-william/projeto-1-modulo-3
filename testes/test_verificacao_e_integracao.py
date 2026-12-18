@@ -772,6 +772,76 @@ def test_pedido_explicito_ao_sqlite_exclui_protocolo_e_separa_os_efeitos():
     assert resposta == " ".join(chamadas[1:])
 
 
+@pytest.mark.unitario
+@pytest.mark.parametrize(("consulta", "esperado"), [
+    ("O que a bula do acervo diz sobre buspirona?", True),
+    ("Compare as BULAS de omeprazol e clopidogrel.", True),
+    ("Consulte no banco SQLite os dados da bula de varfarina.", False),
+    ("Use consultar_dados_estruturados_de_medicamentos para obter a bula.", False),
+    ("Consulte na openFDA a bula de varfarina.", False),
+    ("Use consultar_bula_openfda para consultar a bula.", False),
+    ("Consulte o protocolo clínico interno sobre a bula.", False),
+    ("Use consultar_protocolo_clinico_interno em vez da bula.", False),
+    ("O que diz o acervo sobre buspirona?", False),
+    ("O que são bulastrings?", False),
+])
+def test_solicitou_bula_faiss_natural(consulta, esperado):
+    from fonte.agente.consultas_documentais_do_turno import solicitou_bula_faiss_natural
+
+    assert solicitou_bula_faiss_natural(consulta) is esperado
+
+
+@pytest.mark.unitario
+def test_programa_faiss_para_interacao_natural_antes_de_chamar_o_modelo():
+    from langchain_core.tools import tool
+    from fonte.adaptadores import AdaptadorModeloSimulado
+    from fonte.agente.construtor_do_agente import construir_agente_react
+
+    chamadas = []
+    trecho = "A bula sintética descreve um estudo com omeprazol e clopidogrel."
+
+    @tool
+    def buscar_trechos_de_bulas(consulta: str) -> str:
+        """Retorna um trecho sintético da bula."""
+        chamadas.append(consulta)
+        dado = EvidenciaDocumental(
+            identificador="bula-teste", referencia="FAISS | medicamento=omeprazol",
+            trecho_ou_dado=trecho, origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+        )
+        return ResultadoDeConsultaDeFonte(
+            estado=EstadoDaConsulta.DADOS_ENCONTRADOS, origem=dado.origem, evidencias=[dado],
+        ).model_dump_json()
+
+    @tool
+    def consultar_bula_openfda(nome_do_medicamento: str) -> str:
+        """Representa outra fonte disponível para o modelo."""
+        pytest.fail("O modelo deste teste não chama ferramentas.")
+
+    class ModeloSemToolCalls(AdaptadorModeloSimulado):
+        def _gerar_mensagem(self, mensagens, **opcoes):
+            chamadas.append("modelo")
+            assert [m.name for m in mensagens if isinstance(m, ToolMessage)] == ["buscar_trechos_de_bulas"]
+            assert {f["function"]["name"] for f in opcoes["tools"]} == {
+                "buscar_trechos_de_bulas", "consultar_bula_openfda",
+            }
+            assert any("uma afirmação independente por frase" in str(m.content) for m in mensagens)
+            return AIMessage(content=trecho)
+
+    fluxo = OrquestradorDeConversa(
+        DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(),
+        construir_agente_react(ModeloSemToolCalls(), [buscar_trechos_de_bulas, consultar_bula_openfda]),
+        verificador_factual=VerificadorFactualPorInferencia(InferenciaDeterministica()),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+    )
+    fluxo.conversar(
+        "perfil", "sessao", "1",
+        "O que a bula disponível no acervo diz sobre a interação de omeprazol com clopidogrel? "
+        "Qual a origem dos trechos retornados?",
+    )
+    assert chamadas == ["O que diz a bula sobre interação de omeprazol com clopidogrel?", "modelo"]
+
+
 @pytest.mark.parametrize("contradicao", [False, True])
 def test_busca_da_buspirona_recorre_a_frase_do_faiss_so_em_neutralidade(contradicao):
     trecho = "Em um estudo descrito na bula, a buspirona foi avaliada com um segundo medicamento."

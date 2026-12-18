@@ -13,7 +13,8 @@ from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from fonte.agente.consultas_documentais_do_turno import (
-    ConsultasDocumentaisDoTurno, consulta_documental_ativa, solicitou_catalogo_sqlite,
+    ConsultasDocumentaisDoTurno, consulta_documental_ativa,
+    solicitou_bula_faiss_natural, solicitou_catalogo_sqlite,
 )
 from fonte.agente.respostas_documentais import (
     eh_frase_puramente_de_proveniencia_ou_busca,
@@ -601,6 +602,14 @@ class OrquestradorDeConversa:
                     interacao = par_faiss
                     consulta_faiss = consulta_direcional_faiss(*interacao)
                 consulta_sqlite = consulta if solicitou_catalogo_sqlite(consulta) else ""
+                if (
+                    not consulta_faiss and not consulta_sqlite and pares_do_perfil is None
+                    and solicitou_bula_faiss_natural(consulta)
+                ):
+                    if interacao:
+                        consulta_faiss = consulta_direcional_faiss(*interacao)
+                    elif extrair_nomes_solicitados(consulta):
+                        consulta_faiss = consulta
                 if (consulta_sqlite and not interacao and len(entidades.medicamentos) == 2
                         and entidades.intencao == IntencaoDaConsulta.INTERACAO_MEDICAMENTOSA):
                     interacao = tuple(entidades.medicamentos)

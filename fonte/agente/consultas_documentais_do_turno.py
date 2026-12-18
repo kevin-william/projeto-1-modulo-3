@@ -57,6 +57,16 @@ def solicitou_catalogo_sqlite(consulta: str) -> bool:
     ) or re.search(r"\bconsultar_dados_estruturados_de_medicamentos\b", consulta, re.I))
 
 
+def solicitou_bula_faiss_natural(consulta: str) -> bool:
+    """Identifica menções a bula sem pedido explícito de outra fonte."""
+    normalizada = _normalizar_nome_exato(consulta)
+    if solicitou_catalogo_sqlite(consulta) or re.search(
+        r"\b(?:openfda|protocolo clinico interno)\b", normalizada,
+    ):
+        return False
+    return bool(re.search(r"\bbulas?\b", normalizada))
+
+
 def _argumentos_para_par(ferramenta: str, a: str, b: str) -> dict[str, str]:
     a_base, b_base = _base_monocomponente(a) or a, _base_monocomponente(b) or b
     if ferramenta == _FAISS:
