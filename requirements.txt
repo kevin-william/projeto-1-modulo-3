@@ -13,7 +13,7 @@ langgraph-checkpoint==4.3.2
 langgraph-checkpoint-sqlite==3.2.0
 langsmith==0.16.12
 a2a-sdk[http-server]==1.0.0
-grpcio-status==1.86.1
+grpcio-status==1.85.5
 
 # Validacao, Configuracao e Cliente HTTP
 pydantic==2.14.4

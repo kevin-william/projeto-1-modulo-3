@@ -661,6 +661,7 @@ def montar_contexto_da_interface(
     configuracao: ConfiguracaoDoSistema,
     *,
     habilitar_piloto_nivel_3: bool = False,
+    persistencia_local_do_grafo: bool = True,
 ) -> ContextoDaInterface:
     """Monta explicitamente todas as dependências do `OrquestradorDeConversa`."""
     caminho_banco = inicializar_banco_de_dados(
@@ -749,7 +750,7 @@ def montar_contexto_da_interface(
         buscador_vetorial=buscador_vetorial,
         consultor_sql=consultor_sql,
     )
-    checkpointer_local = criar_checkpointer_local(caminho_banco)
+    checkpointer_local = criar_checkpointer_local(caminho_banco) if persistencia_local_do_grafo else None
     agente_react = construir_agente_react(
         modelo_de_linguagem=modelo_de_linguagem,
         ferramentas=ferramentas,
@@ -802,7 +803,7 @@ def montar_contexto_da_interface(
         repositorio_de_perfis=repositorio_de_perfis,
         usar_a2a=True,
         checkpointer_da_coordenacao=checkpointer_local,
-        admissao_de_turnos=AdmissaoDeTurnos(caminho_banco),
+        admissao_de_turnos=AdmissaoDeTurnos(caminho_banco) if persistencia_local_do_grafo else None,
     )
 
     return ContextoDaInterface(

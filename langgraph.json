@@ -1,0 +1,12 @@
+{
+  "$schema": "https://langgra.ph/schema.json",
+  "python_version": "3.12",
+  "dependencies": ["./requirements.txt"],
+  "graphs": {
+    "supervisor_documental": "./fonte/agente/deployment.py:grafo"
+  },
+  "env": {
+    "LANGSMITH_HIDE_INPUTS": "true",
+    "LANGSMITH_HIDE_OUTPUTS": "true"
+  }
+}

@@ -1,0 +1,60 @@
+"""Exercita runs, threads e retomada no Agent Server."""
+
+import argparse
+import json
+from pathlib import Path
+
+from langgraph_sdk import get_sync_client
+
+
+def validar(url: str) -> dict:
+    cliente = get_sync_client(url=url)
+    assistente = "supervisor_documental"
+    entrada = {"consulta": "Consulte a bula de etoricoxibe.", "solicitar_revisao": False}
+
+    thread_normal = cliente.threads.create()["thread_id"]
+    normal = cliente.runs.create(thread_normal, assistente, input=entrada, multitask_strategy="reject")
+    cliente.runs.join(thread_normal, normal["run_id"])
+    final_normal = cliente.threads.get_state(thread_normal)["values"]
+    if not final_normal.get("resposta") or not final_normal.get("tarefa_a2a"):
+        raise RuntimeError("O servidor não publicou a resposta com delegação A2A.")
+
+    thread_revisao = cliente.threads.create()["thread_id"]
+    pausa = cliente.runs.create(
+        thread_revisao, assistente, input={**entrada, "solicitar_revisao": True},
+        multitask_strategy="reject",
+    )
+    cliente.runs.join(thread_revisao, pausa["run_id"])
+    estado_pendente = cliente.threads.get_state(thread_revisao)
+    if not estado_pendente["next"] or estado_pendente["values"].get("resposta") is not None:
+        raise RuntimeError("A publicação não aguardou revisão.")
+    retomada = cliente.runs.create(
+        thread_revisao, assistente,
+        command={"resume": {"acao": "aprovar", "justificativa": "Validação do Agent Server."}},
+    )
+    cliente.runs.join(thread_revisao, retomada["run_id"])
+    final_revisao = cliente.threads.get_state(thread_revisao)["values"]
+    if final_revisao["resposta"]["estado_da_revisao"] != "aprovada":
+        raise RuntimeError("A revisão não foi aplicada.")
+    return {
+        "normal": {"thread": thread_normal, "run": normal["run_id"], "resultado": final_normal},
+        "revisao": {
+            "thread": thread_revisao, "run_inicial": pausa["run_id"], "run_retomado": retomada["run_id"],
+            "resultado": final_revisao,
+        },
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://127.0.0.1:2024")
+    parser.add_argument("--saida", type=Path, default=Path("saida/validacao_agent_server.json"))
+    opcoes = parser.parse_args()
+    resultado = validar(opcoes.url)
+    opcoes.saida.parent.mkdir(parents=True, exist_ok=True)
+    opcoes.saida.write_text(json.dumps(resultado, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print("Consulta normal e retomada de revisão validadas.")
+
+
+if __name__ == "__main__":
+    main()

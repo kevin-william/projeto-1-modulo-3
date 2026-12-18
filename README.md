@@ -404,6 +404,21 @@ O filtro documental usa padrões explícitos. Paráfrases podem passar pelo filt
 
 O acervo fica disponível após a confirmação da contagem importada. A identidade da versão deriva dos hashes dos vetores e metadados, e a reimportação usa a mesma chave por trecho. A consulta usa produto interno e reaproveita os filtros documentais e a proveniência da busca local. Para reproduzir offline, mantenha `BACKEND_DO_INDICE_VETORIAL=faiss`. [PGVector no Supabase](https://supabase.com/docs/guides/database/extensions/pgvector)
 
+### Agent Server
+
+O [manifesto LangGraph](langgraph.json) exporta o assistente `supervisor_documental`. A fatia usa perfis sintéticos, delegação A2A e os mesmos componentes de pesquisa e verificação do Streamlit. A autorização da publicação é interrompida e retomada no runtime do servidor. Clientes devem usar `multitask_strategy=reject` para submissões na mesma thread.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"
+$env:LANGSMITH_TRACING="false"
+$env:BACKEND_DO_INDICE_VETORIAL="faiss"
+.\.venv\Scripts\langgraph.exe dev --no-reload --no-browser
+# Em outro terminal
+.\.venv\Scripts\python.exe -m scripts.validar_agent_server
+```
+
+O comando grava os identificadores de threads e runs em `saida/validacao_agent_server.json`. Para a implantação gerenciada, use o manifesto e configure no serviço os modos de execução, o backend PGVector e as variáveis do LangSmith. Os metadados permitem correlacionar o run com a tarefa devolvida pelo pesquisador. A configuração do manifesto oculta entradas e saídas no LangSmith. O servidor local em memória destina-se à validação. [Agent Server local](https://docs.langchain.com/oss/python/langgraph/local-server) · [Estrutura de implantação](https://docs.langchain.com/oss/python/langgraph/application-structure)
+
 ---
 
 ## Artefatos de Entrega e Evidências
