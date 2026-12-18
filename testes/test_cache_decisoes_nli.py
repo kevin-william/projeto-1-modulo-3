@@ -142,6 +142,30 @@ def test_isolamento_por_perfil_modo_modelo_revisao_e_expiracao(tmp_path: Path) -
 
 
 @pytest.mark.integracao_local
+def test_cache_nli_isola_decisoes_por_versao_de_preprocessamento(tmp_path: Path) -> None:
+    repo = RepositorioDeCacheNliSqlite(tmp_path / "versoes.sqlite3")
+    base_antiga = _EstrategiaContabilizada(classificacao=ClassificacaoFactual.NEUTRALIDADE)
+    cache_antigo = EstrategiaDeInferenciaComCache(
+        base_antiga, repo, modo="simulado", versao_preprocessamento="nli-preproc-v1",
+    )
+    assert cache_antigo.classificar("Premissa.", "Hipótese.") == (ClassificacaoFactual.NEUTRALIDADE, 0.80)
+    assert repo.contar_entradas() == 1
+
+    base_atual = _EstrategiaContabilizada()
+    eventos_cache: list[tuple[str, str]] = []
+    cache_atual = EstrategiaDeInferenciaComCache(
+        base_atual, repo, modo="simulado",
+        ao_consultar_cache=lambda nivel, status: eventos_cache.append((nivel, status)),
+    )
+
+    assert cache_atual.versao_preprocessamento == "nli-preproc-v2"
+    assert cache_atual.classificar("Premissa.", "Hipótese.") == (ClassificacaoFactual.SUSTENTACAO, 0.80)
+    assert eventos_cache == [("nivel_1_nli", "miss")]
+    assert base_atual.chamadas == 1
+    assert repo.contar_entradas() == 2
+
+
+@pytest.mark.integracao_local
 def test_nunca_armazena_falhas_tecnicas_ou_indisponivel(tmp_path: Path) -> None:
     repo = RepositorioDeCacheNliSqlite(tmp_path / "erros.sqlite3")
     base_falha = _EstrategiaContabilizada(falhar=True)
