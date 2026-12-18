@@ -111,6 +111,51 @@ def test_inferencia_por_modelo_recua_para_hipotese_longa(
     assert confianca > 0.75
 
 
+@pytest.mark.integracao_local
+@pytest.mark.parametrize(
+    ("premissa", "logits", "classe_esperada", "aprovado"),
+    [
+        (
+            "O medicamento pode causar tontura.",
+            [[0.0, 6.0, 0.0]],
+            ClassificacaoFactual.SUSTENTACAO, True,
+        ),
+        (
+            "Contexto " * 700 + "O medicamento pode causar tontura.",
+            [[8.0, 0.0, 0.0], [8.0, 0.0, 0.0], [0.0, 6.0, 0.0]],
+            ClassificacaoFactual.SUSTENTACAO, True,
+        ),
+        (
+            "Contexto " * 700 + "O medicamento não causa tontura.",
+            [[8.0, 0.0, 0.0], [0.0, 0.0, 6.0]],
+            ClassificacaoFactual.CONTRADICAO, False,
+        ),
+    ],
+    ids=["premissa-curta", "sustentacao-na-terceira-janela", "contradicao-na-segunda-janela"],
+)
+def test_verificador_factual_integra_janelas_do_modelo(
+    premissa, logits, classe_esperada, aprovado, inferencia_com_carregadores_simulados,
+):
+    afirmacao = "O medicamento pode causar tontura."
+    fonte = evidencia(premissa)
+    tokenizador = Mock(return_value={
+        "input_ids": torch.ones((len(logits), 512), dtype=torch.long),
+        "overflow_to_sample_mapping": torch.zeros(len(logits), dtype=torch.long),
+    })
+    estrategia = inferencia_com_carregadores_simulados(tokenizador, torch.tensor(logits))
+
+    resultado = VerificadorFactualPorInferencia(estrategia, limiar=0.75).verificar(afirmacao, [fonte])
+
+    assert tokenizador.call_count == 1
+    assert tokenizador.call_args.args == (premissa, afirmacao)
+    assert resultado.aprovado is aprovado
+    assert resultado.classificacao_geral == classe_esperada
+    verificacao = resultado.afirmacoes[0]
+    assert verificacao.classificacao == classe_esperada
+    assert verificacao.confianca > 0.75
+    assert verificacao.identificadores_de_evidencia == [fonte.identificador]
+
+
 def test_inferencia_deterministica_e_conflito():
     verificador = VerificadorFactualPorInferencia(InferenciaDeterministica())
     assert verificador.verificar("O medicamento causa sangramento.", [evidencia("O medicamento causa sangramento.")]).aprovado
