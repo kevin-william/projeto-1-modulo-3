@@ -1,10 +1,55 @@
 """Redação conservadora a partir de registros e trechos já selecionados."""
 
+from collections.abc import Sequence
 import json
+from pathlib import Path
 import re
+import unicodedata
 
 from fonte.configuracao.contratos_de_dominio import EvidenciaDocumental, NivelDeGravidade, OrigemDaEvidencia
 from fonte.ferramentas.escopo_de_evidencias import _menciona_algum_nome, _termos_para_interacao
+
+_PADRAO_PEDIDO_ORIGEM = re.compile(
+    r"\b(?:"
+    r"(?:cite|citar|indique|indicar|informe|informar|mostre|mostrar|aponte|apontar|liste|listar)"
+    r"\s+(?:a|as|o|os)?\s*(?:origem|origens|fonte|fontes|referencia|referencias|proveniencia)\b"
+    r"|qual\s+(?:e\s+)?a\s+(?:origem|fonte)\s+d(?:os|as|o|a)\s+(?:trechos?|evidencias?|bulas?|dados)\b"
+    r"|de\s+onde\s+(?:vieram|vem|foram\s+retirados?)\s+(?:os|as)\s+(?:trechos?|evidencias?|informacoes)\b"
+    r"|com\s+(?:a\s+)?(?:origem|fonte|referencia)\s+d(?:os|as)\s+(?:trechos?|evidencias?)\b"
+    r")"
+)
+_PADRAO_CAMINHO_LOCAL = re.compile(
+    r"(?:[A-Za-z]:[\\/][^\s|]+|/(?:home|users|var|tmp|opt|mnt|workspace)[^\s|]+)"
+)
+
+
+def _normalizar_sem_acento(texto: str) -> str:
+    return unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode().casefold()
+
+
+def solicitou_origem_dos_trechos(consulta: str) -> bool:
+    """Identifica pedidos explícitos de citação da origem ou fonte dos trechos."""
+    normalizada = " ".join(_normalizar_sem_acento(consulta).split())
+    return bool(_PADRAO_PEDIDO_ORIGEM.search(normalizada))
+
+
+def _sanitizar_referencia(referencia: str) -> str:
+    texto = " ".join(referencia.split())
+    return _PADRAO_CAMINHO_LOCAL.sub(lambda m: Path(m.group(0)).name, texto)
+
+
+def formatar_bloco_de_proveniencia(evidencias: Sequence[EvidenciaDocumental]) -> str:
+    """Formata de forma determinística e sanitizada a origem das evidências."""
+    referencias: list[str] = []
+    for evidencia in evidencias:
+        ref = _sanitizar_referencia(evidencia.referencia)
+        if ref and ref not in referencias:
+            referencias.append(ref)
+    if not referencias:
+        return ""
+    linhas = ["Origem dos trechos encontrados:"]
+    linhas.extend(f"- {ref}" for ref in referencias)
+    return "\n".join(linhas)
 
 
 def redigir_interacao_do_catalogo(evidencias: list[EvidenciaDocumental]) -> str | None:

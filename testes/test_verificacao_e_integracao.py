@@ -851,3 +851,52 @@ def test_fluxo_integrado_consulta_multifrase_interacao_e_medicamento_unico(monke
         "O que a bula disponível no acervo diz sobre etoricoxibe? Cite a origem dos trechos encontrados.",
     )
     assert resposta_unico == texto_interacao
+
+
+@pytest.mark.unitario
+def test_solicitou_origem_dos_trechos_e_formatar_bloco_de_proveniencia() -> None:
+    from fonte.agente.respostas_documentais import (
+        formatar_bloco_de_proveniencia,
+        solicitou_origem_dos_trechos,
+    )
+
+    assert solicitou_origem_dos_trechos(
+        "O que a bula disponível no acervo diz sobre a interação de etoricoxibe com varfarina? "
+        "Cite a origem dos trechos encontrados."
+    )
+    assert solicitou_origem_dos_trechos("Informe as fontes da resposta.")
+    assert solicitou_origem_dos_trechos("Qual a origem dos trechos retornados?")
+    assert solicitou_origem_dos_trechos("De onde vieram os trechos citados?")
+    assert not solicitou_origem_dos_trechos(
+        "O que a bula diz sobre a interação de etoricoxibe com varfarina?"
+    )
+    assert not solicitou_origem_dos_trechos("Posso tomar dipirona com ibuprofeno?")
+
+    ev1 = EvidenciaDocumental(
+        identificador="id-1",
+        referencia=r"FAISS (acervo integral) | C:\segredo\pasta\100290226_etoricoxibe_profissional.txt | id_bula=100290226",
+        trecho_ou_dado="Trecho 1.",
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+    )
+    ev2 = EvidenciaDocumental(
+        identificador="id-2",
+        referencia=r"FAISS (acervo integral) | C:\segredo\pasta\100290226_etoricoxibe_profissional.txt | id_bula=100290226",
+        trecho_ou_dado="Trecho duplicado.",
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+    )
+    ev3 = EvidenciaDocumental(
+        identificador="id-3",
+        referencia="FAISS (acervo integral) | /home/user/102351392_etoricoxibe_profissional.txt | id_bula=102351392",
+        trecho_ou_dado="Trecho 3.",
+        origem=OrigemDaEvidencia.ACERVO_INTEGRAL,
+    )
+
+    bloco = formatar_bloco_de_proveniencia([ev1, ev2, ev3])
+    assert bloco.startswith("Origem dos trechos encontrados:\n")
+    linhas = bloco.splitlines()
+    assert len(linhas) == 3
+    assert "C:\\segredo" not in bloco
+    assert "/home/user" not in bloco
+    assert "100290226_etoricoxibe_profissional.txt" in linhas[1]
+    assert "102351392_etoricoxibe_profissional.txt" in linhas[2]
+    assert formatar_bloco_de_proveniencia([]) == ""
