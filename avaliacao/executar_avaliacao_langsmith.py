@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.language_models import BaseChatModel
 
 from aplicacao_streamlit import (
     AgenteObservavel,
@@ -59,6 +60,7 @@ from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
     ResultadoDeConsultaDeFonte,
 )
+from fonte.configuracao.protocolos_de_dominio import ClienteApiExternaDeBulas
 from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
@@ -201,22 +203,25 @@ def montar_dependencias_para_avaliacao(
     configuracao: ConfiguracaoDoSistema,
     caminho_do_banco: Path,
     juiz_semantico: JuizSemantico | None = None,
+    *,
+    modelo_de_linguagem: BaseChatModel | None = None,
+    cliente_openfda: ClienteApiExternaDeBulas | None = None,
 ) -> DependenciasDeAvaliacao:
     """Monta explicitamente o agente integrador e o juiz conforme a configuracao."""
     banco_inicializado = inicializar_banco_de_dados(caminho_do_banco)
 
-    if configuracao.modo_de_execucao_do_modelo == "simulado":
+    if modelo_de_linguagem is None and configuracao.modo_de_execucao_do_modelo == "simulado":
         modelo_de_linguagem = ModeloSimuladoParaAvaliacao(
             usar_frase_natural_para_json=(configuracao.modo_de_verificacao_factual == "real")
         )
-    else:
+    elif modelo_de_linguagem is None:
         modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao)
 
-    if configuracao.modo_da_api_externa == "real":
+    if cliente_openfda is None and configuracao.modo_da_api_externa == "real":
         cliente_openfda = ClienteOpenFdaDrugLabel(
             modo_de_execucao="real", endereco_base=configuracao.endereco_base_openfda
         )
-    else:
+    elif cliente_openfda is None:
         cliente_openfda = ClienteOpenFdaSimuladoLocal()
 
     cliente_protocolo = ClienteProtocoloInternoSimuladoLocal()

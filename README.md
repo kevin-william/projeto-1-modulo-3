@@ -343,6 +343,18 @@ O [manifesto da linha de base](avaliacao/linha_de_base_langgraph.json) registra 
 
 No Streamlit, os checkpoints são persistidos em um SQLite separado, com o sufixo `.checkpoints.sqlite3` ao lado do banco configurado. A thread deriva do perfil autorizado, da sessão e do modo. O histórico visível usa os turnos confirmados no repositório de sessões, inclusive para conversas anteriores à instalação do checkpointer. A montagem local injeta `SqliteSaver`. A implantação gerenciada fornecerá seu próprio checkpointer na compilação do grafo.
 
+### Plan-and-Execute
+
+O grafo alternativo planeja subtarefas documentais, executa cada uma pelo mesmo ReAct e permite uma nova tentativa quando a fonte fica indisponível. Os resultados e referências permanecem vinculados à subtarefa. Reproduza a comparação offline com `.\.venv\Scripts\python.exe -m avaliacao.comparar_arquiteturas_de_raciocinio`.
+
+| Caso simulado | ReAct | Plan-and-Execute |
+|---|---|---|
+| Busca simples | 1/1 consulta verificada, 1 chamada ao modelo | 1/1 consulta verificada, 1 chamada ao modelo |
+| Vários pares | 0/2 consultas verificadas individualmente, 1 chamada ao modelo | 1/2 consultas verificadas, 2 chamadas ao modelo |
+| Fonte indisponível | 0/1 consulta verificada, 1 chamada de ferramenta | 0/1 consulta verificada, 2 chamadas de ferramenta após a repetição |
+
+O ReAct permanece como padrão para consultas simples. O planejamento explícito melhora a cobertura no caso composto ao separar o escopo dos pares, com custo adicional de chamadas e latência. Para a fonte indisponível, a tentativa extra mantém a limitação visível. O JSON da comparação registra latência, referências, resposta e cada tentativa. As medições locais dependem do ambiente.
+
 ---
 
 ## Artefatos de Entrega e Evidências
