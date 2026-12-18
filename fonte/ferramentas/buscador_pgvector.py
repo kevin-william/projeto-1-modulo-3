@@ -47,7 +47,7 @@ class BuscadorPgVector(BuscaVetorialComEscopo):
         *, cliente: httpx.Client | None = None,
     ) -> None:
         if not endereco or not chave or not acervo:
-            raise ValueError("Informe SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY e SUPABASE_ACERVO.")
+            raise ValueError("Informe SUPABASE_URL, SUPABASE_SECRET_KEY e SUPABASE_ACERVO.")
         self._endereco = endereco.rstrip("/") + "/rest/v1/rpc"
         self._cabecalhos = cabecalhos_supabase(chave)
         self._cliente = cliente or httpx.Client(timeout=15)

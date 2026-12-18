@@ -398,9 +398,10 @@ O filtro documental usa padrões explícitos. Paráfrases podem passar pelo filt
 ### Recuperação de bulas no Supabase
 
 1. Aplique a [migração PGVector](supabase/migrations/202612180001_bulas_pgvector.sql) no projeto Supabase. As tabelas e as funções ficam restritas ao `service_role`.
-2. Configure `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` no ambiente do servidor. A chave permanece no backend.
+2. Configure `SUPABASE_URL` com a URL HTTPS do projeto e `SUPABASE_SECRET_KEY` com uma chave secret `sb_secret_...`. O backend também lê `SUPABASE_SERVICE_ROLE_KEY` para projetos com a chave JWT legada. [Chaves da API Supabase](https://supabase.com/docs/guides/getting-started/api-keys)
 3. Importe um índice FAISS com manifesto válido usando `.\.venv\Scripts\python.exe -m scripts.importar_bulas_pgvector dados/indice_vetorial_amostra --modo amostra`. Para o acervo integral, informe seu diretório e `--modo integral`.
 4. Informe a versão de `SUPABASE_ACERVO` exibida pelo importador e selecione `BACKEND_DO_INDICE_VETORIAL=pgvector`. Mantenha `MODO_DO_INDICE_VETORIAL` igual ao modo do acervo importado.
+5. Execute `.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado`. O relatório em `saida/validacao_supabase_hospedado.json` registra a recuperação com proveniência e o caso sem correspondência.
 
 O acervo fica disponível após a confirmação da contagem importada. A identidade da versão deriva dos hashes dos vetores e metadados, e a reimportação usa a mesma chave por trecho. A consulta usa produto interno e reaproveita os filtros documentais e a proveniência da busca local. Para reproduzir offline, mantenha `BACKEND_DO_INDICE_VETORIAL=faiss`. [PGVector no Supabase](https://supabase.com/docs/guides/database/extensions/pgvector)
 

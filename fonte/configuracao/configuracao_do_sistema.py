@@ -151,7 +151,9 @@ def carregar_configuracao_do_sistema(
         ).lower(),
         supabase_url=ler_variavel_com_alternativas(mapa_de_ambiente, ("SUPABASE_URL",)),
         supabase_chave=converter_texto_para_segredo(
-            ler_variavel_com_alternativas(mapa_de_ambiente, ("SUPABASE_SERVICE_ROLE_KEY",))
+            ler_variavel_com_alternativas(
+                mapa_de_ambiente, ("SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY")
+            )
         ),
         supabase_acervo=ler_variavel_com_alternativas(mapa_de_ambiente, ("SUPABASE_ACERVO",)),
         caminho_do_indice_vetorial_amostra=Path(

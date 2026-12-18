@@ -63,7 +63,7 @@ def main() -> None:
     if not opcoes.apenas_validar:
         config = carregar_configuracao_do_sistema()
         if not config.supabase_url or config.supabase_chave is None:
-            parser.error("Configure SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY.")
+            parser.error("Configure SUPABASE_URL e SUPABASE_SECRET_KEY.")
         with httpx.Client(
             base_url=config.supabase_url, headers=cabecalhos_supabase(config.supabase_chave.get_secret_value()),
             timeout=30,
