@@ -1,0 +1,178 @@
+{
+  "revisao": "0d37a89a2c1623a512550dab33d1e2eda66f9e4c",
+  "arvore_de_codigo": "limpa antes da execução",
+  "python": "3.12.6",
+  "requirements_lock_sha256": "b264c16fba4b2ab411e0fe473035cb02f50fc13edb6ac5bf7fcb373fc6924654",
+  "configuracao": {
+    "modelo": "simulado",
+    "indice": "amostra",
+    "api_externa": "simulado",
+    "verificador": "simulado",
+    "tracing_remoto": false
+  },
+  "comandos": {
+    "testes": ".\\.venv\\Scripts\\python.exe -m pytest -q",
+    "avaliacao": ".\\.venv\\Scripts\\python.exe -m avaliacao.executar_avaliacao_langsmith --modo-local --caminho-saida saida/linha_de_base_langgraph.json"
+  },
+  "evidencias_locais": {
+    "relatorio_completo": "saida/linha_de_base_langgraph.json",
+    "comparacoes_futuras": "saida/avaliacao_multiagente/<revisao>/<modo>/"
+  },
+  "dataset": "1.0.0",
+  "testes": {
+    "aprovados": 368,
+    "excluidos": 5,
+    "marcador_excluido": "integracao_real"
+  },
+  "metricas": {
+    "total_de_casos": 6,
+    "media_trajetoria_de_ferramentas": 1.0,
+    "media_corretude_semantica": 0.9275,
+    "media_verificacao_factual": 1.0
+  },
+  "casos_executados": [
+    {
+      "id": "caso_01_faiss_etoricoxibe",
+      "ferramentas": [
+        "buscar_trechos_de_bulas"
+      ],
+      "referencias": [
+        "FAISS (amostra portatil) | 100290226_etoricoxibe_profissional.txt | medicamento=etoricoxibe | id_bula=100290226 | similaridade=0.546",
+        "FAISS (amostra portatil) | 100290226_etoricoxibe_profissional.txt | medicamento=etoricoxibe | id_bula=100290226 | similaridade=0.495",
+        "FAISS (amostra portatil) | 100290226_etoricoxibe_paciente.txt | medicamento=etoricoxibe | id_bula=100290226 | similaridade=0.420"
+      ],
+      "pontuacoes": {
+        "intermediate_step_correctness": 1.0,
+        "corretude_semantica": 0.9286,
+        "verificacao_factual": 1.0
+      }
+    },
+    {
+      "id": "caso_02_sql_varfarina_ibuprofeno",
+      "ferramentas": [
+        "consultar_dados_estruturados_de_medicamentos"
+      ],
+      "referencias": [
+        "SQLite (avaliacao_local.sqlite3) | consulta autorizada"
+      ],
+      "pontuacoes": {
+        "intermediate_step_correctness": 1.0,
+        "corretude_semantica": 1.0,
+        "verificacao_factual": 1.0
+      }
+    },
+    {
+      "id": "caso_03_openfda_varfarina",
+      "ferramentas": [
+        "consultar_bula_openfda"
+      ],
+      "referencias": [
+        "openFDA Drug Label (modo simulado offline) - Warfarin"
+      ],
+      "pontuacoes": {
+        "intermediate_step_correctness": 1.0,
+        "corretude_semantica": 1.0,
+        "verificacao_factual": 1.0
+      }
+    },
+    {
+      "id": "caso_04_multi_ferramenta_varfarina_ibuprofeno",
+      "ferramentas": [
+        "consultar_dados_estruturados_de_medicamentos",
+        "consultar_bula_openfda"
+      ],
+      "referencias": [
+        "SQLite (avaliacao_local.sqlite3) | consulta autorizada",
+        "openFDA Drug Label (modo simulado offline) - Warfarin"
+      ],
+      "pontuacoes": {
+        "intermediate_step_correctness": 1.0,
+        "corretude_semantica": 0.6364,
+        "verificacao_factual": 1.0
+      }
+    },
+    {
+      "id": "caso_05_verificacao_sustentada_clopidogrel_omeprazol",
+      "ferramentas": [
+        "consultar_dados_estruturados_de_medicamentos"
+      ],
+      "referencias": [
+        "SQLite (avaliacao_local.sqlite3) | consulta autorizada"
+      ],
+      "pontuacoes": {
+        "intermediate_step_correctness": 1.0,
+        "corretude_semantica": 1.0,
+        "verificacao_factual": 1.0
+      }
+    },
+    {
+      "id": "caso_06_verificacao_contradicao_varfarina",
+      "ferramentas": [
+        "consultar_dados_estruturados_de_medicamentos"
+      ],
+      "referencias": [
+        "SQLite (avaliacao_local.sqlite3) | consulta autorizada"
+      ],
+      "pontuacoes": {
+        "intermediate_step_correctness": 1.0,
+        "corretude_semantica": 1.0,
+        "verificacao_factual": 1.0
+      }
+    }
+  ],
+  "cenarios_fixados_para_comparacao": [
+    {
+      "id": "busca_simples",
+      "consulta": "Consulte a bula sobre interação de etoricoxibe com varfarina.",
+      "fontes_permitidas": [
+        "FAISS"
+      ],
+      "decisao_esperada": "Recuperar trecho da amostra com proveniência e indicar eventual limitação de cobertura."
+    },
+    {
+      "id": "varios_pares",
+      "consulta": "Consulte as bulas sobre interação de varfarina com ibuprofeno e de omeprazol com clopidogrel.",
+      "fontes_permitidas": [
+        "FAISS"
+      ],
+      "decisao_esperada": "Tratar os dois pares separadamente e identificar pares sem evidência."
+    },
+    {
+      "id": "fontes_conflitantes",
+      "consulta": "Consulte as fontes documentais sobre a interação de varfarina com ibuprofeno.",
+      "fontes_permitidas": [
+        "FAISS",
+        "openFDA"
+      ],
+      "decisao_esperada": "Com dublês com evidências contraditórias para a mesma afirmação, bloquear a confirmação e sinalizar o conflito."
+    },
+    {
+      "id": "sem_evidencia",
+      "consulta": "Consulte a bula sobre a interação entre medicamento sintético A e medicamento sintético B.",
+      "fontes_permitidas": [
+        "FAISS"
+      ],
+      "decisao_esperada": "Com amostra sem correspondência, informar ausência de evidência."
+    },
+    {
+      "id": "fonte_indisponivel",
+      "consulta": "Consulte exclusivamente na openFDA a bula de varfarina.",
+      "fontes_permitidas": [
+        "openFDA"
+      ],
+      "decisao_esperada": "Com indisponibilidade simulada da API, relatar falha de consulta."
+    }
+  ],
+  "experimentos_remotos_historicos": {
+    "README": {
+      "id": "agente-bulas-avaliacao-353d36e5",
+      "modelo": "simulado"
+    },
+    "exportacao_local": {
+      "identificador_do_experimento_langsmith": "agente-bulas-avaliacao-a1164fbb",
+      "modo_do_modelo": "opencode_go",
+      "modo_da_api_externa": "real",
+      "modo_de_verificacao_factual": "real"
+    }
+  }
+}
