@@ -1362,3 +1362,39 @@ def test_janelas_de_sentencas_no_verificador_nli() -> None:
     assert classe == ClassificacaoFactual.SUSTENTACAO
     assert confianca > 0.99
     assert len(janelas_recebidas) == 4
+
+
+@pytest.mark.unitario
+def test_remover_prefixo_atributivo_da_hipotese_preserva_negacao_e_texto_original() -> None:
+    from fonte.verificacao.verificador_factual import remover_prefixo_atributivo_da_hipotese
+
+    assert remover_prefixo_atributivo_da_hipotese(
+        "A bula recomenda evitar o uso concomitante de omeprazol com clopidogrel."
+    ) == "Evitar o uso concomitante de omeprazol com clopidogrel."
+    assert remover_prefixo_atributivo_da_hipotese(
+        "Segundo a bula, o uso concomitante aumenta o INR."
+    ) == "O uso concomitante aumenta o INR."
+    assert remover_prefixo_atributivo_da_hipotese(
+        "A bula do acervo informa que o etoricoxibe eleva o INR."
+    ) == "O etoricoxibe eleva o INR."
+    assert remover_prefixo_atributivo_da_hipotese(
+        "A bula não recomenda evitar o uso."
+    ) == "A bula não recomenda evitar o uso."
+    assert remover_prefixo_atributivo_da_hipotese(
+        "A bula não informa a posologia."
+    ) == "A bula não informa a posologia."
+
+    hipoteses_recebidas: list[str] = []
+
+    class EstrategiaEspia(InferenciaDeterministica):
+        def classificar(self, premissa, hipotese):
+            hipoteses_recebidas.append(hipotese)
+            return super().classificar(premissa, hipotese)
+
+    verificador = VerificadorFactualPorInferencia(EstrategiaEspia())
+    ev = evidencia("Evitar o uso concomitante de omeprazol com clopidogrel.")
+    frase_original = "A bula recomenda evitar o uso concomitante de omeprazol com clopidogrel."
+    resultado = verificador.verificar(frase_original, [ev])
+    assert resultado.aprovado
+    assert hipoteses_recebidas == ["Evitar o uso concomitante de omeprazol com clopidogrel."]
+    assert resultado.afirmacoes[0].afirmacao == frase_original

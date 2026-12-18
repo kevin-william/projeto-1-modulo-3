@@ -61,6 +61,34 @@ def _eh_linha_estrutural_nao_factual(texto: str) -> bool:
     ))
 
 
+_PREFIXOS_ATRIBUTIVOS_AFIRMATIVOS = (
+    re.compile(
+        r"^(?:segundo|conforme|de\s+acordo\s+com)\s+"
+        r"(?:a\s+bula(?:\s+do\s+acervo)?|as\s+bulas|o\s+acervo)\s*,\s*",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:a\s+bula(?:\s+do\s+acervo)?|as\s+bulas)\s+"
+        r"(?:recomenda|orienta|informa|indica|diz|aponta|menciona|descreve)\s+(?:que\s+)?",
+        re.IGNORECASE,
+    ),
+)
+
+
+def remover_prefixo_atributivo_da_hipotese(hipotese: str) -> str:
+    """Remove apenas prefixos afirmativos puramente atributivos para avaliação NLI."""
+    texto = hipotese.strip()
+    if not texto:
+        return texto
+    for padrao in _PREFIXOS_ATRIBUTIVOS_AFIRMATIVOS:
+        encontro = padrao.match(texto)
+        if encontro:
+            restante = texto[encontro.end():].strip()
+            if restante:
+                return restante[:1].upper() + restante[1:]
+    return texto
+
+
 def _gerar_janelas_de_sentencas(premissa: str, tamanho_janela: int = 3) -> list[str]:
     texto = " ".join(premissa.split())
     if not texto:
@@ -338,13 +366,14 @@ class VerificadorFactualPorInferencia:
         classificar_com_perfil = getattr(self.estrategia, "classificar_com_perfil", None)
         try:
             for afirmacao in afirmacoes:
+                hipotese_nli = remover_prefixo_atributivo_da_hipotese(afirmacao)
                 if identificador_do_perfil and callable(classificar_com_perfil):
                     resultados = [
-                        (e, *classificar_com_perfil(e.trecho_ou_dado, afirmacao, identificador_do_perfil))
+                        (e, *classificar_com_perfil(e.trecho_ou_dado, hipotese_nli, identificador_do_perfil))
                         for e in evidencias
                     ]
                 else:
-                    resultados = [(e, *self.estrategia.classificar(e.trecho_ou_dado, afirmacao)) for e in evidencias]
+                    resultados = [(e, *self.estrategia.classificar(e.trecho_ou_dado, hipotese_nli)) for e in evidencias]
                 relevantes = [(e, c, confianca) for e, c, confianca in resultados if confianca >= self.limiar and c != ClassificacaoFactual.NEUTRALIDADE]
                 contradicoes = [(e, c, v) for e, c, v in relevantes if c == ClassificacaoFactual.CONTRADICAO]
                 sustentacoes = [(e, c, v) for e, c, v in relevantes if c == ClassificacaoFactual.SUSTENTACAO]
