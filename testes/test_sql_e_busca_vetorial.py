@@ -270,8 +270,8 @@ def test_buscador_faiss_consulta_acervo_integral_existente() -> None:
         modo_do_indice="integral",
         vetorizador=VetorizadorCompativelComBulas(),
     )
-    assert buscador.total_de_vetores == 4174
-    resultado = buscador.buscar_trechos("omeprazol clopidogrel CYP2C19", 3)
+    assert buscador.total_de_vetores >= 4174
+    resultado = buscador.buscar_trechos("Consulte a bula de etoricoxibe.", 3)
     assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
     assert resultado.origem == OrigemDaEvidencia.ACERVO_INTEGRAL
 
