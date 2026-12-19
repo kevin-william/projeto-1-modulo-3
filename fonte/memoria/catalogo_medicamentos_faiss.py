@@ -271,6 +271,21 @@ def _atualizar_catalogo_atomicamente(
                     "SELECT DISTINCT nome_padronizado_do_medicamento FROM medicamentos_do_paciente;"
                 ).fetchall()
             }
+            for tabela_fk in (
+                "conciliacao_medicamentos_catalogo",
+                "historico_decisoes_conciliacao",
+            ):
+                existe_tabela = conexao.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?;",
+                    (tabela_fk,),
+                ).fetchone()
+                if existe_tabela:
+                    nomes_em_uso.update(
+                        str(linha[0])
+                        for linha in conexao.execute(
+                            f"SELECT DISTINCT nome_do_medicamento FROM {tabela_fk};"
+                        ).fetchall()
+                    )
             nomes_indice_set = set(nomes_do_indice)
             nomes_uniao = nomes_legados | nomes_indice_set | nomes_em_uso
             origem_faiss = f"faiss_{modo_do_indice}"
