@@ -32,12 +32,7 @@ from fonte.agente.orquestrador_de_conversa import (
     ErroDeContextoDePerfil,
     OrquestradorDeConversa,
 )
-from fonte.cache import (
-    RepositorioDeAnalisesVerificadasSqlite,
-    RepositorioDeCacheNliSqlite,
-)
-from fonte.cache.cache_analises_verificadas import VersoesDeProcessamento
-from fonte.cache.fluxo_documental_nivel_3 import FluxoDocumentalNivel3
+from fonte.cache import RepositorioDeCacheNliSqlite
 from fonte.configuracao.configuracao_do_sistema import (
     ConfiguracaoDoSistema,
     carregar_configuracao_do_sistema,
@@ -662,7 +657,6 @@ def extrair_segredos_da_configuracao(configuracao: ConfiguracaoDoSistema) -> tup
 def montar_contexto_da_interface(
     configuracao: ConfiguracaoDoSistema,
     *,
-    habilitar_piloto_nivel_3: bool = False,
     persistencia_local_do_grafo: bool = True,
 ) -> ContextoDaInterface:
     """Monta explicitamente todas as dependências do `OrquestradorDeConversa`."""
@@ -766,30 +760,6 @@ def montar_contexto_da_interface(
     modo_cache: str = (
         "real" if configuracao_efetiva.modo_de_execucao_do_modelo != "simulado" else "simulado"
     )
-    fluxo_documental = None
-    if habilitar_piloto_nivel_3 and isinstance(buscador_vetorial, BuscadorVetorialFaiss):
-        try:
-            config_documental = (
-                configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"})
-                if modo_cache == "simulado" else configuracao_efetiva
-            )
-            verificador_documental = construir_verificador_factual(config_documental)
-            fluxo_documental = FluxoDocumentalNivel3.para_bulas_faiss(
-                RepositorioDeAnalisesVerificadasSqlite(
-                    caminho_banco, limite_bytes=limite_bytes_cache, tempo_de_espera_sqlite=0.2,
-                ),
-                buscador_vetorial,
-                verificador_documental,
-                ValidadorDeCoerenciaLogica(),
-                VersoesDeProcessamento(
-                    modo_de_execucao=modo_cache,
-                    versao_do_verificador=f"nli-v1:limiar={config_documental.limiar_de_verificacao_factual}",
-                    modelo_utilizado=verificador_documental.estrategia.nome,
-                    revisao_do_modelo=verificador_documental.estrategia.revisao,
-                ),
-            )
-        except Exception as erro:
-            logging.getLogger(__name__).warning("Piloto do cache documental indisponível (%s).", type(erro).__name__)
     orquestrador = OrquestradorDeConversa(
         repositorio_de_sessoes=repositorio_de_sessoes,
         repositorio_de_memoria=repositorio_de_memoria,
@@ -799,7 +769,6 @@ def montar_contexto_da_interface(
         validador_de_coerencia=ValidadorDeCoerenciaObservavel(
             ValidadorDeCoerenciaLogica(), observador
         ),
-        fluxo_documental_nivel_3=fluxo_documental,
         rastreador_de_cache=rastreador_de_cache,
         modo_de_execucao=modo_cache,  # type: ignore[arg-type]
         repositorio_de_perfis=repositorio_de_perfis,

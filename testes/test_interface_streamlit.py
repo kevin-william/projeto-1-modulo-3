@@ -1211,7 +1211,6 @@ def test_interface_cadastra_envia_contexto_de_perfil_retoma_e_nao_vaza_na_inspec
     def fabrica_monitorada(_modo: str) -> ContextoDaInterface:
         contexto = montar_contexto_da_interface(configuracao)
         assert contexto.orquestrador.repositorio_de_perfis is not None
-        assert contexto.orquestrador.repositorio_de_analises is None
         agente_original = contexto.orquestrador.agente
 
         class _AgenteEspiao:
