@@ -46,6 +46,10 @@ def main() -> None:
         parser.error("Configure a URL HTTPS do Supabase e a SUPABASE_SECRET_KEY.")
     if not config.supabase_acervo:
         parser.error("Configure SUPABASE_ACERVO após publicar o índice.")
+    ambiente_cli = {**os.environ, "PYTHONUTF8": "1"}
+    workspace = os.getenv("LANGSMITH_WORKSPACE_ID")
+    if workspace and not ambiente_cli.get("LANGSMITH_TENANT_ID"):
+        ambiente_cli["LANGSMITH_TENANT_ID"] = workspace
     revisao = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=RAIZ).strip()
     variaveis = {
         "BACKEND_DO_INDICE_VETORIAL": "pgvector",
@@ -75,7 +79,7 @@ def main() -> None:
         subprocess.run(
             [str(cli), "deploy", "--remote", "--no-input", "--name", opcoes.nome],
             cwd=destino,
-            env={**os.environ, "PYTHONUTF8": "1"},
+            env=ambiente_cli,
             check=True,
         )
 
