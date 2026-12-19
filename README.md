@@ -1,95 +1,135 @@
 # Agente Cognitivo de Bulas Médicas e Interações Medicamentosas
 
-Assistente informativo de bulas médicas e interações medicamentosas construído com **LangChain** (`1.6.0`) e **LangGraph** (`1.3.3`), integrando chains estruturadas (`LCEL` e `@chain`), roteamento dinâmico, ferramentas determinísticas e semânticas, **openFDA Drug Label**, serviço interno HTTP em loopback, **Text-to-Query** somente leitura em SQLite, busca vetorial sobre índice **FAISS** existente com transformação Multi-Query, memória de curto e longo prazo (**CoALA**), verificação factual por inferência de linguagem natural (NLI com `mDeBERTa-v3-base-mnli-xnli`), validação de coerência lógica, interface **Streamlit** e avaliação sistemática de qualidade e trajetória no **LangSmith**.
+> **Da ideia à prática:** um assistente multiagente construído com **LangChain** (`1.6.0`) e **LangGraph** (`1.3.3`) que consulta bulas médicas, verifica cada afirmação antes de responder e pede aprovação humana quando há conflito entre fontes.
 
-> **Aviso informativo:** este projeto tem finalidade exclusivamente acadêmica e informativa. As respostas referenciam fontes consultadas e apresentam limitação explícita quando há evidência insuficiente, fonte indisponível ou conflito factual/lógico, não substituindo orientação médica ou farmacêutica.
+Em vez de depender de um único modelo respondendo "de cabeça", o sistema divide o trabalho entre papéis especializados com estado explícito: um **supervisor** coordena a conversa, um **Agent Router** escolhe a fonte certa (`FAISS` / `Supabase PGVector`, `SQLite` somente leitura ou `openFDA`), um **pesquisador** (via protocolo **A2A 1.0**) reúne as evidências, um **verificador NLI** (`mDeBERTa-v3-base-mnli-xnli`) checa se a resposta é sustentada pelos trechos, um **auditor** confere fidelidade às instruções do usuário e um **consenso ponderado** decide se o texto pode ser publicado ou se precisa de revisão humana.
 
-Use apenas perfis e dados sintéticos: a aplicação não tem controle de acesso para dados reais de saúde. A verificação é automática e não garante a segurança de um medicamento. No modo real, o contexto declarado do perfil é enviado ao provedor do modelo.
+> **Aviso importante (uso acadêmico):** este projeto tem finalidade exclusivamente educacional e informativa. Ele não substitui orientação médica ou farmacêutica e **não deve ser usado com dados reais de saúde** — utilize sempre perfis sintéticos (a aplicação não possui controle de acesso para prontuários reais). No modo real, o contexto declarado do perfil sintético é enviado ao provedor do modelo configurado.
 
-Para começar sem credenciais, siga a preparação abaixo e depois o [modo simulado](#bloco-1--como-rodar-para-testes-modo-simulado--offline). As instruções de execução real, os comandos de avaliação e a descrição da arquitetura estão nas seções seguintes. As pendências da identificação de medicamentos estão na [auditoria de conciliação](docs/planos/contexto-perfil-validacao-medicamentos/auditoria_entregas.md).
+## Por onde começar?
+
+- **Quero rodar o sistema completo com serviços reais (recomendado):** vá para [Configuração e Instalação](#configuração-e-instalação-dos-pré-requisitos-passo-a-passo) e em seguida siga o [BLOCO 2 — Modo Real](#bloco-2--como-rodar-de-verdade-modo-real--passo-a-passo-completo).
+- **Quero apenas testar rapidamente sem chaves de API:** siga a instalação e vá para o [BLOCO 1 — Modo Simulado / Offline](#bloco-1--como-rodar-para-testes-modo-simulado--offline).
+- **Quero reproduzir todos os testes manuais um a um:** consulte o [Roteiro de Reprodução Manual dos Testes](docs/roteiro_reproducao_testes.md).
+
+## Sumário
+
+1. [Configuração e Instalação dos Pré-requisitos](#configuração-e-instalação-dos-pré-requisitos-passo-a-passo)
+2. [BLOCO 1 — Como Rodar para Testes (Modo Simulado / Offline)](#bloco-1--como-rodar-para-testes-modo-simulado--offline)
+3. [BLOCO 2 — Como Rodar de Verdade (Modo Real / Passo a Passo Completo)](#bloco-2--como-rodar-de-verdade-modo-real--passo-a-passo-completo)
+4. [Visão Geral da Arquitetura](#visão-geral-da-arquitetura)
+5. [Mapa dos Cinco Cadernos](#mapa-dos-cinco-cadernos-competências-1-a-5)
+6. [Decisões Técnicas e Evidências da Rubrica](#verificação-factual-coerência-e-equivalência-moderna)
+7. [Artefatos de Entrega e Evidências](#artefatos-de-entrega-e-evidências)
+8. [Solução Rápida de Problemas](#solução-rápida-de-problemas)
 
 ---
 
-## Requisitos de Ambiente
+## Configuração e Instalação dos Pré-requisitos (Passo a Passo)
 
-- **Sistema operacional:** Windows (PowerShell, alvo principal do lock) ou Linux/macOS
-- **Python:** 3.12 (validado em Python 3.12.6)
-- **Dependências diretas:** fixadas em `requirements.txt`
-- **Lock reproduzível (Windows + Python 3.12):** `requirements.lock.txt` (inclui dependências transitivas e o índice oficial CPU do PyTorch para `torch==2.15.0+cpu`)
-- **Versões principais validadas:** `langchain==1.6.0`, `langchain-core==1.9.4`, `langchain-community==0.4.2`, `langgraph==1.3.3`, `langsmith==0.16.12`, `faiss-cpu==1.16.1`, `pydantic==2.14.4`, `httpx==0.29.0`, `streamlit==1.68.0`, `pytest==9.2.0`
+Este guia prepara o computador **uma única vez**. Depois disso, você poderá rodar tanto no modo real quanto no modo simulado sem repetir a instalação.
 
----
+### Passo 1 — Conferir o que você precisa ter instalado
 
-## Preparação Inicial do Ambiente (Comum aos Dois Modos)
+- **Sistema operacional:** Windows 10/11 (PowerShell — alvo principal do `requirements.lock.txt`) ou Linux/macOS
+- **Python:** versão `3.12` (validado em `3.12.6`)
+- **Git:** para clonar o repositório
+- **Espaço em disco:** cerca de **1,5 GB livres** (~600 MB extras quando você baixar o modelo NLI local `mDeBERTa`)
+- **Bibliotecas principais já fixadas:** `langchain==1.6.0`, `langchain-core==1.9.4`, `langchain-community==0.4.2`, `langgraph==1.3.3`, `langsmith==0.16.12`, `faiss-cpu==1.16.1`, `pydantic==2.14.4`, `httpx==0.29.0`, `streamlit==1.68.0`, `pytest==9.2.0`
 
-No Windows (PowerShell), execute o comando idempotente de preparação (cria ou reutiliza `.venv`, sincroniza dependências a partir de `requirements.lock.txt`, cria `.env` se ausente e inicializa o SQLite preservando dados já existentes):
+No PowerShell, confirme a versão do Python:
+
+```powershell
+python --version
+```
+
+> **O que você deve ver:** algo como `Python 3.12.x`. Se aparecer outra versão, instale o Python 3.12 antes de seguir.
+
+### Passo 2 — Clonar o repositório e entrar na pasta
+
+```powershell
+git clone <url-do-repositorio>
+cd projeto-2-modulo-3-pos
+```
+
+### Passo 3 — Criar o ambiente virtual e instalar as dependências
+
+Preparamos um script automático e idempotente (`scripts/preparar_ambiente.ps1`) que faz quatro coisas de uma vez: cria ou reutiliza a pasta `.venv`, instala todas as dependências nas versões exatas do projeto (incluindo PyTorch CPU), copia `.env.example` para `.env` se você ainda não tiver um, e inicializa o banco SQLite sem apagar dados existentes.
+
+**No Windows (PowerShell — recomendado):**
 
 ```powershell
 .\scripts\preparar_ambiente.ps1
 ```
 
-Para revalidar `.venv`, `.env` e o banco SQLite sem reinstalar pacotes:
+> **Dica:** se quiser apenas revalidar `.venv`, `.env` e SQLite sem reinstalar pacotes, rode:
+> ```powershell
+> .\scripts\preparar_ambiente.ps1 --pular-instalacao
+> ```
 
-```powershell
-.\scripts\preparar_ambiente.ps1 --pular-instalacao
-```
-
-Em Linux/macOS (ou fora do lock de Windows/Python 3.12), use `requirements.txt` via `--sem-lock`:
+**No Linux / macOS:**
 
 ```bash
 python3.12 scripts/preparar_ambiente.py --sem-lock
 ```
 
-### Atualização do arquivo de lock (`requirements.lock.txt`)
+> **O que você deve ver ao final:** a pasta `.venv` criada, o arquivo `.env` disponível na raiz e o banco `dados\banco_medicamentos.sqlite3` pronto.
 
-Após alterar versões em `requirements.txt` em um ambiente Windows + Python 3.12 limpo e validado pela suíte de testes, regenere o lock mantendo a diretiva `--extra-index-url https://download.pytorch.org/whl/cpu` no cabeçalho:
+### Passo 4 — Preparar e validar os recursos locais
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-# Atualize requirements.lock.txt preservando o cabecalho com --extra-index-url
-```
-
-*(O preparo de ambiente acima não baixa nem configura o modelo NLI local; para preparar e validar os recursos locais selecionados no `.env`, execute o passo abaixo.)*
-
-### Preparação e validação dos recursos locais
-
-Antes de executar a aplicação (especialmente no modo real), valide o banco SQLite, o índice FAISS e prepare previamente o modelo NLI no cache configurado (`DIRETORIO_DE_CACHE_DE_MODELOS`, padrão `saida/cache_huggingface`):
+Antes de abrir a interface, este passo verifica a integridade do banco SQLite, valida o índice FAISS configurado no `.env`, sincroniza o catálogo de seleção de medicamentos e — quando `MODO_DE_VERIFICACAO_FACTUAL=real` — baixa e valida o modelo NLI local (`mDeBERTa-v3-base-mnli-xnli`) dentro de `saida/cache_huggingface`.
 
 ```powershell
-# Preparar recursos conforme o .env (baixa e valida o modelo NLI quando MODO_DE_VERIFICACAO_FACTUAL=real)
+# Prepara tudo conforme o seu .env (baixa o modelo NLI na primeira vez no modo real)
 .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py
 
-# Validar estritamente offline (sem downloads)
+# Para apenas conferir depois, estritamente offline (sem downloads)
 .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --apenas-validar
 ```
 
-- **Espaço aproximado necessário:** ~560 MB para os pesos e tokenizador de `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (revisão fixada `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c`).
-- **Sem download automático na execução normal:** em tempo de execução (`MODO_DE_VERIFICACAO_FACTUAL=real`), `InferenciaPorModelo` carrega apenas arquivos locais (`local_files_only=True`). Se o modelo ou revisão não estiverem no cache configurado, a aplicação falha explicitamente com erro de preparação local (diferenciado de falhas de API remota) e orienta reexecutar `scripts/preparar_recursos_locais.py`.
-- **Atualização de modelo/revisão:** altere `MODELO_DE_INFERENCIA_NATURAL` ou `REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL` no `.env` e execute novamente `scripts/preparar_recursos_locais.py`.
-- **Índice FAISS integral:** não possui origem de download automático; quando `MODO_DO_INDICE_VETORIAL=integral`, o script valida a existência e integridade de `piloto_jev.faiss` e `piloto_jev_chunks.json` no caminho configurado em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` e sincroniza o catálogo de seleção de medicamentos no banco SQLite configurado. Caso ausente, informe o caminho correto ou utilize `MODO_DO_INDICE_VETORIAL=amostra`.
-- **Catálogo de seleção de medicamentos para perfis (FAISS + legado SQLite):** `scripts/preparar_recursos_locais.py` (e a inicialização da barra lateral no Streamlit, sem reprocessar o JSON quando o manifesto validado não muda) sincroniza os valores válidos de `medicamento_normalizado` do índice configurado (`amostra` ou `integral`) na tabela `catalogo_de_medicamentos_para_perfis`, fazendo a união com os 10 medicamentos legados e preservando nomes já vinculados a perfis existentes. A tabela clínica `medicamentos` não recebe atributos clínicos fabricados e continua sendo usada exclusivamente pelas consultas SQL estruturadas. Em modo `amostra`, apenas os nomes presentes em `amostra_bulas_chunks.json` (somados aos legados) ficam disponíveis; em modo `integral`, são importados os nomes distintos do acervo configurado (podendo incluir nomes comerciais e variantes, sem validação clínica). Se o artefato estiver ausente ou o manifesto for inválido, o catálogo anterior íntegro (ou o legado) é preservado com aviso explícito na interface.
-- **Conciliação offline de nomes com snapshot oficial da Anvisa:** a conciliação de nomes do catálogo de seleção com registros regulatórios ocorre exclusivamente de forma **offline** a partir de snapshot CSV autorizado (`DADOS_ABERTOS_MEDICAMENTOS.csv`), sem chamadas de rede em execução normal:
+> **Por que esse passo importa?** Durante o uso normal do modo real, o sistema bloqueia downloads automáticos (`local_files_only=True`) para evitar surpresas em tempo de execução. Se o modelo ainda não estiver em cache, ele avisa de forma clara e pede para você rodar o comando acima.
+
+- **Se você só tem a amostra portátil:** mantenha `MODO_DO_INDICE_VETORIAL=amostra` (já vem no repositório) e, para validar sem NLI, use `--modo-verificacao simulado --modo-indice amostra`.
+- **Se você tem o índice FAISS integral:** aponte a pasta em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` no `.env` e defina `MODO_DO_INDICE_VETORIAL=integral`.
+- **Catálogo de medicamentos:** o script atualiza automaticamente a tabela `catalogo_de_medicamentos_para_perfis`, preservando os medicamentos legados e qualquer item já vinculado a perfis ou conciliações.
+
+### Passo 5 — Instalar recursos opcionais (se for usar)
+
+Você só precisa destes dois comandos se quiser subir o **Agent Server (`langgraph dev`)** ou reproduzir a **comparação LangGraph vs. Google ADK**:
+
+```powershell
+# Para subir o Agent Server local (`langgraph dev`)
+.\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"
+
+# Para reproduzir a comparação LangGraph vs. Google ADK (isolado em pasta própria)
+.\.venv\Scripts\python.exe -m pip install --target saida/ambiente_adk google-adk==2.17.1
+```
+
+### Passo 6 — Opcionais avançados (manutenção do lock e conciliação Anvisa)
+
+<details>
+<summary>Clique para expandir instruções opcionais de manutenção</summary>
+
+- **Atualizar `requirements.lock.txt`:** após alterar versões em `requirements.txt` em Windows + Python 3.12 validado pela suíte, rode `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` e regenere o lock preservando `--extra-index-url https://download.pytorch.org/whl/cpu` no cabeçalho.
+- **Conciliação offline com snapshot CSV da Anvisa:**
   ```powershell
   .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py `
       --snapshot-anvisa caminho/para/DADOS_ABERTOS_MEDICAMENTOS.csv `
       --sha256-snapshot-anvisa <sha256_esperado> `
       --versao-snapshot-anvisa 2026-12-11
   ```
-  A importação valida as colunas obrigatórias e calcula o SHA-256 dos bytes importados. Quando informado, o valor esperado é comparado ao hash calculado. A comprovação da origem depende da procedência do arquivo. Quando duas linhas da mesma chave divergem apenas entre `Ativo` e `Inativo`, a importação preserva as duas situações como evidência e classifica o vínculo como ambíguo. A identificação exige esclarecimento da fonte. Outras divergências na mesma chave interrompem a importação. A preparação calcula um resultado para cada item do catálogo enquanto o aplicativo continua consultando a versão ativa. O SQLite publica o novo snapshot e todos os resultados em uma única transação, após verificar a cobertura do catálogo. Uma interrupção preserva a publicação anterior.
+  A identificação automática exige `NUMERO_REGISTRO_PRODUTO` ativo e único; divergências entre `Ativo` e `Inativo` são marcadas como `ambiguo` e a promoção para a tabela clínica `medicamentos` permanece bloqueada sem revisão humana qualificada.
 
-  Cada item é publicado como `identificado`, `pendente`, `ambiguo` ou `sem_correspondencia`. A identificação automática exige um identificador regulatório verificável e único (`NUMERO_REGISTRO_PRODUTO` ativo). A revisão humana dos candidatos pode continuar após a publicação. Na troca de versão, as identificações anteriores são registradas como `desatualizado` no histórico e recebem um resultado para o novo snapshot. A leitura do perfil e do catálogo também considera o vencimento informado no registro. O seletor, o perfil e o contexto enviado ao agente exibem o estado de identificação regulatória, a fonte e a data. A avaliação de ingredientes e interações exige evidência clínica, inclusive para itens identificados. A promoção para a tabela clínica `medicamentos` permanece bloqueada enquanto faltarem atributos obrigatórios (`via_de_administracao`, `referencia_da_bula`) e revisão humana qualificada.
-- **Solução de problemas:**
-  - *Erro de preparação local (`ErroDePreparacaoLocalDoModelo`)*: execute `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py` com acesso à rede e confira `DIRETORIO_DE_CACHE_DE_MODELOS`.
-  - *Falha de API remota (OpenCode Go / openFDA / LangSmith)*: verifique conectividade e credenciais no `.env` (nunca registradas em logs).
+</details>
 
 ---
 
 ## BLOCO 1 — Como Rodar para Testes (Modo Simulado / Offline)
 
 > **[MODO DE TESTES / SIMULADO — OFFLINE]**
-> Use este bloco para validar o projeto, rodar a suíte automatizada e testar a interface **sem chaves de API, sem custo e sem acesso à internet**. O sistema usa o modelo simulado determinístico, a amostra portátil FAISS (`dados/indice_vetorial_amostra/`), clientes simulados de API e verificador factual determinístico.
+> Use este bloco para validar o projeto, rodar a suíte automatizada, testar o Agent Server e navegar na interface Streamlit **sem chaves de API, sem custo e sem acesso à internet**.
 
-### 1.1 Configuração do `.env` para testes offline
+### 1.1 Configurar o `.env` para testes offline
 
 Mantenha os valores padrão copiados de `.env.example`:
 
@@ -98,46 +138,91 @@ MODO_DE_EXECUCAO_DO_MODELO=simulado
 MODO_DO_INDICE_VETORIAL=amostra
 MODO_DA_API_EXTERNA=simulado
 MODO_DE_VERIFICACAO_FACTUAL=simulado
+BACKEND_DO_INDICE_VETORIAL=faiss
 LANGSMITH_TRACING=false
 ```
 
-### 1.2 Executar a suíte local de testes automatizados
+*(Alternativamente, você pode sobrescrever temporariamente essas variáveis no próprio terminal PowerShell antes de subir os comandos abaixo.)*
+
+### 1.2 Executar a suíte automatizada (`pytest`)
 
 Por padrão (`pytest.ini`), testes marcados como `integracao_real` são excluídos automaticamente:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-### 1.3 Executar a avaliação sistemática offline
-
-Gera o relatório estruturado em `saida/relatorio_avaliacao_langsmith.json` com juiz semântico determinístico (`deterministico_simulado`):
+### 1.3 Subir a interface web Streamlit
 
 ```powershell
+$env:MODO_DE_EXECUCAO_DO_MODELO='simulado'
+$env:MODO_DE_VERIFICACAO_FACTUAL='simulado'
+$env:MODO_DA_API_EXTERNA='simulado'
+$env:MODO_DO_INDICE_VETORIAL='amostra'
+$env:BACKEND_DO_INDICE_VETORIAL='faiss'
+$env:LANGSMITH_TRACING='false'
+.\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py --server.port 8501
+```
+
+Abra **`http://localhost:8501`** no navegador. Fluxos rápidos para testar:
+- **Consulta documental (FAISS):** *"Consulte a bula de etoricoxibe."*
+- **Atalho cadastral do perfil:** *"quais são meus medicamentos cadastrados?"*
+- **Memória de longo prazo (CoALA):** *"Tenho alergia a dipirona."* → confira a barra lateral e troque o perfil para verificar o isolamento.
+- **Checkpoint humano (`interrupt` / `authorize` / `resume`):** marque **Revisar antes de publicar**, envie *"Consulte a bula de etoricoxibe."*, preencha revisor/justificativa e teste **Aprovar**, **Rejeitar** ou **Reverificar e publicar edição**.
+- **Inspeção:** expanda **Inspeção de ferramentas, fontes e verificação** abaixo de cada resposta.
+
+Para parar o servidor, pressione `Ctrl+C` no terminal.
+
+### 1.4 Subir e validar o Agent Server local (`langgraph dev`)
+
+Em **um terminal PowerShell (Terminal 1)**:
+
+```powershell
+$env:LANGSMITH_TRACING='false'
+$env:MODO_DE_EXECUCAO_DO_MODELO='simulado'
+$env:MODO_DE_VERIFICACAO_FACTUAL='simulado'
+$env:MODO_DA_API_EXTERNA='simulado'
+$env:MODO_DO_INDICE_VETORIAL='amostra'
+$env:BACKEND_DO_INDICE_VETORIAL='faiss'
+.\scripts\iniciar_agent_server_local.ps1 -Porta 2024
+```
+
+Em **outro terminal PowerShell (Terminal 2)**, valide `threads`, `runs`, delegação A2A e pausa/retomada de revisão:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.validar_agent_server --url http://127.0.0.1:2024
+```
+
+### 1.5 Executar os scripts de avaliação e comparação multiagente
+
+```powershell
+# 1. Comparação ReAct vs. Plan-and-Execute
+.\.venv\Scripts\python.exe -m avaliacao.comparar_arquiteturas_de_raciocinio
+
+# 2. Demonstração de coordenação A2A (caso sustentado vs. contraditório)
+.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao
+
+# 3. Avaliação multiagente em 3 granularidades (resposta, passo, trajetória)
+.\.venv\Scripts\python.exe -m avaliacao.avaliar_multiagente
+
+# 4. Linha de base offline (gera saida/relatorio_avaliacao_langsmith.json)
 .\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith --modo-local
+
+# 5. Comparação LangGraph vs. Google ADK (requer saida/ambiente_adk)
+$env:PYTHONPATH=(Resolve-Path saida/ambiente_adk).Path
+.\.venv\Scripts\python.exe -m avaliacao.comparar_agenttool_adk
+Remove-Item Env:PYTHONPATH
 ```
 
-### 1.4 Subir a interface Streamlit em modo simulado
+### 1.6 Notas sobre perfis, histórico e busca
 
-```powershell
-.\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
-```
+- Após alterar o `.env`, reinicie o Streamlit para carregar a nova configuração (variáveis de ambiente já definidas no processo têm precedência sobre o `.env`).
+- Cada combinação de perfil, sessão e modo tem seu próprio histórico e painel de inspeção; fatos declarados ficam vinculados ao perfil.
+- Na barra lateral, é possível selecionar qualquer perfil ou abrir **Novo usuário / perfil** para cadastrar perfis sintéticos com alergias, condições e múltiplos medicamentos selecionados do catálogo (`catalogo_de_medicamentos_para_perfis`).
+- Todos os perfis têm finalidade exclusivamente sintética e acadêmica; não utilize dados reais de saúde.
+- Na busca de bulas, o FAISS prioriza o nome completo normalizado e, quando necessário, aceita a substância-base sem formas salinas conhecidas. Cada referência informa o arquivo e, quando disponível, o `id_bula`.
 
-No navegador (`http://localhost:8501`), o modo do modelo é definido por `MODO_DE_EXECUCAO_DO_MODELO=simulado` no `.env`.
-
-Para consultar o próprio cadastro, pergunte, por exemplo, **“quais são meus medicamentos cadastrados?”**. A listagem é montada diretamente a partir do perfil sintético ativo, com as posologias informadas, e não representa uma avaliação clínica. Se nenhum medicamento estiver cadastrado, a resposta informa que não há declaração. Perguntas sobre interação, segurança ou outras questões clínicas seguem o fluxo de consulta às fontes e verificação; uma pergunta mista não usa o atalho cadastral.
-
-No modo de verificação real, uma revisão fixa do modelo já existente no cache configurado pode ser lida no formato direto ou no subdiretório `hub` do Hugging Face. A execução normal continua sem baixar o modelo. Se a verificação estiver indisponível, confira os recursos locais com o fluxo de preparação acima; isso não significa ausência de risco nem confirmação clínica.
-
-Na busca de bulas por medicamento, o FAISS prioriza o nome completo normalizado e, quando necessário, aceita a mesma substância-base ao remover formas salinas conhecidas. A busca trata associações e nomes de composição incerta pelo nome completo e evita inferir equivalência entre marca e princípio ativo. Bulas diferentes do mesmo nome podem contribuir com trechos. Cada referência informa o arquivo e, quando disponível, o `id_bula`. Perguntas gerais reconhecidas continuam podendo buscar no acervo sem escolher um produto. Se o FAISS indicar ausência, uma fonte consultada na mesma rodada pode fornecer evidência para o produto solicitado. A openFDA usa a tradução para inglês quando disponível e registra o termo consultado e os nomes devolvidos nos metadados.
-
-Após alterar o `.env`, reinicie o Streamlit para carregar a configuração e recriar os contextos. Variáveis já definidas no ambiente do processo têm precedência sobre o arquivo `.env`.
-
-Cada combinação de perfil, sessão e modo tem seu próprio histórico e painel de inspeção. Os fatos declarados continuam vinculados ao perfil. As sessões antigas gravadas antes da separação ficam preservadas no SQLite e deixam de aparecer no histórico por modo.
-
-Na barra lateral, é possível selecionar qualquer perfil persistido no SQLite (exibido apenas pelo nome, sem expor dados clínicos) ou abrir o expansor **Novo usuário / perfil** para cadastrar novos perfis sintéticos com alergias e condições opcionais e uma lista opcional de múltiplos medicamentos contínuos (cada um com posologia própria opcional). Os medicamentos contínuos são selecionados exclusivamente do catálogo de seleção sincronizado no SQLite (`catalogo_de_medicamentos_para_perfis`, composto pela união dos nomes válidos extraídos do índice FAISS configurado com o catálogo legado), garantindo integridade referencial, busca por digitação no seletor e impedindo duplicatas no mesmo perfil. Caso a sincronização com o índice FAISS falhe (manifesto ausente/inválido ou arquivo indisponível), a barra lateral exibe aviso explícito e mantém utilizável a última versão sincronizada ou o catálogo legado. Os dados declarados do perfil sintético ativo (alergias, condições, medicamentos e posologias) são lidos em cada novo turno e enviados ao agente como contexto estruturado e delimitado (dados declarados não confiáveis, e não evidência clínica). Campos vazios ou textos padrão legados indicam ausência de informação (desconhecimento, não ausência clínica); conflitos entre o cadastro e declarações recentes no chat devem ser explicitados com pedido de esclarecimento; caso o perfil não exista ou a leitura falhe, o turno novo é interrompido sem responder como se o perfil estivesse vazio. No modo real (`MODO_DE_EXECUCAO_DO_MODELO=opencode_go`), esse bloco de contexto declarado do perfil sintético compõe o payload de mensagens enviado ao provedor do modelo, mantendo o cache compartilhado de nível 3 desativado e sem vazar os campos do perfil para logs, eventos de progresso, inspeções ou nomes de sessão. Todos os perfis têm finalidade exclusivamente sintética e acadêmica; a aplicação não possui controle de acesso e não deve ser utilizada com dados reais de saúde.
-
-### 1.5 Executar os cinco cadernos em modo simulado
+### 1.7 Executar os cinco cadernos em modo simulado
 
 ```powershell
 foreach ($nb in @(
@@ -153,22 +238,26 @@ foreach ($nb in @(
 
 ---
 
-## BLOCO 2 — Como Rodar de Verdade (Modo Real / Demonstração ao Vivo)
+## BLOCO 2 — Como Rodar de Verdade (Modo Real / Passo a Passo Completo)
 
 > **[MODO REAL — EXECUÇÃO AO VIVO COM SERVIÇOS REAIS]**
-> Use este bloco para executar o agente com o **modelo real (OpenCode Go)**, consultas ao vivo na **API pública openFDA Drug Label**, **verificação factual real com `mDeBERTa-v3-base-mnli-xnli`**, **índice FAISS integral (4.174 trechos)** e **rastreamento/experimentos no LangSmith**. O sistema **nunca faz fallback silencioso** para o modo simulado: se faltar chave de API ou arquivo do índice, ele falha com mensagem orientativa explícita.
+> Use este bloco para executar a plataforma completa com **LLM real (OpenCode Go)**, **openFDA Drug Label ao vivo**, **verificação factual real com `mDeBERTa-v3-base-mnli-xnli`**, **busca vetorial no Supabase PGVector hospedado** (ou FAISS integral local de 25.924 trechos) e **observabilidade no LangSmith**. O sistema **nunca faz fallback silencioso** para o modo simulado: se faltar chave, cache ou índice, ele falha com mensagem explícita.
 
-### 2.1 Pré-requisitos do Modo Real
+### Passo 2.1 — Conferir suas chaves e recursos antes de começar
 
-1. **Chave de API do OpenCode Go (`OPENCODE_GO_API_KEY`):** necessária para o modelo real (`MODO_DE_EXECUCAO_DO_MODELO=opencode_go`) e para o juiz *LLM-as-a-judge* real.
-2. **Acesso à internet:** necessário para chamadas ao vivo à API pública **openFDA Drug Label** (`https://api.fda.gov/drug/label.json`), para o **OpenCode Go**, para o **LangSmith** e para o primeiro download dos pesos do modelo NLI (`MoritzLaurer/mDeBERTa-v3-base-mnli-xnli`).
-3. **Cache do modelo NLI (Hugging Face):** antes da primeira execução com `MODO_DE_VERIFICACAO_FACTUAL=real`, execute `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py` para baixar previamente os pesos do `mDeBERTa` (~560 MB) em `DIRETORIO_DE_CACHE_DE_MODELOS` (padrão `saida/cache_huggingface`) e validar o carregamento offline. Durante a execução normal, downloads automáticos ficam bloqueados.
-4. **Índice FAISS integral (opcional):** caso possua o índice completo (`piloto_jev.faiss` + `piloto_jev_chunks.json`, 4.174 trechos), informe o diretório em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` e use `MODO_DO_INDICE_VETORIAL=integral`. Se não possuir o acervo integral nesta máquina, mantenha `MODO_DO_INDICE_VETORIAL=amostra` (amostra portátil incluída no repositório).
-5. **Chave e workspace do LangSmith:** `LANGSMITH_API_KEY` precisa ter permissão de leitura e criação de datasets e experimentos. Se a API exigir a seleção explícita do workspace, informe seu ID em `LANGSMITH_WORKSPACE_ID`.
+Para rodar a experiência completa (sem nada simulado), separe estes itens:
 
-### 2.2 Configurar o arquivo `.env` para o Modo Real
+| Item | Obrigatório? | Para que serve |
+|---|---|---|
+| `OPENCODE_GO_API_KEY` | **Sim** | Autentica as chamadas reais de LLM e *tool calling* (OpenCode Go). |
+| Acesso à internet | **Sim** | Conecta com OpenCode Go, openFDA, Supabase, LangSmith e baixa o `mDeBERTa` na 1ª vez. |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_ACERVO` | Se usar `pgvector` | Conecta ao acervo de bulas hospedado no Supabase PGVector (25.924 trechos). |
+| `CAMINHO_DO_INDICE_FAISS_INTEGRAL` | Se usar `faiss` | Aponta para a pasta local com `piloto_jev.faiss` + `piloto_jev_chunks.json`. |
+| `LANGSMITH_API_KEY` (+ `LANGSMITH_WORKSPACE_ID` opcional) | Para *tracing* e avaliação | Registra execuções, datasets e experimentos no LangSmith. |
 
-Edite o `.env` na raiz do projeto (nunca versione o `.env` no Git):
+### Passo 2.2 — Configurar o arquivo `.env` para o Modo Real
+
+Abra o `.env` na raiz do projeto (nunca versione o `.env` no Git) e preencha:
 
 ```env
 # 1. Modelo de Linguagem Real (OpenCode Go)
@@ -178,25 +267,31 @@ OPENCODE_GO_MODEL=minimax-m3
 OPENCODE_GO_PROTOCOL=anthropic
 OPENCODE_GO_BASE_URL=https://opencode.ai/inference/go/anthropic/v1
 
-# 2. Banco SQLite e Indice Vetorial FAISS
+# 2. Banco SQLite e Vector Store (pgvector hospedado OU faiss local)
 CAMINHO_DO_BANCO_SQLITE=dados/banco_medicamentos.sqlite3
-# Use "integral" se tiver o indice completo em CAMINHO_DO_INDICE_FAISS_INTEGRAL; caso contrario, use "amostra"
 MODO_DO_INDICE_VETORIAL=integral
+BACKEND_DO_INDICE_VETORIAL=pgvector
 CAMINHO_DO_INDICE_FAISS_AMOSTRA=dados/indice_vetorial_amostra
 CAMINHO_DO_INDICE_FAISS_INTEGRAL=C:/caminho/para/diretorio_do_indice_integral
 
-# 3. API Externa openFDA Drug Label ao vivo
+# 3. Supabase PGVector (necessario quando BACKEND_DO_INDICE_VETORIAL=pgvector)
+SUPABASE_URL=https://<seu-projeto>.supabase.co
+SUPABASE_SECRET_KEY=sb_secret_sua_chave_aqui
+SUPABASE_ACERVO=integral-<hash-retornado-pelo-importador>
+
+# 4. API Externa openFDA Drug Label ao vivo
 MODO_DA_API_EXTERNA=real
 URL_BASE_OPENFDA=https://api.fda.gov/drug/label.json
 PORTA_DO_SERVICO_INTERNO=0
 
-# 4. Verificacao Factual Real (mDeBERTa NLI local)
+# 5. Verificacao Factual Real (mDeBERTa NLI local)
 MODO_DE_VERIFICACAO_FACTUAL=real
 MODELO_DE_INFERENCIA_NATURAL=MoritzLaurer/mDeBERTa-v3-base-mnli-xnli
 REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL=8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c
+DIRETORIO_DE_CACHE_DE_MODELOS=saida/cache_huggingface
 LIMIAR_DE_VERIFICACAO_FACTUAL=0.75
 
-# 5. Rastreamento e Avaliacao Remota no LangSmith
+# 6. Rastreamento e Avaliacao no LangSmith
 LANGSMITH_TRACING=true
 LANGSMITH_ENDPOINT=https://api.smith.langchain.com
 LANGSMITH_API_KEY=sua_chave_langsmith_aqui
@@ -204,104 +299,159 @@ LANGSMITH_WORKSPACE_ID=
 LANGSMITH_PROJECT=agente-bulas-interacoes
 ```
 
-#### Resumo das variáveis críticas do Modo Real
-
 | Variável | Valor no Modo Real | Efeito no sistema |
 |---|---|---|
 | `MODO_DE_EXECUCAO_DO_MODELO` | `opencode_go` | Usa `AdaptadorChatOpenCodeGo` com chamadas reais de LLM e *tool calling*. |
-| `OPENCODE_GO_API_KEY` | `<sua chave>` | Autentica no endpoint do OpenCode Go (falha explicitamente se vazia). |
-| `OPENCODE_GO_PROTOCOL` | `anthropic` ou `openai` | Define o protocolo HTTP usado pelo adaptador. |
-| `MODO_DA_API_EXTERNA` | `real` | Consulta o endpoint público `https://api.fda.gov/drug/label.json` em tempo real. |
-| `MODO_DO_INDICE_VETORIAL` | `integral` (ou `amostra`) | Seleciona entre o acervo integral (4.174 trechos) e a amostra portátil. |
-| `MODO_DE_VERIFICACAO_FACTUAL` | `real` | Carrega `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (rev `8adb042d`) para NLI real. |
-| `LANGSMITH_API_KEY` | `<sua chave>` | Permite rastreamento e publicação de datasets/experimentos no LangSmith. |
+| `BACKEND_DO_INDICE_VETORIAL` | `pgvector` ou `faiss` | Seleciona entre Supabase PGVector hospedado e índice FAISS local. |
+| `MODO_DO_INDICE_VETORIAL` | `integral` (ou `amostra`) | Seleciona entre o acervo integral (25.924 trechos) e a amostra portátil. |
+| `MODO_DA_API_EXTERNA` | `real` | Consulta `https://api.fda.gov/drug/label.json` em tempo real. |
+| `MODO_DE_VERIFICACAO_FACTUAL` | `real` | Carrega `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (rev `8adb042d`) localmente. |
+| `LANGSMITH_TRACING` | `true` | Envia traces do grafo, ferramentas e subgrafos ao LangSmith. |
 
-### 2.3 Rodar a interface Streamlit no Modo Real (passo a passo)
+### Passo 2.3 — Preparar o cache NLI e validar recursos antes de subir
 
-1. No PowerShell, defina o diretório de cache do Hugging Face (para reaproveitar os pesos locais do `mDeBERTa`) e inicie o Streamlit:
+Execute **uma vez** (ou sempre que alterar modelo/índice/acervo):
+
+```powershell
+# 1. Baixa/valida o modelo mDeBERTa (~560 MB), valida o SQLite e sincroniza o catalogo do FAISS
+.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py
+
+# 2. (Se usar BACKEND_DO_INDICE_VETORIAL=pgvector) Valida acesso e proveniencia no Supabase hospedado
+.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado
+```
+
+> **Resultado esperado:** mensagens `[OK]` para SQLite, índice FAISS, catálogo e `mDeBERTa`; no passo 2, `Escopo e proveniência validados.`
+
+### Passo 2.4 — Abrir a interface web Streamlit e fazer sua primeira conversa real
+
+1. Inicie o Streamlit apontando o cache local do Hugging Face:
    ```powershell
    $env:HF_HOME="saida/cache_huggingface"
-   .\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py
+   .\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py --server.port 8501
    ```
-2. Abra o endereço exibido no terminal (normalmente `http://localhost:8501`).
-3. O modo do modelo é definido por `MODO_DE_EXECUCAO_DO_MODELO=opencode_go` no `.env`; o modo ativo é exibido na interface.
-4. Escolha um perfil sintético persistido (como **Ana Sintética** ou **Carlos Sintético**) ou cadastre um novo perfil sintético no expansor **Novo usuário / perfil** (com alergias/condições opcionais e múltiplos medicamentos selecionados do catálogo, cada um com posologia própria) e envie perguntas no chat. Exemplos para testar todas as fontes ao vivo:
-   - **SQLite (Text-to-Query):** *"Consulte na tabela do banco a interação registrada entre varfarina e ibuprofeno."*
-   - **openFDA ao vivo:** *"Verifique na openFDA as advertências de sangramento da varfarina."*
-   - **FAISS (bulas):** *"O que diz a bula sobre interação de etoricoxibe com varfarina?"*
-   - **Memória CoALA:** *"Tenho alergia a dipirona."* → observe a seção **Memórias de longo prazo** na barra lateral e depois troque o perfil para confirmar o isolamento.
-5. Expanda **"Inspeção de ferramentas, fontes e verificação"** abaixo de cada resposta para ver as ferramentas acionadas, os estados, as origens e o resultado da verificação. Argumentos e retornos brutos ficam ocultos para reduzir a exposição de dados declarados; as referências e os trechos documentais permanecem acessíveis.
+2. Abra **`http://localhost:8501`** no navegador.
+3. Olhe a barra lateral esquerda e confirme: **`Modo ativo: opencode_go`**.
+4. Escolha um perfil sintético (**Ana Sintética** ou **Carlos Sintético**) — ou clique em **Novo usuário / perfil** para criar um do zero (sempre com dados sintéticos).
+5. Experimente estas perguntas em sequência para ver cada camada trabalhando ao vivo:
+   1. **Busca vetorial (Supabase PGVector ou FAISS integral):**
+      > *"O que diz a bula sobre interação de etoricoxibe com varfarina?"*
+   2. **Catálogo estruturado (SQLite somente leitura):**
+      > *"Consulte na tabela do banco a interação registrada entre varfarina e ibuprofeno."*
+   3. **API regulatória ao vivo (openFDA):**
+      > *"Verifique na openFDA as advertências de sangramento da varfarina."*
+   4. **Memória de longo prazo (CoALA):**
+      > *"Tenho alergia a dipirona."*
+      > *(Observe a barra lateral atualizar com `[Fato declarado]`; depois troque de perfil para confirmar que a memória não vaza para outro usuário.)*
+   5. **Checkpoint humano (`interrupt` / `authorize` / `resume`):**
+      Marque a caixa **Revisar antes de publicar**, envie uma consulta documental e veja o sistema pausar antes de responder. Preencha seu identificador de revisor, uma justificativa e teste **Aprovar publicação**, **Rejeitar proposta** ou **Reverificar e publicar edição**.
+6. Abaixo de cada resposta, abra **Inspeção de ferramentas, fontes e verificação** para auditar qual ferramenta foi acionada, de onde veio cada trecho (`Supabase PGVector`, `SQLite`, `openFDA`, `FAISS`), o veredito NLI e a coerência lógica.
+7. Quando quiser encerrar, pressione `Ctrl+C` no terminal.
 
-> **Dica de primeiro turno no modo real:** a primeira consulta após ativar `MODO_DE_VERIFICACAO_FACTUAL=real` pode levar alguns segundos extras enquanto o PyTorch carrega o modelo `mDeBERTa` em memória (ou baixa os pesos se o cache ainda não existir).
+> **Por que o primeiro turno demora alguns segundos a mais?** Porque o PyTorch carrega o modelo `mDeBERTa` na memória na primeira verificação real. A partir do segundo turno, as respostas ficam bem mais rápidas.
 
-### 2.4 Rodar a avaliação sistemática no Modo Real
+### Passo 2.5 — Subir o Agent Server (`langgraph dev`) no Modo Real
 
-#### Opção A — Avaliação local com NLI real (`mDeBERTa`) + `openFDA` real (sem depender do LangSmith)
+Com o `.env` configurado no Passo 2.2 e `langgraph-cli[inmem]==0.5.2` instalado:
+
+**Terminal 1 (servidor):**
+```powershell
+$env:HF_HOME="saida/cache_huggingface"
+.\scripts\iniciar_agent_server_local.ps1 -Porta 2024
+```
+
+**Terminal 2 (validação contra PGVector hospedado e revisão humana):**
+```powershell
+.\.venv\Scripts\python.exe -m scripts.validar_agent_server `
+    --url http://127.0.0.1:2024 `
+    --exigir-pgvector `
+    --saida saida/validacao_agent_server_real.json
+```
+
+Para encerrar, pressione `Ctrl+C` no Terminal 1.
+
+### Passo 2.6 — Rodar avaliações e tracing no Modo Real
 
 ```powershell
 $env:HF_HOME="saida/cache_huggingface"
+
+# A. Avaliação local com NLI real (mDeBERTa) + openFDA real
 .\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith `
     --modo-local `
     --modo-verificacao-factual real `
     --modo-api-externa real `
     --caminho-saida saida/relatorio_avaliacao_nli_real_openfda.json
-```
 
-#### Opção B — Experimento remoto completo no LangSmith (com NLI real + OpenCode Go + openFDA real)
-
-Requer `LANGSMITH_API_KEY` válida (com permissão em `/datasets`) e `OPENCODE_GO_API_KEY` configuradas no `.env`:
-
-```powershell
-$env:HF_HOME="saida/cache_huggingface"
+# B. Experimento remoto completo no LangSmith (OpenCode Go + openFDA + mDeBERTa)
 .\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith `
     --modo-remoto `
     --modo-modelo opencode_go `
     --modo-api-externa real `
     --modo-verificacao-factual real `
     --caminho-saida saida/relatorio_avaliacao_langsmith_remoto.json
+
+# C. Registrar trace real da consulta PGVector + pausa/retomada humana no LangSmith
+.\.venv\Scripts\python.exe -m scripts.registrar_trace_producao_langsmith
 ```
 
-*(Para publicar o experimento no LangSmith usando o modelo simulado + NLI real, sem consumir créditos do OpenCode Go, passe `--modo-modelo simulado` no comando acima.)*
-
-### 2.5 Validar cada integração real isoladamente via `pytest`
-
-Cada serviço real possui um marcador dedicado para diagnóstico isolado:
+### Passo 2.7 — Diagnosticar cada integração real isoladamente via `pytest`
 
 ```powershell
-# 1. Validar chamada autenticada real ao OpenCode Go (exige OPENCODE_GO_API_KEY)
+# 1. OpenCode Go autenticado
 .\.venv\Scripts\python.exe -m pytest -m opencode_go -v
 
-# 2. Validar chamada HTTP ao vivo na API pública openFDA Drug Label
+# 2. openFDA Drug Label ao vivo
 .\.venv\Scripts\python.exe -m pytest -m openfda -v
 
-# 3. Validar o índice FAISS integral de 4.174 trechos (exige CAMINHO_DO_INDICE_FAISS_INTEGRAL)
+# 3. Índice FAISS integral local (25.924 trechos)
 .\.venv\Scripts\python.exe -m pytest -m faiss_integral -v
 
-# 4. Validar o modelo NLI mDeBERTa real em português (sustentação, contradição, neutralidade)
+# 4. Modelo NLI mDeBERTa real em português
 $env:HF_HOME="saida/cache_huggingface"
 .\.venv\Scripts\python.exe -m pytest -m nli_real -v
 
-# 5. Validar publicação de dataset e experimento no LangSmith (exige LANGSMITH_API_KEY válida)
+# 5. Publicação de dataset e experimento no LangSmith
 .\.venv\Scripts\python.exe -m pytest -m langsmith -v
 ```
 
-### 2.6 Rodar os cadernos com integrações reais
+### Passo 2.8 — Cadernos com integrações reais (opcional)
 
-- **Caderno 02 (openFDA ao vivo):** defina `$env:MODO_DA_API_EXTERNA="real"` antes de abrir o Jupyter para executar a consulta real à openFDA pelo agente.
-- **Caderno 04 (diagnóstico FAISS integral):** defina `$env:MODO_DO_INDICE_VETORIAL="integral"` e `$env:CAMINHO_DO_INDICE_FAISS_INTEGRAL="<caminho>"` para reproduzir o diagnóstico sobre os 4.174 trechos.
+- **Caderno 02 (openFDA ao vivo):** defina `$env:MODO_DA_API_EXTERNA="real"` antes de abrir o Jupyter.
+- **Caderno 04 (FAISS integral):** defina `$env:MODO_DO_INDICE_VETORIAL="integral"` e `$env:CAMINHO_DO_INDICE_FAISS_INTEGRAL="<caminho>"` para reproduzir o diagnóstico sobre os 25.924 trechos.
 
 ---
 
-## Arquitetura do Projeto
+## Visão Geral da Arquitetura
+
+A plataforma separa **orquestração**, **pesquisa**, **verificação factual**, **auditoria de instruções** e **decisão de publicação** em contratos tipados e subgrafos independentes:
+
+```mermaid
+flowchart LR
+    UI["Streamlit / Agent Server"] --> ORQ["OrquestradorDeConversa"]
+    ORQ --> SUP["Supervisor (StateGraph)"]
+    SUP --> RT["Agent Router"]
+    RT --> PESQ["Pesquisadores (A2A + AgentTool)"]
+    PESQ --> VEC["FAISS / Supabase PGVector"]
+    PESQ --> SQL["SQLite (read-only)"]
+    PESQ --> FDA["openFDA"]
+    PESQ --> COMP["Compor Proposta"]
+    COMP --> VER["Verificador NLI (mDeBERTa)"]
+    COMP --> AUD["Auditor (Instruction Fidelity)"]
+    VER --> CONS["Consenso Ponderado (0.65 / 0.35)"]
+    AUD --> CONS
+    CONS -->|conflito ou revisao| HITL["Checkpoint Humano (interrupt / resume)"]
+    CONS -->|aprovado ou limitacao| PUB["Publicação Estruturada"]
+    HITL --> PUB
+```
+
+### Mapa de pastas
 
 - `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`), contratos Pydantic de domínio (`contratos_de_dominio.py`) e nove protocolos neutros (`protocolos_de_dominio.py`) com inversão de dependências.
 - `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI via `httpx`), `AdaptadorModeloSimulado` (determinístico), `FabricaDeModelos` (sem fallback silencioso) e `VetorizadorCompativelComBulas` (`feature-hashing-bulas-1024d-v1`, calibrado contra os 4.174 vetores do índice integral com erro máximo `< 1e-5`).
 - `fonte/cadeias/`: templates reutilizáveis (`PromptTemplate`, `ChatPromptTemplate`, PTCF + Few-Shot + Chain-of-Thought), parser estruturado JSON com recuperação limitada (`AnalisadorDeSaidaComRecuperacao`), composição imperativa (`@chain`), declarativa (`LCEL |`), paralela (`RunnableParallel`) e roteamento dinâmico.
-- `fonte/observabilidade/`: `RegistradorDeExecucaoDoAgente` (`BaseCallbackHandler`) com latência, falhas e sanitização automática de segredos, eventos opcionais de progresso do turno (`EventoDeProgresso`, `AdaptadorCallbackDeProgresso`) independentes de interface e rastreamento thread-safe de hit/miss e proveniência dos três níveis de cache (`EventoDeCache`, `RastreadorDeCache`).
+- `fonte/observabilidade/`: `RegistradorDeExecucaoDoAgente` (`BaseCallbackHandler`) com latência, falhas e sanitização automática de segredos, eventos opcionais de progresso do turno (`EventoDeProgresso`, `AdaptadorCallbackDeProgresso`) independentes de interface e rastreamento thread-safe de hit/miss e proveniência dos dois níveis ativos de cache (`EventoDeCache`, `RastreadorDeCache`).
 - `fonte/ferramentas/`: ferramentas determinísticas (`ferramentas_fixas.py`), semânticas (`ferramentas_semanticas.py`), cliente **openFDA Drug Label** (`ferramenta_api_externa.py`), serviço interno HTTP em loopback (`servico_interno_protocolo.py`), **Text-to-Query** somente leitura com `set_authorizer` (`ferramenta_consulta_sql.py`), busca vetorial FAISS com validação de manifesto verificável de Nível 2 (`ferramenta_busca_vetorial.py` + `fonte/cache/manifesto_indice_faiss.py`, sem duplicar o índice existente) e transformação Multi-Query (`transformador_de_consulta.py`).
 - `fonte/memoria/`: gerenciamento de janela por poda (`trim_messages`) com sumarização incremental (`gerenciador_de_janela.py`), persistência transacional de perfis sintéticos e consulta ao catálogo de seleção de medicamentos (`repositorio_de_perfis.py`), extração e sincronização idempotente do catálogo de seleção a partir dos metadados FAISS validados por manifesto (`catalogo_medicamentos_faiss.py`), persistência atômica de turnos e listagem de sessões por perfil e modo (`repositorio_de_sessoes.py`, preservando sessões legadas sem prefixo `streamlit:<modo>:` sem expô-las quando o modo não é identificável), extração de fatos declarados (`fatos_declarados.py`), reconhecimento de intenção (`reconhecedor_de_intencao.py`) e memória de longo prazo CoALA isolada por perfil (`memoria_de_longo_prazo.py`).
-- `fonte/cache/`: cache de decisões NLI isolado por perfil/modo e validação do manifesto FAISS. O reaproveitamento de análises no Nível 3 está suspenso até que seja possível comprovar independência de perfil, escopo e validade das fontes. `CACHE_LIMITE_MB` limita a soma estimada das entradas nas tabelas de cache; a exclusão de linhas não reduz necessariamente o tamanho físico do arquivo SQLite.
-  O piloto de Nível 3 é habilitado explicitamente na montagem de um contexto de teste com `montar_contexto_da_interface(configuracao, habilitar_piloto_nivel_3=True)`. Ele compartilha apenas artefatos de bulas direcionais do FAISS e vincula cada entrada à versão do manifesto validado. A inicialização normal do Streamlit mantém o piloto desativado.
+- `fonte/cache/`: cache Nível 1 de decisões NLI isolado por perfil/modo (`cache_decisoes_nli.py`), validação do manifesto FAISS Nível 2 (`manifesto_indice_faiss.py`) e limite compartilhado de armazenamento (`limite_compartilhado.py`, controlado por `CACHE_LIMITE_MB`). O piloto experimental de cache Nível 3 foi removido na limpeza de entrega para manter o código mais simples e direto.
 - `fonte/verificacao/`: verificação factual por NLI (`verificador_factual.py`, suportando substituto determinístico, `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` rev `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c` e cache Nível 1 de decisões NLI em `fonte/cache/cache_decisoes_nli.py` isolado por perfil/modo) e guardrail de coerência lógica (`validador_de_coerencia.py`).
 - `fonte/agente/`: ReAct em `StateGraph` e supervisor documental com subgrafos de pesquisa e verificação, integrados pelo `OrquestradorDeConversa`.
 - `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com seleção e cadastro dinâmico de perfis sintéticos na barra lateral (múltiplos medicamentos do catálogo com posologia própria e rótulos sem dados clínicos), listagem e retomada de sessões salvas por perfil e modo (usando identificadores estáveis sem expor texto sensível), modo configurado no ambiente, botão de nova conversa, indicador de progresso ao vivo via fila de eventos no contexto da thread principal (`st.status`, sem porcentagens fictícias), painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
@@ -407,7 +557,7 @@ O acervo fica disponível após a confirmação da contagem importada. A identid
 
 **Validação hospedada.** A publicação integral confirmou 25.924 trechos, e a reimportação encontrou zero faltantes. A busca de etoricoxibe retornou referências PGVector com `id_bula`, e o caso sem correspondência retornou ausência de dados. O grafo local também recuperou referências hospedadas com delegação A2A e retomou a mesma consulta após uma aprovação simulada. Os relatórios locais estão em `saida/validacao_supabase_hospedado.json` e `saida/validacao_grafo_local_pgvector.json`.
 
-**Incidentes no acervo hospedado.** A gravação de lotes e a busca por medicamento retornaram HTTP 500 com `SQLSTATE 57014` em momentos distintos. O importador passou a retomar pelos identificadores faltantes e a reduzir o lote após timeout. Na busca, o plano genérico levou 22,7 s no `EXPLAIN ANALYZE`. A migração faz a função planejar com o filtro de produto efetivo. Após a mudança, seis consultas repetidas via Data API passaram em até 0,344 s por chamada. As medições locais estão em `saida/validacao_regressao_timeout_pgvector.json`.
+**Incidentes no acervo hospedado e evidência de tracing.** A gravação de lotes e a busca por medicamento retornaram HTTP 500 com `SQLSTATE 57014` em momentos distintos. O importador passou a retomar pelos identificadores faltantes e a reduzir o lote após timeout. Na busca, o plano genérico levou 22,7 s no `EXPLAIN ANALYZE`. A migração `202612190001_planejar_busca_pgvector_por_consulta.sql` faz a função planejar com o filtro de produto efetivo. Após a mudança, seis consultas repetidas via Data API passaram em até 0,344 s por chamada (`saida/validacao_regressao_timeout_pgvector.json`). A execução ponta a ponta do supervisor contra o Supabase PGVector hospedado após a correção foi rastreada no [projeto LangSmith `agente-bulas-interacoes`](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/projects/p/2f7fa1ca-7727-4e50-b619-2095935dff20) via `.\.venv\Scripts\python.exe -m scripts.registrar_trace_producao_langsmith`, gerando `saida/evidencia_tracing_pgvector_langsmith.json` (run `01a28c93-7b1a-7562-8649-74aac87e4c51` em 583,9 ms fim a fim, além da pausa/retomada de revisão humana nos runs `01a28c93-7cd0-741b-b3af-f2b2e0355cea` e `01a28c93-7e43-729b-9b75-f0e6f566a8ea`).
 
 ### Agent Server
 
@@ -433,7 +583,7 @@ Para publicar a revisão no LangSmith Cloud, habilite a hospedagem de **Agent Se
 
 Use a URL fornecida pelo deploy. Se a chave de acesso aos runs for própria, configure `LANGGRAPH_API_KEY` no `.env`. Para a validação local com FAISS, use o comando anterior de loopback sem essas opções.
 
-**Incidente observado em desenvolvimento.** No run local `01a2877e-922a-704b-8ff3-ed63f5aee735`, uma mudança de dependência na venv acionou o recarregamento automático. O servidor aceitou o run, mas a chamada de espera recebeu HTTP 500 porque o processo gRPC auxiliar deixou de aceitar conexões. A inicialização agora valida dependências e desabilita o recarregamento. A repetição da consulta normal e da pausa/retomada foi concluída e exportada em `saida/validacao_agent_server.json`. A evidência de incidente da implantação gerenciada permanece pendente.
+**Incidente observado no Agent Server.** No run local `01a2877e-922a-704b-8ff3-ed63f5aee735`, uma mudança de dependência na venv acionou o recarregamento automático. O servidor aceitou o run, mas a chamada de espera recebeu HTTP 500 porque o processo gRPC auxiliar deixou de aceitar conexões. A inicialização agora valida dependências e desabilita o recarregamento. A repetição da consulta normal e da pausa/retomada foi concluída e exportada em `saida/validacao_agent_server.json`. Somado ao incidente `SQLSTATE 57014` no Supabase PGVector hospedado (rastreado no LangSmith em `saida/evidencia_tracing_pgvector_langsmith.json`), o ciclo de diagnóstico, correção e tracing está evidenciado; a hospedagem gerenciada no LangSmith Cloud (plano Plus) permanece opcional.
 
 ### Avaliação do supervisor multiagente
 
@@ -450,7 +600,7 @@ A avaliação da arquitetura final usou os componentes simulados e obteve média
 | Estado e permissões de escrita | **Supervisor.** O estado compartilhado é o canal de trabalho do grafo pai. O pesquisador devolve evidências e a minuta, e o verificador devolve o parecer. As mensagens internas permanecem no especialista. |
 | Divergência e escalonamento | **Consenso ponderado.** O verificador avalia sustentação factual e o auditor avalia fidelidade às instruções. O supervisor usa os votos para liberar, limitar ou encaminhar à revisão humana. A decisão fica vinculada ao checkpoint. |
 
-Na versão anterior, a decisão inicial distinguia escopo insuficiente de pesquisa, e consultas a SQLite e openFDA passavam pelo mesmo nó `pesquisador`. O experimento v2 preserva essa trajetória. No redesenho, o caso de catálogo percorre `rotear → pesquisador_catalogo → compor_resposta → verificador → publicar_resposta`; o caso de openFDA passa por `pesquisador_regulatorio`. A execução v3 permite inspecionar o novo destino e a habilidade registrada.
+Na versão anterior, a decisão inicial distinguia apenas escopo insuficiente de pesquisa, e consultas a SQLite e openFDA passavam colapsadas pelo mesmo nó `pesquisador`, sem validação de capacidade no cartão A2A. O experimento v2 preserva essa trajetória. No redesenho, o caso de catálogo percorre `rotear → pesquisador_catalogo → compor_resposta → verificador → auditor → consenso → publicar_resposta`, e o caso de openFDA passa por `pesquisador_regulatorio`, com a habilidade validada no Agent Card A2A antes do despacho. A função `rotear_consulta` em `fonte/agente/roteamento_documental.py` é intencionalmente determinística (em vez de um classificador por LLM) para garantir previsibilidade, auditabilidade de escopo e prevenção de alucinação de fonte em domínio clínico/regulatório; o experimento v4 (`bulas-supervisor-1d386d70`) evidencia o novo destino, a habilidade registrada e o consenso ponderado.
 
 O auditor recebe a consulta, a proposta e as fontes do pesquisador. Ele verifica, entre outros pontos, a exclusividade de uma fonte solicitada e a reprodução de instruções externas. O auditor emite seu voto sem ler o parecer NLI. O peso factual é 0,65 e o peso de fidelidade é 0,35, com limiar de publicação de 0,80. Se o auditor vetar uma proposta aprovada pelo verificador, ela fica em revisão quando o checkpoint está habilitado. Se o parecer factual já limita a resposta, sua limitação é preservada, incluindo revisão ante conflito entre fontes. No caso sintético contraditório, o auditor aprovou o escopo e o verificador rejeitou a sustentação. A pontuação registrada foi 0,35. Há também um teste em que uma proposta factualmente sustentada recebe veto por usar uma fonte fora da instrução do usuário.
 
@@ -478,41 +628,37 @@ Remove-Item Env:PYTHONPATH
 
 No Streamlit simulado, selecione um perfil sintético, marque **Revisar antes de publicar** e envie uma consulta documental, por exemplo **Consulte a bula de etoricoxibe.** A interface mostra a delegação A2A, o retorno da pesquisa e a proposta. Preencha o identificador do revisor e a justificativa para retomar o mesmo turno. Para evidenciar o efeito de um parecer contraditório, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`.
 
-O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgraph-multiagent.pdf`. Estão pendentes a implantação gerenciada, o trace de incidente em um run gerenciado e a gravação institucional com participação do aluno.
+O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgraph-multiagent.pdf`. A validação de deployment local (`langgraph.json`), o Supabase PGVector hospedado e o tracing no LangSmith (`agente-bulas-interacoes`) estão concluídos; permanecem apenas a gravação do vídeo de demonstração pelo aluno e, como opção externa, a publicação em hospedagem gerenciada (LangSmith Cloud plano Plus).
 
 ---
 
 ## Artefatos de Entrega e Evidências
 
-- **Relatório técnico ABNT (local, fora do Git):** `saida/entrega/kevin_rodrigues_ai-agents_langchain-agents.pdf` (fonte em `docs/relatorio_tecnico.md`).
-- **Roteiro do vídeo de demonstração (local, fora do Git):** `docs/roteiro_video_demonstracao.md`.
-- **Relatórios de avaliação exportados (locais, fora do Git):**
-  - `saida/relatorio_avaliacao_langsmith.json` (modo `simulado_local` + juiz `deterministico_simulado`);
-  - `saida/relatorio_avaliacao_nli_real_openfda.json` (modo `hibrido_local`, com **NLI real `mDeBERTa` + openFDA real**, agente e juiz simulados).
-- **Experimento remoto no LangSmith:** [agente-bulas-avaliacao-353d36e5](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/b214ae4c-f794-4c5e-b7a4-27d990301bb0/compare?selectedSessions=f509b45b-aef2-4437-8f68-6f9613234966). O Workspace 1 recebeu os seis casos do dataset acadêmico, com NLI e openFDA reais, agente e juiz simulados. O relatório está em `saida/relatorio_avaliacao_langsmith_remoto.json`.
-- **Vídeo de demonstração (Google Drive institucional):** pendente de gravação e publicação pelo aluno. O link será incluído após validação do acesso.
+- **Roteiro manual passo a passo de testes:** [docs/roteiro_reproducao_testes.md](docs/roteiro_reproducao_testes.md) (todos os cenários de CLI, Agent Server, Streamlit E2E e integrações reais).
+- **Relatórios técnicos (locais em `saida/entrega/`, fora do Git):**
+  - `kevin_rodrigues_ai-agents_langgraph-multiagent.pdf` (entrega multiagente atual);
+  - `kevin_rodrigues_ai-agents_langchain-agents.pdf` (módulo anterior, fonte em `docs/relatorio_tecnico.md`).
+- **Relatórios JSON exportados (locais em `saida/`, fora do Git):**
+  - `avaliacao_multiagente_final_langsmith.json` (avaliação multiagente final em 3 granularidades — média `1.00`);
+  - `evidencia_tracing_pgvector_langsmith.json` (tracing pós-correção do Supabase PGVector + pausa/retomada humana);
+  - `validacao_supabase_hospedado.json` e `validacao_regressao_timeout_pgvector.json` (validação e correção `SQLSTATE 57014`);
+  - `validacao_agent_server.json` (validação de `threads`, `runs`, A2A e retomada no Agent Server);
+  - `comparacao_raciocinio.json` (ReAct vs. Plan-and-Execute), `demonstracao_coordenacao.json` (A2A sustentado vs. contraditório) e `comparacao_agenttool_adk.json` (LangGraph vs. Google ADK);
+  - `relatorio_avaliacao_langsmith.json`, `relatorio_avaliacao_nli_real_openfda.json` e `relatorio_avaliacao_langsmith_remoto.json`.
+- **Experimentos e projeto no LangSmith:**
+  - [Experimento final `bulas-supervisor-1d386d70`](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/aa2f47e4-73e5-4662-90ed-721dc2cbcb71/compare?selectedSessions=9582e96c-0bdb-427e-96d9-ec7438a55ee5)
+  - [Projeto de tracing `agente-bulas-interacoes`](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/projects/p/2f7fa1ca-7727-4e50-b619-2095935dff20)
+  - [Experimento remoto módulo anterior `agente-bulas-avaliacao-353d36e5`](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/b214ae4c-f794-4c5e-b0ae-f3b3d501322c/compare?selectedSessions=f509b45b-aef2-4437-8f68-6f9613234966)
+- **Vídeo de demonstração (Google Drive institucional):** pendente de gravação e envio pelo aluno.
 
 ---
 
-## Homologação da Próxima Versão (Simulado vs. Real)
+## Solução Rápida de Problemas
 
-### Verificações automatizadas offline (sem credenciais nem rede)
-
-```powershell
-# 1. Preparo idempotente do ambiente e validacao dos recursos locais (modo simulado)
-.\scripts\preparar_ambiente.ps1 --pular-instalacao
-.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --apenas-validar --modo-verificacao simulado --modo-indice amostra
-
-# 2. Suíte de regressão offline (inclui preparo, sessões, progresso e caches; nível 3 permanece suspenso)
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-### Verificações manuais que exigem rede, downloads ou credenciais reais
-
-1. **Preparo do modelo NLI real (requer acesso à internet no build, ~560 MB):**
-   ```powershell
-   .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --modo-verificacao real
-   ```
-   Em seguida, validar o carregamento estritamente offline (`--apenas-validar`) e executar `.\.venv\Scripts\python.exe -m pytest -m nli_real -v`.
-2. **Serviços remotos (requerem credenciais no `.env` e rede):** `pytest -m opencode_go -v`, `pytest -m openfda -v` e `pytest -m langsmith -v`.
-3. **Índice FAISS integral (opcional, artefato local externo):** informar `CAMINHO_DO_INDICE_FAISS_INTEGRAL`, executar `scripts/preparar_recursos_locais.py --modo-indice integral` para gerar/validar `piloto_jev_manifesto.json` e rodar `pytest -m faiss_integral -v`.
+| Sintoma | O que provavelmente aconteceu | Como resolver |
+|---|---|---|
+| `ErroDePreparacaoLocalDoModelo` | O modelo `mDeBERTa` ainda não foi baixado para o cache local configurado. | Rode `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py` com acesso à internet e confira `DIRETORIO_DE_CACHE_DE_MODELOS`. |
+| `langgraph.exe` não encontrado | O pacote opcional do Agent Server não foi instalado na `.venv`. | Rode `.\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"`. |
+| Erro HTTP 401/403 ou falha de API remota | Chave ausente, expirada ou sem permissão no `.env`. | Revise `OPENCODE_GO_API_KEY`, `SUPABASE_SECRET_KEY` ou `LANGSMITH_API_KEY` no `.env` (o sistema nunca imprime o valor das chaves). |
+| Alteração no `.env` não fez efeito no Streamlit | O servidor ainda está usando o contexto carregado na inicialização. | Pressione `Ctrl+C` e reinicie o Streamlit (lembrando que variáveis já definidas no terminal têm precedência sobre o `.env`). |
+| `HTTP 409 Conflict` no Agent Server | Duas requisições concorrentes foram enviadas para a mesma `thread_id`. | Comportamento esperado (`multitask_strategy="reject"`): aguarde a execução atual terminar ou conclua a revisão pendente antes de enviar outra consulta. |
