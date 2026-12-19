@@ -397,13 +397,17 @@ O filtro documental usa padrões explícitos. Paráfrases podem passar pelo filt
 
 ### Recuperação de bulas no Supabase
 
-1. Aplique a [migração PGVector](supabase/migrations/202612180001_bulas_pgvector.sql) no projeto Supabase. As tabelas e as funções ficam restritas ao `service_role`.
+1. Aplique a [migração PGVector](supabase/migrations/202612180001_bulas_pgvector.sql) e, em seguida, a [migração de planejamento da busca](supabase/migrations/202612190001_planejar_busca_pgvector_por_consulta.sql) no projeto Supabase. As tabelas e as funções ficam restritas ao `service_role`.
 2. Configure `SUPABASE_URL` com a URL HTTPS do projeto e `SUPABASE_SECRET_KEY` com uma chave secret `sb_secret_...`. O backend também lê `SUPABASE_SERVICE_ROLE_KEY` para projetos com a chave JWT legada. [Chaves da API Supabase](https://supabase.com/docs/guides/getting-started/api-keys)
 3. Importe um índice FAISS com manifesto válido usando `.\.venv\Scripts\python.exe -m scripts.importar_bulas_pgvector dados/indice_vetorial_amostra --modo amostra`. Para o acervo integral, informe seu diretório e `--modo integral`.
 4. Informe a versão de `SUPABASE_ACERVO` exibida pelo importador e selecione `BACKEND_DO_INDICE_VETORIAL=pgvector`. Mantenha `MODO_DO_INDICE_VETORIAL` igual ao modo do acervo importado.
 5. Execute `.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado`. O relatório em `saida/validacao_supabase_hospedado.json` registra a recuperação com proveniência e o caso sem correspondência.
 
 O acervo fica disponível após a confirmação da contagem importada. A identidade da versão deriva dos hashes dos vetores e metadados, e a reimportação usa a mesma chave por trecho. A consulta usa produto interno e reaproveita os filtros documentais e a proveniência da busca local. Para reproduzir offline, mantenha `BACKEND_DO_INDICE_VETORIAL=faiss`. [PGVector no Supabase](https://supabase.com/docs/guides/database/extensions/pgvector)
+
+**Validação hospedada.** A publicação integral confirmou 25.924 trechos, e a reimportação encontrou zero faltantes. A busca de etoricoxibe retornou referências PGVector com `id_bula`, e o caso sem correspondência retornou ausência de dados. O grafo local também recuperou referências hospedadas com delegação A2A e retomou a mesma consulta após uma aprovação simulada. Os relatórios locais estão em `saida/validacao_supabase_hospedado.json` e `saida/validacao_grafo_local_pgvector.json`.
+
+**Incidentes no acervo hospedado.** A gravação de lotes e a busca por medicamento retornaram HTTP 500 com `SQLSTATE 57014` em momentos distintos. O importador passou a retomar pelos identificadores faltantes e a reduzir o lote após timeout. Na busca, o plano genérico levou 22,7 s no `EXPLAIN ANALYZE`. A migração faz a função planejar com o filtro de produto efetivo. Após a mudança, seis consultas repetidas via Data API passaram em até 0,344 s por chamada. As medições locais estão em `saida/validacao_regressao_timeout_pgvector.json`.
 
 ### Agent Server
 
@@ -474,7 +478,7 @@ Remove-Item Env:PYTHONPATH
 
 No Streamlit simulado, selecione um perfil sintético, marque **Revisar antes de publicar** e envie uma consulta documental, por exemplo **Consulte a bula de etoricoxibe.** A interface mostra a delegação A2A, o retorno da pesquisa e a proposta. Preencha o identificador do revisor e a justificativa para retomar o mesmo turno. Para evidenciar o efeito de um parecer contraditório, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`.
 
-O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgraph-multiagent.pdf`. A publicação gerenciada, o acervo Supabase hospedado, o incidente comprovado em produção e a gravação institucional dependem dos respectivos ambientes e da participação do aluno.
+O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgraph-multiagent.pdf`. Estão pendentes a implantação gerenciada, o trace de incidente em um run gerenciado e a gravação institucional com participação do aluno.
 
 ---
 
