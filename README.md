@@ -10,7 +10,6 @@ Em vez de depender de um único modelo respondendo "de cabeça", o sistema divid
 
 - **Quero rodar o sistema completo com serviços reais (recomendado):** vá para [Configuração e Instalação](#configuração-e-instalação-dos-pré-requisitos-passo-a-passo) e em seguida siga o [BLOCO 2 — Modo Real](#bloco-2--como-rodar-de-verdade-modo-real--passo-a-passo-completo).
 - **Quero apenas testar rapidamente sem chaves de API:** siga a instalação e vá para o [BLOCO 1 — Modo Simulado / Offline](#bloco-1--como-rodar-para-testes-modo-simulado--offline).
-- **Quero reproduzir todos os testes manuais um a um:** consulte o [Roteiro de Reprodução Manual dos Testes](docs/roteiro_reproducao_testes.md).
 
 ## Sumário
 
@@ -634,10 +633,9 @@ O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgrap
 
 ## Artefatos de Entrega e Evidências
 
-- **Roteiro manual passo a passo de testes:** [docs/roteiro_reproducao_testes.md](docs/roteiro_reproducao_testes.md) (todos os cenários de CLI, Agent Server, Streamlit E2E e integrações reais).
 - **Relatórios técnicos (locais em `saida/entrega/`, fora do Git):**
   - `kevin_rodrigues_ai-agents_langgraph-multiagent.pdf` (entrega multiagente atual);
-  - `kevin_rodrigues_ai-agents_langchain-agents.pdf` (módulo anterior, fonte em `docs/relatorio_tecnico.md`).
+  - `kevin_rodrigues_ai-agents_langchain-agents.pdf` (módulo anterior).
 - **Relatórios JSON exportados (locais em `saida/`, fora do Git):**
   - `avaliacao_multiagente_final_langsmith.json` (avaliação multiagente final em 3 granularidades — média `1.00`);
   - `evidencia_tracing_pgvector_langsmith.json` (tracing pós-correção do Supabase PGVector + pausa/retomada humana);
