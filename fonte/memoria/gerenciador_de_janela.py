@@ -101,12 +101,6 @@ class GerenciadorDeJanelaComPoda:
     def limite_de_tokens(self) -> int:
         return self._limite_de_tokens
 
-    def podar_mensagens_langchain(
-        self, mensagens: Sequence[BaseMessage]
-    ) -> list[BaseMessage]:
-        """Poda mensagens LangChain mantendo `system` e pares completos de ferramenta."""
-        return preservar_integridade_de_pares_de_ferramenta(self._limitar_mensagens(mensagens))
-
     def _limitar_mensagens(self, mensagens: Sequence[BaseMessage]) -> list[BaseMessage]:
         if not mensagens:
             return []
