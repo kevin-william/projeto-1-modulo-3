@@ -9,6 +9,8 @@ from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
+from fonte.memoria.conexao_sqlite import abrir_conexao_sqlite
+
 from fonte.configuracao.contratos_de_dominio import (
     CampoDeclaradoDoPerfil,
     ContextoDeclaradoDoPerfil,
@@ -76,20 +78,7 @@ class RepositorioDePerfisSqlite:
         self.caminho_do_banco = Path(caminho_do_banco)
 
     def _abrir_conexao(self, *, isolation_level: str | None = "") -> sqlite3.Connection:
-        if not self.caminho_do_banco.is_file():
-            raise sqlite3.OperationalError("Banco de dados SQLite nao encontrado.")
-        conexao = sqlite3.connect(
-            str(self.caminho_do_banco),
-            timeout=30.0,
-            isolation_level=isolation_level,
-        )
-        try:
-            conexao.execute("PRAGMA foreign_keys = ON;")
-            conexao.execute("PRAGMA busy_timeout = 30000;")
-        except Exception:
-            conexao.close()
-            raise
-        return conexao
+        return abrir_conexao_sqlite(self.caminho_do_banco, isolation_level=isolation_level)
 
     def obter_contexto_do_perfil(
         self, identificador_do_perfil: str

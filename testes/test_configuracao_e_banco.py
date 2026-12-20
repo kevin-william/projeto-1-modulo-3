@@ -1026,3 +1026,32 @@ def test_repositorio_conciliacao_persiste_entidades_historico_regras_e_concorren
         assert conexao.execute("PRAGMA foreign_key_check;").fetchall() == []
     finally:
         conexao.close()
+
+
+@pytest.mark.unitario
+def test_defaults_de_conexao_preservam_visibilidade_transacional(tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from fonte.memoria.repositorio_conciliacao_medicamentos import (
+        RepositorioDeConciliacaoDeMedicamentosSqlite,
+    )
+    from fonte.memoria.repositorio_de_perfis import RepositorioDePerfisSqlite
+
+    banco = tmp_path / "defaults.sqlite3"
+    with closing(sqlite3.connect(banco)) as inicial, inicial:
+        inicial.execute("CREATE TABLE registros (valor TEXT)")
+
+    with closing(sqlite3.connect(banco)) as observadora:
+        with closing(RepositorioDePerfisSqlite(banco)._abrir_conexao()) as conexao:
+            conexao.execute("INSERT INTO registros VALUES ('perfil')")
+            assert observadora.execute("SELECT valor FROM registros").fetchall() == []
+            conexao.commit()
+            assert observadora.execute("SELECT valor FROM registros").fetchall() == [("perfil",)]
+
+        with closing(RepositorioDeConciliacaoDeMedicamentosSqlite(banco)._abrir_conexao()) as conexao:
+            conexao.execute("INSERT INTO registros VALUES ('conciliacao')")
+            assert observadora.execute("SELECT valor FROM registros ORDER BY valor").fetchall() == [
+                ("conciliacao",), ("perfil",)
+            ]
+            conexao.commit()
+            assert observadora.execute("SELECT COUNT(*) FROM registros").fetchone() == (2,)
