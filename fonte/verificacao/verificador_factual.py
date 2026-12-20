@@ -450,6 +450,44 @@ class VerificadorFactualPorInferencia:
         return ResultadoDeVerificacaoFactual(aprovado=geral == ClassificacaoFactual.SUSTENTACAO, classificacao_geral=geral, afirmacoes=verificadas, modelo_utilizado=self.estrategia.nome, revisao_do_modelo=self.estrategia.revisao)
 
 
+def construir_estrategia_nli_real(
+    configuracao,
+    *,
+    permitir_download: bool = False,
+    carregador_tokenizador: Callable[..., Any] | None = None,
+    carregador_modelo: Callable[..., Any] | None = None,
+) -> InferenciaPorModelo:
+    """Constroi ``InferenciaPorModelo`` com revisao fixa e politica local sem download."""
+    diretorio_cache = getattr(configuracao, "diretorio_de_cache_de_modelos", None)
+    return InferenciaPorModelo(
+        configuracao.nome_do_modelo_de_inferencia_natural,
+        configuracao.revisao_do_modelo_de_inferencia_natural,
+        diretorio_de_cache=diretorio_cache,
+        permitir_download=permitir_download,
+        carregador_tokenizador=carregador_tokenizador,
+        carregador_modelo=carregador_modelo,
+    )
+
+
+def preflight_snapshot_nli_local(configuracao) -> Path:
+    """Verifica se o snapshot NLI configurado existe localmente sem realizar download."""
+    nome = configuracao.nome_do_modelo_de_inferencia_natural
+    revisao = configuracao.revisao_do_modelo_de_inferencia_natural
+    diretorio_cache = getattr(configuracao, "diretorio_de_cache_de_modelos", None)
+    snapshot = localizar_snapshot_local(nome, revisao, diretorio_cache)
+    if snapshot is None:
+        cache_info = (
+            f" no cache '{diretorio_cache}'"
+            if diretorio_cache is not None
+            else " no cache local do Hugging Face"
+        )
+        raise ErroDePreparacaoLocalDoModelo(
+            f"Snapshot local do modelo NLI '{nome}' (revisao {revisao}) ausente{cache_info}. "
+            f"Execute `{COMANDO_DE_PREPARACAO_LOCAL}` para prepara-lo antes de executar em modo real."
+        )
+    return snapshot
+
+
 def construir_verificador_factual(
     configuracao,
     *,
@@ -458,12 +496,8 @@ def construir_verificador_factual(
 ):
     """Seleciona explicitamente a estrategia configurada, sem troca silenciosa."""
     if configuracao.modo_de_verificacao_factual == "real":
-        diretorio_cache = getattr(configuracao, "diretorio_de_cache_de_modelos", None)
-        estrategia: EstrategiaDeInferencia = InferenciaPorModelo(
-            configuracao.nome_do_modelo_de_inferencia_natural,
-            configuracao.revisao_do_modelo_de_inferencia_natural,
-            diretorio_de_cache=diretorio_cache,
-            permitir_download=False,
+        estrategia: EstrategiaDeInferencia = construir_estrategia_nli_real(
+            configuracao, permitir_download=False
         )
     else:
         estrategia = InferenciaDeterministica()

@@ -490,11 +490,33 @@ def test_retentativa_repara_promocao_sem_executar_agente_novamente(
 @pytest.mark.integracao_real
 @pytest.mark.nli_real
 def test_modelo_nli_real_em_portugues():
-    estrategia = InferenciaPorModelo(MODELO_PADRAO_DE_INFERENCIA_NATURAL, REVISAO_PADRAO_DE_INFERENCIA_NATURAL)
+    from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
+    from fonte.verificacao.verificador_factual import construir_estrategia_nli_real
+
+    configuracao = carregar_configuracao_do_sistema()
+    estrategia = construir_estrategia_nli_real(configuracao, permitir_download=False)
     pares = [("A varfarina aumenta o risco de sangramento.", "A varfarina aumenta o risco de sangramento.", ClassificacaoFactual.SUSTENTACAO), ("A varfarina aumenta o risco de sangramento.", "A varfarina não aumenta o risco de sangramento.", ClassificacaoFactual.CONTRADICAO), ("A varfarina aumenta o risco de sangramento.", "A varfarina é fabricada no Brasil.", ClassificacaoFactual.NEUTRALIDADE)]
     for premissa, hipotese, esperado in pares:
         recebido, confianca = estrategia.classificar(premissa, hipotese)
         assert recebido == esperado, (premissa, hipotese, recebido, confianca)
+
+
+@pytest.mark.integracao_local
+def test_preflight_snapshot_nli_local_diagnostica_ausencia_sem_download(tmp_path) -> None:
+    from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+    from fonte.verificacao.verificador_factual import (
+        ErroDePreparacaoLocalDoModelo,
+        construir_estrategia_nli_real,
+        preflight_snapshot_nli_local,
+    )
+
+    cfg = ConfiguracaoDoSistema(diretorio_de_cache_de_modelos=tmp_path / "cache_vazio")
+    with pytest.raises(ErroDePreparacaoLocalDoModelo, match="preparar_recursos_locais.py"):
+        preflight_snapshot_nli_local(cfg)
+
+    estrategia = construir_estrategia_nli_real(cfg)
+    assert estrategia.permitir_download is False
+    assert estrategia.diretorio_de_cache == tmp_path / "cache_vazio"
 
 
 def test_falha_no_verificador_e_coerencia_reprovada_bloqueiam():

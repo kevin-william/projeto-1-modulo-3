@@ -252,3 +252,93 @@ def test_versao_preprocessamento_nli_v3_invalida_entradas_v2(tmp_path) -> None:
         premissa="Premissa longa.",
         hipotese="Hipotese.",
     ) is None
+
+
+@pytest.mark.integracao_local
+def test_compatibilidade_byte_a_byte_da_chave_legada_real_e_isolamento_simulado(tmp_path: Path) -> None:
+    import hashlib
+    import json
+    from fonte.cache.cache_decisoes_nli import VERSAO_PREPROCESSAMENTO_NLI, gerar_chave_decisao_nli
+
+    perfil = "perfil_clínico_ana"
+    modelo = "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"
+    revisao = "8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c"
+    premissa = "A varfarina aumenta o risco de sangramento em associação com AINEs."
+    hipotese = "Não há risco de sangramento com varfarina."
+
+    carga_legada = json.dumps(
+        {
+            "perfil": perfil,
+            "modo": "real",
+            "modelo": modelo,
+            "revisao": revisao,
+            "preprocessamento": VERSAO_PREPROCESSAMENTO_NLI,
+            "hash_premissa": hashlib.sha256(premissa.encode("utf-8")).hexdigest(),
+            "hash_hipotese": hashlib.sha256(hipotese.encode("utf-8")).hexdigest(),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    chave_legada = hashlib.sha256(carga_legada.encode("utf-8")).hexdigest()
+    chave_atual = gerar_chave_decisao_nli(
+        identificador_do_perfil=perfil,
+        modo="real",
+        nome_do_modelo=modelo,
+        revisao_do_modelo=revisao,
+        versao_preprocessamento=VERSAO_PREPROCESSAMENTO_NLI,
+        premissa=premissa,
+        hipotese=hipotese,
+    )
+    assert chave_atual == chave_legada
+
+    banco = inicializar_banco_de_dados(tmp_path / "legado_nli.sqlite3")
+    repo = RepositorioDeCacheNliSqlite(banco)
+    agora = datetime.now(timezone.utc)
+    expira = agora + timedelta(hours=24)
+    with sqlite3.connect(banco) as conexao:
+        conexao.execute(
+            """INSERT INTO cache_decisoes_nli (
+                   chave, identificador_do_perfil, modo, modelo, revisao,
+                   versao_preprocessamento, classificacao, confianca,
+                   criado_em_utc, expira_em_utc, ultimo_acesso_em_utc, tamanho_bytes
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                chave_legada,
+                perfil,
+                "real",
+                modelo,
+                revisao,
+                VERSAO_PREPROCESSAMENTO_NLI,
+                ClassificacaoFactual.CONTRADICAO.value,
+                0.97,
+                agora.isoformat(),
+                expira.isoformat(),
+                agora.isoformat(),
+                256,
+            ),
+        )
+
+    assert repo.consultar(
+        identificador_do_perfil=perfil,
+        modo="real",
+        nome_do_modelo=modelo,
+        revisao_do_modelo=revisao,
+        premissa=premissa,
+        hipotese=hipotese,
+    ) == (ClassificacaoFactual.CONTRADICAO, 0.97)
+    assert repo.consultar(
+        identificador_do_perfil=perfil,
+        modo="simulado",
+        nome_do_modelo=modelo,
+        revisao_do_modelo=revisao,
+        premissa=premissa,
+        hipotese=hipotese,
+    ) is None
+    assert repo.consultar(
+        identificador_do_perfil=perfil,
+        modo="real",
+        nome_do_modelo=modelo,
+        revisao_do_modelo="outra-revisao",
+        premissa=premissa,
+        hipotese=hipotese,
+    ) is None
