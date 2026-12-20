@@ -1227,7 +1227,3 @@ class OrquestradorDeConversa:
         registrar = getattr(self.agente, "registrar_evidencias_fora_do_escopo", None)
         if callable(registrar):
             registrar([item for item in recuperadas if item not in selecionadas])
-
-    def _verificar_resposta(self, resposta, mensagens):
-        texto, aprovado, origem, _ = self._verificar_resposta_detalhada(resposta, mensagens)
-        return texto, aprovado, origem
