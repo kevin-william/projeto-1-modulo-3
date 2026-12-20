@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -15,9 +14,10 @@ if str(RAIZ_DO_PROJETO) not in sys.path:
 
 from fonte.adaptadores.vetorizador_compativel import (
     DIMENSAO_DO_VETOR,
-    NOME_DO_MODELO_DE_VETORES,
     VetorizadorCompativelComBulas,
 )
+
+from fonte.cache.manifesto_indice_faiss import gerar_e_salvar_manifesto_faiss
 
 TRECHOS_DE_AMOSTRA_PADRAO = Path("dados/indice_vetorial_amostra/amostra_bulas_chunks.json")
 DIRETORIO_AMOSTRA_PADRAO = Path("dados/indice_vetorial_amostra")
@@ -54,7 +54,7 @@ def gerar_indice_amostra_portatil(
     diretorio_destino: Path = DIRETORIO_AMOSTRA_PADRAO,
     caminho_chunks_integral: Path | None = None,
 ) -> Path:
-    """Gera `amostra_bulas.faiss`, `amostra_bulas_chunks.json` e `manifesto_amostra.json`."""
+    """Gera `amostra_bulas.faiss`, `amostra_bulas_chunks.json` e `amostra_bulas_manifesto.json`."""
     if not caminho_trechos_json.is_file():
         if caminho_chunks_integral is None or not caminho_chunks_integral.is_file():
             raise FileNotFoundError(
@@ -79,7 +79,6 @@ def gerar_indice_amostra_portatil(
     diretorio_destino.mkdir(parents=True, exist_ok=True)
     caminho_faiss = diretorio_destino / "amostra_bulas.faiss"
     caminho_chunks = diretorio_destino / "amostra_bulas_chunks.json"
-    caminho_manifesto = diretorio_destino / "manifesto_amostra.json"
 
     faiss.write_index(indice, str(caminho_faiss))
     if caminho_trechos_json.resolve() != caminho_chunks.resolve():
@@ -88,20 +87,11 @@ def gerar_indice_amostra_portatil(
             encoding="utf-8",
         )
 
-    hash_trechos = hashlib.sha256(caminho_trechos_json.read_bytes()).hexdigest()
-    manifesto = {
-        "origem": "Subconjunto deterministico de piloto_jev_chunks.json (lote_integral_v43)",
-        "modelo_embeddings": NOME_DO_MODELO_DE_VETORES,
-        "dimensao_vetorial": DIMENSAO_DO_VETOR,
-        "metrica_faiss": "IndexFlatIP",
-        "total_trechos": len(trechos),
-        "posicoes_originais": list(POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL),
-        "sha256_trechos_amostra": hash_trechos,
-        "comando_de_geracao": "python scripts/gerar_amostra_portatil_faiss.py",
-    }
-    caminho_manifesto.write_text(
-        json.dumps(manifesto, ensure_ascii=False, indent=2),
-        encoding="utf-8",
+    gerar_e_salvar_manifesto_faiss(
+        diretorio_destino, "amostra",
+        caminho_faiss=caminho_faiss,
+        caminho_metadados=caminho_chunks,
+        quantidade_de_vetores=indice.ntotal,
     )
     return diretorio_destino
 

@@ -89,6 +89,8 @@ Antes de abrir a interface, este passo verifica a integridade do banco SQLite, v
 > **Por que esse passo importa?** Durante o uso normal do modo real, o sistema bloqueia downloads automáticos (`local_files_only=True`) para evitar surpresas em tempo de execução. Se o modelo ainda não estiver em cache, ele avisa de forma clara e pede para você rodar o comando acima.
 
 - **Se você só tem a amostra portátil:** mantenha `MODO_DO_INDICE_VETORIAL=amostra` (já vem no repositório) e, para validar sem NLI, use `--modo-verificacao simulado --modo-indice amostra`.
+
+  A amostra contém 14 trechos do arquivo `piloto_jev_chunks.json`, do lote `lote_integral_v43`, nas posições originais `0, 2, 5, 6, 678, 1728, 1966, 2577, 2578, 2812, 3053, 4098, 4127, 4171`. Para gerar o índice e seu manifesto verificável, execute `python scripts/gerar_amostra_portatil_faiss.py`.
 - **Se você tem o índice FAISS integral:** aponte a pasta em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` no `.env` e defina `MODO_DO_INDICE_VETORIAL=integral`.
 - **Catálogo de medicamentos:** o script atualiza automaticamente a tabela `catalogo_de_medicamentos_para_perfis`, preservando os medicamentos legados e qualquer item já vinculado a perfis ou conciliações.
 

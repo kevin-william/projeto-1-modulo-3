@@ -145,12 +145,13 @@ def test_buscador_faiss_amostra_portatil_identifica_origem_e_funciona_em_copia_l
         diretorio_destino=tmp_path / "indice_limpo",
         caminho_chunks_integral=None,
     )
-    assert (diretorio_indice / "manifesto_amostra.json").is_file()
+    assert (diretorio_indice / "amostra_bulas_manifesto.json").is_file()
 
     buscador = BuscadorVetorialFaiss(
         diretorio_do_indice=diretorio_indice,
         modo_do_indice="amostra",
         vetorizador=VetorizadorCompativelComBulas(),
+        exigir_manifesto=True,
     )
     assert isinstance(buscador, BuscadorVetorialDeBulas)
     assert buscador.total_de_vetores >= 10
@@ -173,12 +174,12 @@ def test_geracao_amostra_preserva_bytes_quando_entrada_e_destino_coincidem(tmp_p
     gerar_indice_amostra_portatil(caminho, tmp_path)
 
     assert caminho.read_bytes() == conteudo
-    manifesto = json.loads((tmp_path / "manifesto_amostra.json").read_text(encoding="utf-8"))
-    assert manifesto["sha256_trechos_amostra"] == hashlib.sha256(conteudo).hexdigest()
+    manifesto = json.loads((tmp_path / "amostra_bulas_manifesto.json").read_text(encoding="utf-8"))
+    assert manifesto["sha256_metadados"] == hashlib.sha256(conteudo).hexdigest()
     indice = faiss.read_index(str(tmp_path / "amostra_bulas.faiss"))
-    assert indice.ntotal == len(dados["chunks"]) == manifesto["total_trechos"]
-    assert indice.d == manifesto["dimensao_vetorial"]
-    buscador = BuscadorVetorialFaiss(diretorio_do_indice=tmp_path, modo_do_indice="amostra")
+    assert indice.ntotal == len(dados["chunks"]) == manifesto["quantidade_de_vetores"]
+    assert indice.d == manifesto["dimensao"]
+    buscador = BuscadorVetorialFaiss(diretorio_do_indice=tmp_path, modo_do_indice="amostra", exigir_manifesto=True)
     assert buscador.buscar_trechos("omeprazol etoricoxibe", 3).estado == EstadoDaConsulta.DADOS_ENCONTRADOS
 
 
