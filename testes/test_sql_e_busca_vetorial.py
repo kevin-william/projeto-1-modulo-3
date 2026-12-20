@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -135,7 +136,7 @@ def test_consultor_sql_interrompe_consulta_que_excede_orcamento(tmp_path: Path) 
 def test_buscador_faiss_amostra_portatil_identifica_origem_e_funciona_em_copia_limpa(
     tmp_path: Path,
 ) -> None:
-    trechos_origem = Path("dados/amostra_bulas/trechos_amostra.json")
+    trechos_origem = Path("dados/indice_vetorial_amostra/amostra_bulas_chunks.json")
     copia_trechos = tmp_path / "trechos_amostra.json"
     copia_trechos.write_text(trechos_origem.read_text(encoding="utf-8"), encoding="utf-8")
 
@@ -159,6 +160,42 @@ def test_buscador_faiss_amostra_portatil_identifica_origem_e_funciona_em_copia_l
     assert resultado.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL
     assert all(ev.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL for ev in resultado.evidencias)
     assert all("amostra portatil" in ev.referencia for ev in resultado.evidencias)
+
+
+@pytest.mark.integracao_local
+def test_geracao_amostra_preserva_bytes_quando_entrada_e_destino_coincidem(tmp_path: Path) -> None:
+    origem = Path("dados/indice_vetorial_amostra/amostra_bulas_chunks.json")
+    dados = json.loads(origem.read_text(encoding="utf-8"))
+    caminho = tmp_path / "amostra_bulas_chunks.json"
+    conteudo = json.dumps(dados, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    caminho.write_bytes(conteudo)
+
+    gerar_indice_amostra_portatil(caminho, tmp_path)
+
+    assert caminho.read_bytes() == conteudo
+    manifesto = json.loads((tmp_path / "manifesto_amostra.json").read_text(encoding="utf-8"))
+    assert manifesto["sha256_trechos_amostra"] == hashlib.sha256(conteudo).hexdigest()
+    indice = faiss.read_index(str(tmp_path / "amostra_bulas.faiss"))
+    assert indice.ntotal == len(dados["chunks"]) == manifesto["total_trechos"]
+    assert indice.d == manifesto["dimensao_vetorial"]
+    buscador = BuscadorVetorialFaiss(diretorio_do_indice=tmp_path, modo_do_indice="amostra")
+    assert buscador.buscar_trechos("omeprazol etoricoxibe", 3).estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+
+
+@pytest.mark.integracao_local
+def test_geracao_amostra_extrai_acervo_quando_entrada_ausente(tmp_path: Path) -> None:
+    from scripts.gerar_amostra_portatil_faiss import POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL
+
+    trecho = {"nome_arquivo": "bula.txt", "medicamento_normalizado": "teste", "texto": "teste medicamento"}
+    integral = tmp_path / "integral.json"
+    integral.write_text(json.dumps({"chunks": [trecho] * (max(POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL) + 1)}), encoding="utf-8")
+    entrada = tmp_path / "entrada.json"
+    destino = tmp_path / "indice"
+    gerar_indice_amostra_portatil(entrada, destino, integral)
+    extraidos = json.loads(entrada.read_text(encoding="utf-8"))["chunks"]
+    assert len(extraidos) == len(POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL)
+    assert json.loads((destino / "amostra_bulas_chunks.json").read_text(encoding="utf-8"))["chunks"] == extraidos
+    assert faiss.read_index(str(destino / "amostra_bulas.faiss")).ntotal == len(extraidos)
 
 
 @pytest.mark.integracao_local

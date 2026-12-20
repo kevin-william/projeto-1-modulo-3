@@ -1,4 +1,4 @@
-"""Gera a amostra portatil FAISS a partir dos trechos de referencia em `dados/amostra_bulas/`."""
+"""Gera a amostra portatil FAISS a partir dos trechos de referencia em `dados/indice_vetorial_amostra/`."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from fonte.adaptadores.vetorizador_compativel import (
     VetorizadorCompativelComBulas,
 )
 
-TRECHOS_DE_AMOSTRA_PADRAO = Path("dados/amostra_bulas/trechos_amostra.json")
+TRECHOS_DE_AMOSTRA_PADRAO = Path("dados/indice_vetorial_amostra/amostra_bulas_chunks.json")
 DIRETORIO_AMOSTRA_PADRAO = Path("dados/indice_vetorial_amostra")
 
 POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL: tuple[int, ...] = (
@@ -82,10 +82,11 @@ def gerar_indice_amostra_portatil(
     caminho_manifesto = diretorio_destino / "manifesto_amostra.json"
 
     faiss.write_index(indice, str(caminho_faiss))
-    caminho_chunks.write_text(
-        json.dumps({"chunks": trechos}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    if caminho_trechos_json.resolve() != caminho_chunks.resolve():
+        caminho_chunks.write_text(
+            json.dumps({"chunks": trechos}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
     hash_trechos = hashlib.sha256(caminho_trechos_json.read_bytes()).hexdigest()
     manifesto = {
