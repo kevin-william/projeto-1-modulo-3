@@ -1,4 +1,4 @@
-"""Testes unitarios e locais de deploy, bootstrap NLI por worker e tracing real."""
+"""Testes unitarios e locais de bootstrap NLI por worker no Agent Server local."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from pydantic import SecretStr
 
 from fonte.agente.deployment import (
     download_nli_remoto_autorizado,
@@ -15,34 +14,6 @@ from fonte.agente.deployment import (
     obter_ou_carregar_estrategia_nli_do_worker,
 )
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
-from scripts.publicar_agent_server import montar_variaveis_de_deploy
-
-
-@pytest.mark.unitario
-def test_montar_variaveis_de_deploy_valida_credenciais_e_configura_modo_real() -> None:
-    cfg_sem_llm = ConfiguracaoDoSistema(
-        supabase_url="https://projeto.supabase.co",
-        supabase_chave=SecretStr("sb_secret_teste"),
-        supabase_acervo="integral-abc",
-    )
-    with pytest.raises(ValueError, match="OPENCODE_GO_API_KEY"):
-        montar_variaveis_de_deploy(cfg_sem_llm)
-
-    cfg_valida = cfg_sem_llm.model_copy(
-        update={"chave_de_api_opencode_go": SecretStr("chave-opencode-teste")}
-    )
-    variaveis = montar_variaveis_de_deploy(cfg_valida)
-    assert variaveis["BACKEND_DO_INDICE_VETORIAL"] == "pgvector"
-    assert variaveis["PERMITIR_DOWNLOAD_MODELO_NLI"] == "true"
-    assert variaveis["LANGSMITH_HIDE_INPUTS"] == "true"
-    assert variaveis["LANGSMITH_HIDE_OUTPUTS"] == "true"
-    for legada in (
-        "MODO_DO_INDICE_VETORIAL",
-        "MODO_DE_EXECUCAO_DO_MODELO",
-        "MODO_DA_API_EXTERNA",
-        "MODO_DE_VERIFICACAO_FACTUAL",
-    ):
-        assert legada not in variaveis
 
 
 @pytest.mark.unitario

@@ -2,20 +2,22 @@
 
 > **Da ideia à prática:** um assistente multiagente construído com **LangChain** (`1.6.0`) e **LangGraph** (`1.3.3`) que consulta bulas médicas, verifica cada afirmação antes de responder e pede aprovação humana quando há conflito entre fontes.
 
-Em vez de depender de um único modelo respondendo "de cabeça", o sistema divide o trabalho entre papéis especializados com estado explícito: um **supervisor** coordena a conversa, um **Agent Router** escolhe a fonte certa (`FAISS` / `Supabase PGVector`, `SQLite` somente leitura ou `openFDA`), um **pesquisador** (via protocolo **A2A 1.0**) reúne as evidências, um **verificador NLI** (`mDeBERTa-v3-base-mnli-xnli`) checa se a resposta é sustentada pelos trechos, um **auditor** confere fidelidade às instruções do usuário e um **consenso ponderado** decide se o texto pode ser publicado ou se precisa de revisão humana.
+Em vez de depender de um único modelo respondendo "de cabeça", o sistema divide o trabalho entre papéis especializados com estado explícito: um **supervisor** coordena a conversa, um **Agent Router** escolhe a fonte certa (`FAISS` integral / `Supabase PGVector`, `SQLite` somente leitura ou `openFDA`), um **pesquisador** (via protocolo **A2A 1.0**) reúne as evidências, um **verificador NLI** (`mDeBERTa-v3-base-mnli-xnli`) checa se a resposta é sustentada pelos trechos, um **auditor** confere fidelidade às instruções do usuário e um **consenso ponderado** decide se o texto pode ser publicado ou se precisa de revisão humana.
 
-> **Aviso importante (uso acadêmico):** este projeto tem finalidade exclusivamente educacional e informativa. Ele não substitui orientação médica ou farmacêutica e **não deve ser usado com dados reais de saúde** — utilize sempre perfis sintéticos (a aplicação não possui controle de acesso para prontuários reais). No modo real, o contexto declarado do perfil sintético é enviado ao provedor do modelo configurado.
+O runtime opera **exclusivamente em modo real** com o **acervo integral** (25.924 trechos no FAISS local ou no Supabase PGVector), sem modo simulado nem índice de amostra no código de produção. Os dublês determinísticos existem apenas em `testes/dubles/` para manter a suíte padrão rápida e offline.
+
+> **Aviso importante (uso acadêmico):** este projeto tem finalidade exclusivamente educacional e informativa. Ele não substitui orientação médica ou farmacêutica e **não deve ser usado com dados reais de saúde** — utilize sempre perfis sintéticos (a aplicação não possui controle de acesso para prontuários reais). O contexto declarado do perfil sintético é enviado ao provedor do modelo configurado. A aplicação é executada **localmente** na máquina do operador (sem deploy em Agent Server hospedado).
 
 ## Por onde começar?
 
-- **Quero rodar o sistema completo com serviços reais (recomendado):** vá para [Configuração e Instalação](#configuração-e-instalação-dos-pré-requisitos-passo-a-passo) e em seguida siga o [BLOCO 2 — Modo Real](#bloco-2--como-rodar-de-verdade-modo-real--passo-a-passo-completo).
-- **Quero apenas testar rapidamente sem chaves de API:** siga a instalação e vá para o [BLOCO 1 — Modo Simulado / Offline](#bloco-1--como-rodar-para-testes-modo-simulado--offline).
+- **Quero rodar o sistema completo localmente com serviços reais (recomendado):** vá para [Configuração e Instalação](#configuração-e-instalação-dos-pré-requisitos-passo-a-passo) e em seguida siga o [BLOCO 2 — Execução Real Local](#bloco-2--como-rodar-de-verdade-execução-real-local--passo-a-passo-completo).
+- **Quero apenas validar o repositório sem chaves de API:** siga a instalação e vá para o [BLOCO 1 — Testes Offline](#bloco-1--como-rodar-os-testes-offline--sem-chaves-de-api).
 
 ## Sumário
 
 1. [Configuração e Instalação dos Pré-requisitos](#configuração-e-instalação-dos-pré-requisitos-passo-a-passo)
-2. [BLOCO 1 — Como Rodar para Testes (Modo Simulado / Offline)](#bloco-1--como-rodar-para-testes-modo-simulado--offline)
-3. [BLOCO 2 — Como Rodar de Verdade (Modo Real / Passo a Passo Completo)](#bloco-2--como-rodar-de-verdade-modo-real--passo-a-passo-completo)
+2. [BLOCO 1 — Como Rodar os Testes (Offline / Sem Chaves de API)](#bloco-1--como-rodar-os-testes-offline--sem-chaves-de-api)
+3. [BLOCO 2 — Como Rodar de Verdade (Execução Real Local / Passo a Passo Completo)](#bloco-2--como-rodar-de-verdade-execução-real-local--passo-a-passo-completo)
 4. [Visão Geral da Arquitetura](#visão-geral-da-arquitetura)
 5. [Mapa dos Cinco Cadernos](#mapa-dos-cinco-cadernos-competências-1-a-5)
 6. [Decisões Técnicas e Evidências da Rubrica](#verificação-factual-coerência-e-equivalência-moderna)
@@ -26,7 +28,7 @@ Em vez de depender de um único modelo respondendo "de cabeça", o sistema divid
 
 ## Configuração e Instalação dos Pré-requisitos (Passo a Passo)
 
-Este guia prepara o computador **uma única vez**. Depois disso, você poderá rodar tanto no modo real quanto no modo simulado sem repetir a instalação.
+Este guia prepara o computador **uma única vez**. Depois disso, você poderá rodar tanto a suíte offline quanto a execução real local sem repetir a instalação.
 
 ### Passo 1 — Conferir o que você precisa ter instalado
 
@@ -79,25 +81,25 @@ python3.12 scripts/preparar_ambiente.py --sem-lock
 Antes de abrir a interface, este passo verifica a integridade do banco SQLite, valida o backend integral configurado no `.env` (`BACKEND_DO_INDICE_VETORIAL=faiss` ou `pgvector`), sincroniza o catálogo de seleção de medicamentos e prepara/valida o modelo NLI local (`mDeBERTa-v3-base-mnli-xnli`) dentro de `saida/cache_huggingface`.
 
 ```powershell
-# Prepara tudo conforme o seu .env (baixa o modelo NLI na primeira vez no modo real)
+# Prepara tudo conforme o seu .env (baixa o modelo NLI na primeira vez)
 .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py
 
 # Para apenas conferir depois, estritamente offline (sem downloads)
 .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --apenas-validar
 ```
 
-> **Por que esse passo importa?** Durante o uso normal do modo real, o sistema bloqueia downloads automáticos (`local_files_only=True`) para evitar surpresas em tempo de execução. Se o modelo ainda não estiver em cache, ele avisa de forma clara e pede para você rodar o comando acima.
+> **Por que esse passo importa?** Durante o uso normal, o sistema bloqueia downloads automáticos (`local_files_only=True`) para evitar surpresas em tempo de execução. Se o modelo ainda não estiver em cache, ele avisa de forma clara e pede para você rodar o comando acima.
 
-- **Se você usa o índice FAISS integral:** aponte a pasta em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` no `.env` e execute `python scripts/preparar_recursos_locais.py --backend-indice faiss` (ou `--apenas-validar` para inspecionar sem baixar o modelo NLI).
-- **Se você usa Supabase PGVector:** aplique a migração aditiva `supabase/migrations/202612200001_procedencia_acervo_bulas.sql`, configure `SUPABASE_URL`, `SUPABASE_SECRET_KEY` e `SUPABASE_ACERVO`, e execute `python scripts/preparar_recursos_locais.py --backend-indice pgvector` (não exige FAISS local).
+- **Se você usa o índice FAISS integral:** aponte a pasta em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` no `.env` e execute `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --backend-indice faiss` (ou `--apenas-validar` para inspecionar sem baixar o modelo NLI).
+- **Se você usa Supabase PGVector:** aplique as migrações aditivas em `supabase/migrations/` (incluindo `202612200001_procedencia_acervo_bulas.sql`), registre a procedência do acervo integral, configure `SUPABASE_URL`, `SUPABASE_SECRET_KEY` e `SUPABASE_ACERVO`, e execute `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --backend-indice pgvector` (não exige FAISS local).
 - **Catálogo de medicamentos:** o script atualiza automaticamente a tabela `catalogo_de_medicamentos_para_perfis`, preservando os medicamentos legados e qualquer item já vinculado a perfis ou conciliações.
 
 ### Passo 5 — Instalar recursos opcionais (se for usar)
 
-Você só precisa destes dois comandos se quiser subir o **Agent Server (`langgraph dev`)** ou reproduzir a **comparação LangGraph vs. Google ADK**:
+Você só precisa destes dois comandos se quiser testar o **Agent Server local (`langgraph dev`)** ou reproduzir a **comparação LangGraph vs. Google ADK**:
 
 ```powershell
-# Para subir o Agent Server local (`langgraph dev`)
+# Para testar o Agent Server local (`langgraph dev` em 127.0.0.1:2024)
 .\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"
 
 # Para reproduzir a comparação LangGraph vs. Google ADK (isolado em pasta própria)
@@ -123,27 +125,12 @@ Você só precisa destes dois comandos se quiser subir o **Agent Server (`langgr
 
 ---
 
-## BLOCO 1 — Como Rodar para Testes (Modo Simulado / Offline)
+## BLOCO 1 — Como Rodar os Testes (Offline / Sem Chaves de API)
 
-> **[MODO DE TESTES / SIMULADO — OFFLINE]**
-> Use este bloco para validar o projeto, rodar a suíte automatizada, testar o Agent Server e navegar na interface Streamlit **sem chaves de API, sem custo e sem acesso à internet**.
+> **[SUÍTE AUTOMATIZADA — OFFLINE]**
+> O modo simulado e o índice de amostra foram removidos do código de produção (`fonte/`, `aplicacao_streamlit.py`, `scripts/`, `avaliacao/`). A suíte padrão de testes usa dublês explícitos em `testes/dubles/` e fixtures temporárias de FAISS integral para rodar **sem chaves de API, sem custo e sem acesso à internet**.
 
-### 1.1 Configurar o `.env` para testes offline
-
-Mantenha os valores padrão copiados de `.env.example`:
-
-```env
-MODO_DE_EXECUCAO_DO_MODELO=simulado
-MODO_DO_INDICE_VETORIAL=amostra
-MODO_DA_API_EXTERNA=simulado
-MODO_DE_VERIFICACAO_FACTUAL=simulado
-BACKEND_DO_INDICE_VETORIAL=faiss
-LANGSMITH_TRACING=false
-```
-
-*(Alternativamente, você pode sobrescrever temporariamente essas variáveis no próprio terminal PowerShell antes de subir os comandos abaixo.)*
-
-### 1.2 Executar a suíte automatizada (`pytest`)
+### 1.1 Executar a suíte automatizada (`pytest`)
 
 Por padrão (`pytest.ini`), testes marcados como `integracao_real` são excluídos automaticamente:
 
@@ -151,48 +138,15 @@ Por padrão (`pytest.ini`), testes marcados como `integracao_real` são excluíd
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-### 1.3 Subir a interface web Streamlit
+Para validar rapidamente as guardas de modo real único e compatibilidade de variáveis legadas:
 
 ```powershell
-$env:MODO_DE_EXECUCAO_DO_MODELO='simulado'
-$env:MODO_DE_VERIFICACAO_FACTUAL='simulado'
-$env:MODO_DA_API_EXTERNA='simulado'
-$env:MODO_DO_INDICE_VETORIAL='amostra'
-$env:BACKEND_DO_INDICE_VETORIAL='faiss'
-$env:LANGSMITH_TRACING='false'
-.\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py --server.port 8501
+.\.venv\Scripts\python.exe -m pytest -q testes/test_guarda_modo_real_unico.py testes/test_configuracao_legada.py
 ```
 
-Abra **`http://localhost:8501`** no navegador. Fluxos rápidos para testar:
-- **Consulta documental (FAISS):** *"Consulte a bula de etoricoxibe."*
-- **Atalho cadastral do perfil:** *"quais são meus medicamentos cadastrados?"*
-- **Memória de longo prazo (CoALA):** *"Tenho alergia a dipirona."* → confira a barra lateral e troque o perfil para verificar o isolamento.
-- **Checkpoint humano (`interrupt` / `authorize` / `resume`):** marque **Revisar antes de publicar**, envie *"Consulte a bula de etoricoxibe."*, preencha revisor/justificativa e teste **Aprovar**, **Rejeitar** ou **Reverificar e publicar edição**.
-- **Inspeção:** expanda **Inspeção de ferramentas, fontes e verificação** abaixo de cada resposta.
+### 1.2 Executar a avaliação de linha de base local (offline)
 
-Para parar o servidor, pressione `Ctrl+C` no terminal.
-
-### 1.4 Subir e validar o Agent Server local (`langgraph dev`)
-
-Em **um terminal PowerShell (Terminal 1)**:
-
-```powershell
-$env:LANGSMITH_TRACING='false'
-$env:MODO_DE_EXECUCAO_DO_MODELO='simulado'
-$env:MODO_DE_VERIFICACAO_FACTUAL='simulado'
-$env:MODO_DA_API_EXTERNA='simulado'
-$env:MODO_DO_INDICE_VETORIAL='amostra'
-$env:BACKEND_DO_INDICE_VETORIAL='faiss'
-.\scripts\iniciar_agent_server_local.ps1 -Porta 2024
-```
-
-Em **outro terminal PowerShell (Terminal 2)**, valide `threads`, `runs`, delegação A2A e pausa/retomada de revisão:
-
-```powershell
-.\.venv\Scripts\python.exe -m scripts.validar_agent_server --url http://127.0.0.1:2024
-```
-
-### 1.5 Executar os scripts de avaliação e comparação multiagente
+Os scripts de avaliação suportam injeção de componentes de teste apenas quando executados diretamente no fluxo offline de comparação/regressão, enquanto a CLI padrão de avaliação usa os serviços reais configurados no `.env`:
 
 ```powershell
 # 1. Comparação ReAct vs. Plan-and-Execute
@@ -204,122 +158,108 @@ Em **outro terminal PowerShell (Terminal 2)**, valide `threads`, `runs`, delega�
 # 3. Avaliação multiagente em 3 granularidades (resposta, passo, trajetória)
 .\.venv\Scripts\python.exe -m avaliacao.avaliar_multiagente
 
-# 4. Linha de base offline (gera saida/relatorio_avaliacao_langsmith.json)
-.\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith --modo-local
-
-# 5. Comparação LangGraph vs. Google ADK (requer saida/ambiente_adk)
+# 4. Comparação LangGraph vs. Google ADK (requer saida/ambiente_adk)
 $env:PYTHONPATH=(Resolve-Path saida/ambiente_adk).Path
 .\.venv\Scripts\python.exe -m avaliacao.comparar_agenttool_adk
 Remove-Item Env:PYTHONPATH
 ```
 
-### 1.6 Notas sobre perfis, histórico e busca
+### 1.3 Notas sobre configuração e perfis
 
+- As variáveis antigas de seleção de modo (`MODO_DE_EXECUCAO_DO_MODELO`, `MODO_DO_INDICE_VETORIAL`, `MODO_DA_API_EXTERNA`, `MODO_DE_VERIFICACAO_FACTUAL` e `CAMINHO_DO_INDICE_FAISS_AMOSTRA`) foram **removidas** do contrato ativo (`.env.example` e `langgraph.json`). Valores legados compatíveis ainda presentes em um `.env` antigo emitem apenas `DeprecationWarning`; valores simulados ou de amostra falham explicitamente.
 - Após alterar o `.env`, reinicie o Streamlit para carregar a nova configuração (variáveis de ambiente já definidas no processo têm precedência sobre o `.env`).
-- Cada combinação de perfil, sessão e modo tem seu próprio histórico e painel de inspeção; fatos declarados ficam vinculados ao perfil.
-- Na barra lateral, é possível selecionar qualquer perfil ou abrir **Novo usuário / perfil** para cadastrar perfis sintéticos com alergias, condições e múltiplos medicamentos selecionados do catálogo (`catalogo_de_medicamentos_para_perfis`).
+- Cada combinação de perfil e sessão tem seu próprio histórico e painel de inspeção; fatos declarados ficam vinculados ao perfil. Sessões históricas legadas com prefixo `streamlit:<modo>:` permanecem preservadas em disco.
 - Todos os perfis têm finalidade exclusivamente sintética e acadêmica; não utilize dados reais de saúde.
-- Na busca de bulas, o FAISS prioriza o nome completo normalizado e, quando necessário, aceita a substância-base sem formas salinas conhecidas. Cada referência informa o arquivo e, quando disponível, o `id_bula`.
-
-### 1.7 Executar os cinco cadernos em modo simulado
-
-```powershell
-foreach ($nb in @(
-    "cadernos/01_cadeia_executavel_mvp.ipynb",
-    "cadernos/02_agente_react_ferramentas_confiabilidade.ipynb",
-    "cadernos/03_memoria_curto_longo_prazo_chatbot.ipynb",
-    "cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb",
-    "cadernos/05_agente_integrador_verificacao_langsmith.ipynb"
-)) {
-    .\.venv\Scripts\python.exe -m jupyter nbconvert --to notebook --execute --output-dir saida/execucao_cadernos $nb
-}
-```
 
 ---
 
-## BLOCO 2 — Como Rodar de Verdade (Modo Real / Passo a Passo Completo)
+## BLOCO 2 — Como Rodar de Verdade (Execução Real Local / Passo a Passo Completo)
 
-> **[MODO REAL — EXECUÇÃO AO VIVO COM SERVIÇOS REAIS]**
-> Use este bloco para executar a plataforma completa com **LLM real (OpenCode Go)**, **openFDA Drug Label ao vivo**, **verificação factual real com `mDeBERTa-v3-base-mnli-xnli`**, **busca vetorial no Supabase PGVector hospedado** (ou FAISS integral local de 25.924 trechos) e **observabilidade no LangSmith**. O sistema **nunca faz fallback silencioso** para o modo simulado: se faltar chave, cache ou índice, ele falha com mensagem explícita.
+> **[EXECUÇÃO REAL LOCAL — SEM DEPLOY HOSPEDADO]**
+> Use este bloco para executar a plataforma completa na sua máquina com **LLM real (OpenCode Go)**, **openFDA Drug Label ao vivo**, **verificação factual real com `mDeBERTa-v3-base-mnli-xnli`**, **busca vetorial integral no Supabase PGVector** (ou FAISS integral local de 25.924 trechos) e **observabilidade/tracing no LangSmith**. O sistema **nunca faz fallback silencioso** para dublês: se faltar chave, cache, procedência ou índice, ele falha com mensagem explícita.
+>
+> **Decisão arquitetural (escopo acadêmico):** não há deploy de Agent Server hospedado (ex.: LangSmith Cloud). O Streamlit executa o grafo diretamente no mesmo processo local. O `langgraph dev` permanece disponível opcionalmente apenas em loopback (`127.0.0.1:2024`).
 
 ### Passo 2.1 — Conferir suas chaves e recursos antes de começar
 
-Para rodar a experiência completa (sem nada simulado), separe estes itens:
+Para rodar a experiência completa, separe estes itens:
 
 | Item | Obrigatório? | Para que serve |
 |---|---|---|
 | `OPENCODE_GO_API_KEY` | **Sim** | Autentica as chamadas reais de LLM e *tool calling* (OpenCode Go). |
 | Acesso à internet | **Sim** | Conecta com OpenCode Go, openFDA, Supabase, LangSmith e baixa o `mDeBERTa` na 1ª vez. |
-| `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_ACERVO` | Se usar `pgvector` | Conecta ao acervo de bulas hospedado no Supabase PGVector (25.924 trechos). |
-| `CAMINHO_DO_INDICE_FAISS_INTEGRAL` | Se usar `faiss` | Aponta para a pasta local com `piloto_jev.faiss` + `piloto_jev_chunks.json`. |
-| `LANGSMITH_API_KEY` (+ `LANGSMITH_WORKSPACE_ID` opcional) | Para *tracing* e avaliação | Registra execuções, datasets e experimentos no LangSmith. |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_ACERVO` | Se usar `pgvector` | Conecta ao acervo integral de bulas hospedado no Supabase PGVector (25.924 trechos). |
+| `CAMINHO_DO_INDICE_FAISS_INTEGRAL` | Se usar `faiss` | Aponta para a pasta local com `piloto_jev.faiss`, `piloto_jev_chunks.json` e `piloto_jev_manifesto.json`. |
+| `LANGSMITH_API_KEY` (+ `LANGSMITH_WORKSPACE_ID` opcional) | Para *tracing* e avaliação | Registra execuções, datasets e experimentos no LangSmith (não envolve deploy pago). |
 
-### Passo 2.2 — Configurar o arquivo `.env` para o Modo Real
+### Passo 2.2 — Configurar o arquivo `.env`
 
-Abra o `.env` na raiz do projeto (nunca versione o `.env` no Git) e preencha:
+Abra o `.env` na raiz do projeto (nunca versione o `.env` no Git) e preencha (conforme [`.env.example`](.env.example)):
 
 ```env
-# 1. Modelo de Linguagem Real (OpenCode Go)
-MODO_DE_EXECUCAO_DO_MODELO=opencode_go
+# 1. Modelo de Linguagem (OpenCode Go)
 OPENCODE_GO_API_KEY=sua_chave_opencode_go_aqui
 OPENCODE_GO_MODEL=minimax-m3
 OPENCODE_GO_PROTOCOL=anthropic
 OPENCODE_GO_BASE_URL=https://opencode.ai/inference/go/anthropic/v1
 
-# 2. Banco SQLite e Vector Store (pgvector hospedado OU faiss local)
+# 2. Banco Relacional SQLite e Backend Vetorial Integral (faiss ou pgvector)
 CAMINHO_DO_BANCO_SQLITE=dados/banco_medicamentos.sqlite3
-MODO_DO_INDICE_VETORIAL=integral
 BACKEND_DO_INDICE_VETORIAL=pgvector
-CAMINHO_DO_INDICE_FAISS_AMOSTRA=dados/indice_vetorial_amostra
+# Necessario quando BACKEND_DO_INDICE_VETORIAL=faiss
 CAMINHO_DO_INDICE_FAISS_INTEGRAL=C:/caminho/para/diretorio_do_indice_integral
 
-# 3. Supabase PGVector (necessario quando BACKEND_DO_INDICE_VETORIAL=pgvector)
+# Configuracao Supabase PGVector (obrigatoria quando BACKEND_DO_INDICE_VETORIAL=pgvector)
 SUPABASE_URL=https://<seu-projeto>.supabase.co
 SUPABASE_SECRET_KEY=sb_secret_sua_chave_aqui
 SUPABASE_ACERVO=integral-<hash-retornado-pelo-importador>
 
-# 4. API Externa openFDA Drug Label ao vivo
-MODO_DA_API_EXTERNA=real
+# 3. API Externa (openFDA Drug Label) e Servico Interno HTTP (loopback)
 URL_BASE_OPENFDA=https://api.fda.gov/drug/label.json
 PORTA_DO_SERVICO_INTERNO=0
 
-# 5. Verificacao Factual Real (mDeBERTa NLI local)
-MODO_DE_VERIFICACAO_FACTUAL=real
+# 4. Verificacao Factual por NLI (snapshot local)
 MODELO_DE_INFERENCIA_NATURAL=MoritzLaurer/mDeBERTa-v3-base-mnli-xnli
 REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL=8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c
 DIRETORIO_DE_CACHE_DE_MODELOS=saida/cache_huggingface
 LIMIAR_DE_VERIFICACAO_FACTUAL=0.75
 
-# 6. Rastreamento e Avaliacao no LangSmith
+# 5. Observabilidade e Avaliacao com LangSmith (tracing apenas — sem deploy hospedado)
 LANGSMITH_TRACING=true
 LANGSMITH_ENDPOINT=https://api.smith.langchain.com
 LANGSMITH_API_KEY=sua_chave_langsmith_aqui
 LANGSMITH_WORKSPACE_ID=
 LANGSMITH_PROJECT=agente-bulas-interacoes
+
+# 6. Politica de Cache
+CACHE_HABILITADO=true
+CACHE_TTL_OPENFDA_HORAS=24
+CACHE_RETENCAO_NLI_HORAS=168
+CACHE_LIMITE_MB=500
 ```
 
-| Variável | Valor no Modo Real | Efeito no sistema |
+| Variável | Papel | Efeito no sistema |
 |---|---|---|
-| `MODO_DE_EXECUCAO_DO_MODELO` | `opencode_go` | Usa `AdaptadorChatOpenCodeGo` com chamadas reais de LLM e *tool calling*. |
-| `BACKEND_DO_INDICE_VETORIAL` | `pgvector` ou `faiss` | Seleciona entre Supabase PGVector hospedado e índice FAISS local. |
-| `MODO_DO_INDICE_VETORIAL` | `integral` (ou `amostra`) | Seleciona entre o acervo integral (25.924 trechos) e a amostra portátil. |
-| `MODO_DA_API_EXTERNA` | `real` | Consulta `https://api.fda.gov/drug/label.json` em tempo real. |
-| `MODO_DE_VERIFICACAO_FACTUAL` | `real` | Carrega `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (rev `8adb042d`) localmente. |
-| `LANGSMITH_TRACING` | `true` | Envia traces do grafo, ferramentas e subgrafos ao LangSmith. |
+| `BACKEND_DO_INDICE_VETORIAL` | `pgvector` ou `faiss` | Seleciona entre Supabase PGVector e índice FAISS integral local. |
+| `CAMINHO_DO_INDICE_FAISS_INTEGRAL` | Caminho de pasta | Exigido apenas no backend `faiss` (validado contra manifesto SHA-256). |
+| `SUPABASE_URL` / `SUPABASE_SECRET_KEY` / `SUPABASE_ACERVO` | Credenciais Supabase | Exigidos no backend `pgvector` (procedência integral comprovada via RPC). |
+| `OPENCODE_GO_API_KEY` | Chave LLM | Autentica `AdaptadorChatOpenCodeGo` com chamadas reais e *tool calling*. |
+| `LANGSMITH_TRACING` | `true` / `false` | Envia traces do grafo, ferramentas e subgrafos ao LangSmith (observabilidade). |
+| `LANGSMITH_WORKSPACE_ID` | ID do workspace | Propagado para o ambiente do SDK quando necessário para evitar `403 Forbidden`. |
 
 ### Passo 2.3 — Preparar o cache NLI e validar recursos antes de subir
 
 Execute **uma vez** (ou sempre que alterar modelo/índice/acervo):
 
 ```powershell
-# 1. Baixa/valida o modelo mDeBERTa (~560 MB), valida o SQLite e sincroniza o catalogo do FAISS
+# 1. Baixa/valida o modelo mDeBERTa (~560 MB), valida o SQLite e o backend vetorial integral
 .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py
 
-# 2. (Se usar BACKEND_DO_INDICE_VETORIAL=pgvector) Valida acesso e proveniencia no Supabase hospedado
-.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado
+# 2. (Se usar BACKEND_DO_INDICE_VETORIAL=pgvector) Valida acesso e procedencia no Supabase hospedado
+.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado --saida saida/validacao_supabase_hospedado.json
 ```
 
-> **Resultado esperado:** mensagens `[OK]` para SQLite, índice FAISS, catálogo e `mDeBERTa`; no passo 2, `Escopo e proveniência validados.`
+> **Resultado esperado:** mensagens `[OK]` para acervo integral, catálogo e `mDeBERTa`; no passo 2, `Escopo e proveniência validados.`
 
 ### Passo 2.4 — Abrir a interface web Streamlit e fazer sua primeira conversa real
 
@@ -329,9 +269,8 @@ Execute **uma vez** (ou sempre que alterar modelo/índice/acervo):
    .\.venv\Scripts\streamlit.exe run aplicacao_streamlit.py --server.port 8501
    ```
 2. Abra **`http://localhost:8501`** no navegador.
-3. Olhe a barra lateral esquerda e confirme: **`Modo ativo: opencode_go`**.
-4. Escolha um perfil sintético (**Ana Sintética** ou **Carlos Sintético**) — ou clique em **Novo usuário / perfil** para criar um do zero (sempre com dados sintéticos).
-5. Experimente estas perguntas em sequência para ver cada camada trabalhando ao vivo:
+3. Escolha um perfil sintético (**Ana Sintética** ou **Carlos Sintético**) — ou clique em **Novo usuário / perfil** para criar um do zero (sempre com dados sintéticos).
+4. Experimente estas perguntas em sequência para ver cada camada trabalhando ao vivo:
    1. **Busca vetorial (Supabase PGVector ou FAISS integral):**
       > *"O que diz a bula sobre interação de etoricoxibe com varfarina?"*
    2. **Catálogo estruturado (SQLite somente leitura):**
@@ -343,22 +282,22 @@ Execute **uma vez** (ou sempre que alterar modelo/índice/acervo):
       > *(Observe a barra lateral atualizar com `[Fato declarado]`; depois troque de perfil para confirmar que a memória não vaza para outro usuário.)*
    5. **Checkpoint humano (`interrupt` / `authorize` / `resume`):**
       Marque a caixa **Revisar antes de publicar**, envie uma consulta documental e veja o sistema pausar antes de responder. Preencha seu identificador de revisor, uma justificativa e teste **Aprovar publicação**, **Rejeitar proposta** ou **Reverificar e publicar edição**.
-6. Abaixo de cada resposta, abra **Inspeção de ferramentas, fontes e verificação** para auditar qual ferramenta foi acionada, de onde veio cada trecho (`Supabase PGVector`, `SQLite`, `openFDA`, `FAISS`), o veredito NLI e a coerência lógica.
-7. Quando quiser encerrar, pressione `Ctrl+C` no terminal.
+5. Abaixo de cada resposta, abra **Inspeção de ferramentas, fontes e verificação** para auditar qual ferramenta foi acionada, de onde veio cada trecho (`Supabase PGVector`, `SQLite`, `openFDA`, `FAISS`), o veredito NLI e a coerência lógica.
+6. Quando quiser encerrar, pressione `Ctrl+C` no terminal.
 
 > **Por que o primeiro turno demora alguns segundos a mais?** Porque o PyTorch carrega o modelo `mDeBERTa` na memória na primeira verificação real. A partir do segundo turno, as respostas ficam bem mais rápidas.
 
-### Passo 2.5 — Subir o Agent Server (`langgraph dev`) no Modo Real
+### Passo 2.5 — (Opcional) Testar o Agent Server localmente (`langgraph dev`)
 
-Com o `.env` configurado no Passo 2.2 e `langgraph-cli[inmem]==0.5.2` instalado:
+Embora o projeto não utilize Agent Server hospedado na nuvem, você pode opcionalmente subir o contrato do `langgraph.json` em loopback local (`http://127.0.0.1:2024`) para inspecionar `threads`, `runs`, delegação A2A e retomada de revisão humana. Requer `langgraph-cli[inmem]==0.5.2`:
 
-**Terminal 1 (servidor):**
+**Terminal 1 (servidor local):**
 ```powershell
 $env:HF_HOME="saida/cache_huggingface"
 .\scripts\iniciar_agent_server_local.ps1 -Porta 2024
 ```
 
-**Terminal 2 (validação contra PGVector hospedado e revisão humana):**
+**Terminal 2 (validação em loopback):**
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.validar_agent_server `
     --url http://127.0.0.1:2024 `
@@ -368,24 +307,19 @@ $env:HF_HOME="saida/cache_huggingface"
 
 Para encerrar, pressione `Ctrl+C` no Terminal 1.
 
-### Passo 2.6 — Rodar avaliações e tracing no Modo Real
+### Passo 2.6 — Rodar avaliações e tracing no LangSmith
 
 ```powershell
 $env:HF_HOME="saida/cache_huggingface"
 
-# A. Avaliação local com NLI real (mDeBERTa) + openFDA real
+# A. Avaliação local com serviços reais (NLI mDeBERTa + openFDA)
 .\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith `
     --modo-local `
-    --modo-verificacao-factual real `
-    --modo-api-externa real `
     --caminho-saida saida/relatorio_avaliacao_nli_real_openfda.json
 
-# B. Experimento remoto completo no LangSmith (OpenCode Go + openFDA + mDeBERTa)
+# B. Experimento remoto no LangSmith (OpenCode Go + openFDA + mDeBERTa)
 .\.venv\Scripts\python.exe -m avaliacao.executar_avaliacao_langsmith `
     --modo-remoto `
-    --modo-modelo opencode_go `
-    --modo-api-externa real `
-    --modo-verificacao-factual real `
     --caminho-saida saida/relatorio_avaliacao_langsmith_remoto.json
 
 # C. Registrar trace real da consulta PGVector + pausa/retomada humana no LangSmith
@@ -414,22 +348,36 @@ $env:HF_HOME="saida/cache_huggingface"
 
 ### Passo 2.8 — Cadernos com integrações reais (opcional)
 
+Execute os cinco cadernos em modo real conforme o `.env` configurado:
+
+```powershell
+foreach ($nb in @(
+    "cadernos/01_cadeia_executavel_mvp.ipynb",
+    "cadernos/02_agente_react_ferramentas_confiabilidade.ipynb",
+    "cadernos/03_memoria_curto_longo_prazo_chatbot.ipynb",
+    "cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb",
+    "cadernos/05_agente_integrador_verificacao_langsmith.ipynb"
+)) {
+    .\.venv\Scripts\python.exe -m jupyter nbconvert --to notebook --execute --output-dir saida/execucao_cadernos $nb
+}
+```
+
 - **Caderno 02 (openFDA ao vivo):** usa `ClienteOpenFdaDrugLabel()` via `URL_BASE_OPENFDA`.
-- **Caderno 04 (FAISS integral ou PGVector):** defina `$env:BACKEND_DO_INDICE_VETORIAL="faiss"` com `$env:CAMINHO_DO_INDICE_FAISS_INTEGRAL="<caminho>"` (ou `pgvector` com credenciais Supabase).
+- **Caderno 04 (FAISS integral ou PGVector):** usa `BACKEND_DO_INDICE_VETORIAL` (`faiss` com `CAMINHO_DO_INDICE_FAISS_INTEGRAL`, ou `pgvector` com credenciais Supabase).
 
 ---
 
 ## Visão Geral da Arquitetura
 
-A plataforma separa **orquestração**, **pesquisa**, **verificação factual**, **auditoria de instruções** e **decisão de publicação** em contratos tipados e subgrafos independentes:
+A plataforma separa **orquestração**, **pesquisa**, **verificação factual**, **auditoria de instruções** e **decisão de publicação** em contratos tipados e subgrafos independentes — executados localmente no mesmo processo do Streamlit (ou opcionalmente via `langgraph dev` em loopback):
 
 ```mermaid
 flowchart LR
-    UI["Streamlit / Agent Server"] --> ORQ["OrquestradorDeConversa"]
+    UI["Streamlit (local)"] --> ORQ["OrquestradorDeConversa"]
     ORQ --> SUP["Supervisor (StateGraph)"]
     SUP --> RT["Agent Router"]
     RT --> PESQ["Pesquisadores (A2A + AgentTool)"]
-    PESQ --> VEC["FAISS / Supabase PGVector"]
+    PESQ --> VEC["FAISS integral / Supabase PGVector"]
     PESQ --> SQL["SQLite (read-only)"]
     PESQ --> FDA["openFDA"]
     PESQ --> COMP["Compor Proposta"]
@@ -444,19 +392,19 @@ flowchart LR
 
 ### Mapa de pastas
 
-- `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`), contratos Pydantic de domínio (`contratos_de_dominio.py`) e nove protocolos neutros (`protocolos_de_dominio.py`) com inversão de dependências.
-- `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI via `httpx`), `FabricaDeModelos` (somente modo real, sem fallback silencioso) e `VetorizadorCompativelComBulas` (`feature-hashing-bulas-1024d-v1`, calibrado contra os 4.174 vetores do índice integral com erro máximo `< 1e-5`).
+- `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`, com propagação segura de `LANGSMITH_WORKSPACE_ID` e aviso explícito para variáveis legadas), contratos Pydantic de domínio (`contratos_de_dominio.py`) e protocolos neutros (`protocolos_de_dominio.py`).
+- `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI via `httpx`), `FabricaDeModelos` (somente modo real, sem fallback silencioso) e `VetorizadorCompativelComBulas` (`feature-hashing-bulas-1024d-v1`).
 - `fonte/cadeias/`: templates reutilizáveis (`PromptTemplate`, `ChatPromptTemplate`, PTCF + Few-Shot + Chain-of-Thought), parser estruturado JSON com recuperação limitada (`AnalisadorDeSaidaComRecuperacao`), composição imperativa (`@chain`), declarativa (`LCEL |`), paralela (`RunnableParallel`) e roteamento dinâmico.
-- `fonte/observabilidade/`: `RegistradorDeExecucaoDoAgente` (`BaseCallbackHandler`) com latência, falhas e sanitização automática de segredos, eventos opcionais de progresso do turno (`EventoDeProgresso`, `AdaptadorCallbackDeProgresso`) independentes de interface e rastreamento thread-safe de hit/miss e proveniência dos dois níveis ativos de cache (`EventoDeCache`, `RastreadorDeCache`).
-- `fonte/ferramentas/`: ferramentas determinísticas (`ferramentas_fixas.py`), semânticas (`ferramentas_semanticas.py`), cliente **openFDA Drug Label** (`ferramenta_api_externa.py`), serviço interno HTTP em loopback (`servico_interno_protocolo.py`), **Text-to-Query** somente leitura com `set_authorizer` (`ferramenta_consulta_sql.py`), busca vetorial FAISS com validação de manifesto verificável de Nível 2 (`ferramenta_busca_vetorial.py` + `fonte/cache/manifesto_indice_faiss.py`, sem duplicar o índice existente) e transformação Multi-Query (`transformador_de_consulta.py`).
-- `fonte/memoria/`: gerenciamento de janela por poda (`trim_messages`) com sumarização incremental (`gerenciador_de_janela.py`), persistência transacional de perfis sintéticos e consulta ao catálogo de seleção de medicamentos (`repositorio_de_perfis.py`), extração e sincronização idempotente do catálogo de seleção a partir dos metadados FAISS validados por manifesto (`catalogo_medicamentos_faiss.py`), persistência atômica de turnos e listagem de sessões por perfil e modo (`repositorio_de_sessoes.py`, preservando sessões legadas sem prefixo `streamlit:<modo>:` sem expô-las quando o modo não é identificável), extração de fatos declarados (`fatos_declarados.py`), reconhecimento de intenção (`reconhecedor_de_intencao.py`) e memória de longo prazo CoALA isolada por perfil (`memoria_de_longo_prazo.py`).
-- `fonte/cache/`: cache Nível 1 de decisões NLI isolado por perfil/modo (`cache_decisoes_nli.py`), validação do manifesto FAISS Nível 2 (`manifesto_indice_faiss.py`) e limite compartilhado de armazenamento (`limite_compartilhado.py`, controlado por `CACHE_LIMITE_MB`). O piloto experimental de cache Nível 3 foi removido na limpeza de entrega para manter o código mais simples e direto.
-- `fonte/verificacao/`: verificação factual por NLI (`verificador_factual.py`, suportando substituto determinístico, `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` rev `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c` e cache Nível 1 de decisões NLI em `fonte/cache/cache_decisoes_nli.py` isolado por perfil/modo) e guardrail de coerência lógica (`validador_de_coerencia.py`).
-- `fonte/agente/`: ReAct em `StateGraph` e supervisor documental com subgrafos de pesquisa e verificação, integrados pelo `OrquestradorDeConversa`.
-- `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com seleção e cadastro dinâmico de perfis sintéticos na barra lateral (múltiplos medicamentos do catálogo com posologia própria e rótulos sem dados clínicos), listagem e retomada de sessões salvas por perfil e modo (usando identificadores estáveis sem expor texto sensível), modo configurado no ambiente, botão de nova conversa, indicador de progresso ao vivo via fila de eventos no contexto da thread principal (`st.status`, sem porcentagens fictícias), painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
+- `fonte/observabilidade/`: `RegistradorDeExecucaoDoAgente` (`BaseCallbackHandler`) com latência, falhas e sanitização automática de segredos, eventos de progresso do turno (`EventoDeProgresso`, `AdaptadorCallbackDeProgresso`) e rastreamento thread-safe de hit/miss e proveniência dos dois níveis ativos de cache (`EventoDeCache`, `RastreadorDeCache`).
+- `fonte/ferramentas/`: ferramentas determinísticas (`ferramentas_fixas.py`), semânticas (`ferramentas_semanticas.py`), cliente **openFDA Drug Label** (`ferramenta_api_externa.py`), serviço interno HTTP em loopback com ciclo de vida explícito (`servico_interno_protocolo.py`), **Text-to-Query** somente leitura com `set_authorizer` (`ferramenta_consulta_sql.py`), busca vetorial FAISS integral com validação de manifesto (`ferramenta_busca_vetorial.py`), buscador PGVector com validação estrita de procedência via RPC (`buscador_pgvector.py`) e transformação Multi-Query (`transformador_de_consulta.py`).
+- `fonte/memoria/`: gerenciamento de janela por poda (`trim_messages`) com sumarização incremental (`gerenciador_de_janela.py`), persistência transacional de perfis sintéticos e consulta ao catálogo de seleção (`repositorio_de_perfis.py`), extração e sincronização idempotente do catálogo a partir dos metadados FAISS validados por manifesto (`catalogo_medicamentos_faiss.py`), persistência atômica de turnos e listagem de sessões (`repositorio_de_sessoes.py`, preservando sessões legadas sem expô-las indevidamente), extração de fatos declarados (`fatos_declarados.py`), reconhecimento de intenção (`reconhecedor_de_intencao.py`) e memória de longo prazo CoALA isolada por perfil (`memoria_de_longo_prazo.py`).
+- `fonte/cache/`: cache Nível 1 de decisões NLI isolado por perfil (`cache_decisoes_nli.py`), validação do manifesto FAISS Nível 2 (`manifesto_indice_faiss.py`) e limite compartilhado de armazenamento (`limite_compartilhado.py`, controlado por `CACHE_LIMITE_MB`).
+- `fonte/verificacao/`: verificação factual por NLI (`verificador_factual.py`, usando `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` rev `8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c` e cache Nível 1) e guardrail de coerência lógica (`validador_de_coerencia.py`).
+- `fonte/agente/`: ReAct em `StateGraph`, supervisor documental com subgrafos de pesquisa e verificação, entrada local para `langgraph dev` (`deployment.py`, com carregamento único do NLI por worker) e `OrquestradorDeConversa`.
+- `aplicacao_streamlit.py`: interface conversacional local conectada exclusivamente ao `OrquestradorDeConversa`, com seleção e cadastro dinâmico de perfis sintéticos, retomada de sessões salvas, botão de nova conversa, indicador de progresso ao vivo (`st.status`), painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
 - `avaliacao/`: conjunto Ground Truth versionado (`1.0.0`), avaliadores compatíveis com LangSmith (`intermediate_step_correctness`, `corretude_semantica` e `verificacao_factual`) e executor CLI local/remoto.
-- `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`), preparo/validação de recursos (`preparar_recursos_locais.py`), importação e validação PGVector (`importar_bulas_pgvector.py`, `validar_supabase_hospedado.py`), tracing e publicação do Agent Server.
-- `testes/`: suíte automatizada (`pytest`) com testes offline, 5 marcadores de integração real e dublês tipados em `testes/dubles/`.
+- `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`), preparo/validação de recursos (`preparar_recursos_locais.py`), importação e validação PGVector (`importar_bulas_pgvector.py`, `validar_supabase_hospedado.py`), tracing (`registrar_trace_producao_langsmith.py`) e inicialização/validação do `langgraph dev` local (`iniciar_agent_server_local.ps1`, `validar_agent_server.py`). Não há script de deploy hospedado.
+- `testes/`: suíte automatizada (`pytest`) com testes offline, 5 marcadores de integração real, guardas de modo real único (`test_guarda_modo_real_unico.py`) e dublês tipados em `testes/dubles/`.
 
 ---
 
@@ -465,10 +413,10 @@ flowchart LR
 | Caderno | Competência | Escopo Demonstrado |
 |---|---|---|
 | [cadernos/01_cadeia_executavel_mvp.ipynb](cadernos/01_cadeia_executavel_mvp.ipynb) | Competência 1 | Anatomia de agentes, maturidade, planejamento hierárquico, templates, saída JSON e comparação `@chain` vs. `LCEL`. |
-| [cadernos/02_agente_react_ferramentas_confiabilidade.ipynb](cadernos/02_agente_react_ferramentas_confiabilidade.ipynb) | Competência 2 | Cadeias compostas, roteador dinâmico, prompt PTCF, callbacks, agente ReAct moderno (`create_agent`), confiabilidade e chamada à openFDA (`MODO_DA_API_EXTERNA=real` opcional). |
+| [cadernos/02_agente_react_ferramentas_confiabilidade.ipynb](cadernos/02_agente_react_ferramentas_confiabilidade.ipynb) | Competência 2 | Cadeias compostas, roteador dinâmico, prompt PTCF, callbacks, agente ReAct moderno (`create_agent`), confiabilidade e chamada à openFDA real. |
 | [cadernos/03_memoria_curto_longo_prazo_chatbot.ipynb](cadernos/03_memoria_curto_longo_prazo_chatbot.ipynb) | Competência 3 | Memória de curto prazo (poda + resumo incremental), memória CoALA de longo prazo isolada por perfil, reconhecimento de intenção e chatbot multi-turno. |
-| [cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb](cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb) | Competência 4 | Ferramentas fixas/semânticas, APIs externa e interna, Text-to-Query seguro em SQLite e diagnóstico antes/depois no índice FAISS (`MODO_DO_INDICE_VETORIAL=amostra` ou `integral`). |
-| [cadernos/05_agente_integrador_verificacao_langsmith.ipynb](cadernos/05_agente_integrador_verificacao_langsmith.ipynb) | Competência 5 | Agente integrador único, equivalência moderna frente a `create_openai_tools_agent`/`AgentExecutor`/`RunnableWithMessageHistory`, verificação factual NLI/coerência e análise da avaliação sistemática por modo. |
+| [cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb](cadernos/04_ferramentas_externas_sql_rag_diagnostico.ipynb) | Competência 4 | Ferramentas fixas/semânticas, APIs externa e interna, Text-to-Query seguro em SQLite e diagnóstico no acervo integral (FAISS ou Supabase PGVector). |
+| [cadernos/05_agente_integrador_verificacao_langsmith.ipynb](cadernos/05_agente_integrador_verificacao_langsmith.ipynb) | Competência 5 | Agente integrador único, equivalência moderna frente a `create_openai_tools_agent`/`AgentExecutor`/`RunnableWithMessageHistory`, verificação factual NLI/coerência e análise da avaliação sistemática. |
 
 ---
 
@@ -488,15 +436,15 @@ flowchart LR
     modelo -->|resposta ou limite de chamadas| Fim
 ```
 
-O [manifesto da linha de base](avaliacao/linha_de_base_langgraph.json) registra a avaliação anterior à reconstrução. Para reproduzir a comparação, execute o comando de avaliação local na revisão indicada no manifesto e na revisão atual e compare as métricas e ferramentas acionadas por caso.
+O [manifesto da linha de base](avaliacao/linha_de_base_langgraph.json) registra a avaliação anterior à reconstrução e é preservado como referência histórica. Para reproduzir a comparação, execute o comando de avaliação local na revisão indicada no manifesto e na revisão atual e compare as métricas e ferramentas acionadas por caso.
 
-No Streamlit, os checkpoints são persistidos em um SQLite separado, com o sufixo `.checkpoints.sqlite3` ao lado do banco configurado. A thread deriva do perfil autorizado, da sessão e do modo. O histórico visível usa os turnos confirmados no repositório de sessões, inclusive para conversas anteriores à instalação do checkpointer. A montagem local injeta `SqliteSaver`. A implantação gerenciada fornecerá seu próprio checkpointer na compilação do grafo.
+No Streamlit, os checkpoints são persistidos em um SQLite separado, com o sufixo `.checkpoints.sqlite3` ao lado do banco configurado. A thread deriva do perfil autorizado e da sessão. O histórico visível usa os turnos confirmados no repositório de sessões, inclusive para conversas anteriores à instalação do checkpointer. A montagem local injeta `SqliteSaver`.
 
 ### Plan-and-Execute
 
 O grafo alternativo planeja subtarefas documentais, executa cada uma pelo mesmo ReAct e permite uma nova tentativa quando a fonte fica indisponível. Os resultados e referências permanecem vinculados à subtarefa. Reproduza a comparação offline com `.\.venv\Scripts\python.exe -m avaliacao.comparar_arquiteturas_de_raciocinio`.
 
-| Caso simulado | ReAct | Plan-and-Execute |
+| Caso simulado (histórico offline) | ReAct | Plan-and-Execute |
 |---|---|---|
 | Busca simples | 1/1 consulta verificada, 1 chamada ao modelo | 1/1 consulta verificada, 1 chamada ao modelo |
 | Vários pares | 0/2 consultas verificadas individualmente, 1 chamada ao modelo | 1/2 consultas verificadas, 2 chamadas ao modelo |
@@ -514,7 +462,7 @@ flowchart LR
     Supervisor -->|pares insuficientes| Verificador
 ```
 
-Para inspecionar o efeito da coordenação, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`. O relatório local mostra a tarefa delegada, as fontes, a proposta, o parecer e a resposta publicada. No caso simulado sustentado, a proposta foi publicada sem alteração. No caso contraditório, a afirmação da proposta foi substituída por uma limitação.
+Para inspecionar o efeito da coordenação, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`. O relatório local mostra a tarefa delegada, as fontes, a proposta, o parecer e a resposta publicada. No caso sustentado, a proposta foi publicada sem alteração. No caso contraditório, a afirmação da proposta foi substituída por uma limitação.
 
 | Critério para este projeto | LangGraph | AutoGen AgentChat |
 |---|---|---|
@@ -546,49 +494,50 @@ O filtro documental usa padrões explícitos. Paráfrases podem passar pelo filt
 
 ### Recuperação de bulas no Supabase
 
-1. Aplique a [migração PGVector](supabase/migrations/202612180001_bulas_pgvector.sql) e, em seguida, a [migração de planejamento da busca](supabase/migrations/202612190001_planejar_busca_pgvector_por_consulta.sql) no projeto Supabase. As tabelas e as funções ficam restritas ao `service_role`.
+1. Aplique as migrações na ordem:
+   - [202612180001_bulas_pgvector.sql](supabase/migrations/202612180001_bulas_pgvector.sql) (schema e funções PGVector);
+   - [202612190001_planejar_busca_pgvector_por_consulta.sql](supabase/migrations/202612190001_planejar_busca_pgvector_por_consulta.sql) (planejamento da busca por consulta);
+   - [202612200001_procedencia_acervo_bulas.sql](supabase/migrations/202612200001_procedencia_acervo_bulas.sql) (registro e verificação estrita de procedência integral).
+   As tabelas e funções ficam restritas ao `service_role`.
 2. Configure `SUPABASE_URL` com a URL HTTPS do projeto e `SUPABASE_SECRET_KEY` com uma chave secret `sb_secret_...`. O backend também lê `SUPABASE_SERVICE_ROLE_KEY` para projetos com a chave JWT legada. [Chaves da API Supabase](https://supabase.com/docs/guides/getting-started/api-keys)
-3. Importe um índice FAISS com manifesto válido usando `.\.venv\Scripts\python.exe -m scripts.importar_bulas_pgvector dados/indice_vetorial_amostra --modo amostra`. Para o acervo integral, informe seu diretório e `--modo integral`.
-4. Informe a versão de `SUPABASE_ACERVO` exibida pelo importador e selecione `BACKEND_DO_INDICE_VETORIAL=pgvector`. Aplique `supabase/migrations/202612200001_procedencia_acervo_bulas.sql` para habilitar a verificação estrita de procedência integral.
-5. Execute `.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado`. O relatório em `saida/validacao_supabase_hospedado.json` registra a recuperação com proveniência e o caso sem correspondência.
+3. Importe o índice FAISS integral com manifesto válido usando `.\.venv\Scripts\python.exe -m scripts.importar_bulas_pgvector <diretorio_do_indice_integral> --modo integral`.
+4. Informe a versão de `SUPABASE_ACERVO` exibida pelo importador e selecione `BACKEND_DO_INDICE_VETORIAL=pgvector`.
+5. Valide sem depender de FAISS local:
+   ```powershell
+   .\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py --apenas-validar --backend-indice pgvector
+   .\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado --saida saida/validacao_supabase_t11.json
+   ```
 
-O acervo fica disponível após a confirmação da contagem importada. A identidade da versão deriva dos hashes dos vetores e metadados, e a reimportação usa a mesma chave por trecho. A consulta usa produto interno e reaproveita os filtros documentais e a proveniência da busca local. Para reproduzir offline, mantenha `BACKEND_DO_INDICE_VETORIAL=faiss`. [PGVector no Supabase](https://supabase.com/docs/guides/database/extensions/pgvector)
+A identidade da versão deriva dos hashes SHA-256 dos vetores e metadados (`integral-<sha256(sha256_faiss:sha256_metadados)>`). A RPC `metadados_do_acervo_de_bulas` comprova a procedência do acervo integral mesmo em máquinas sem o índice FAISS local. Para reproduzir com o índice local, mantenha `BACKEND_DO_INDICE_VETORIAL=faiss`. [PGVector no Supabase](https://supabase.com/docs/guides/database/extensions/pgvector)
 
-**Validação hospedada.** A publicação integral confirmou 25.924 trechos, e a reimportação encontrou zero faltantes. A busca de etoricoxibe retornou referências PGVector com `id_bula`, e o caso sem correspondência retornou ausência de dados. O grafo local também recuperou referências hospedadas com delegação A2A e retomou a mesma consulta após uma aprovação simulada. Os relatórios locais estão em `saida/validacao_supabase_hospedado.json` e `saida/validacao_grafo_local_pgvector.json`.
+**Validação hospedada.** A publicação integral confirmou **25.924 trechos** (`integral-fc3f0d0935c2eed3d41268d1515ad8bcf387757c7db025e8d5154d8b06ae29af`), com procedência integral registrada via `publicar_acervo_de_bulas_com_procedencia` (`sha256_faiss` e `sha256_metadados` conferidos contra `piloto_jev_manifesto.json`). A validação com `CAMINHO_DO_INDICE_FAISS_INTEGRAL` vazio passou integralmente: busca de `etoricoxibe` retornou 4 referências PGVector com `id_bula`, e o caso sem correspondência retornou `ausencia_de_dados` / `escopo_nao_resolvido` (`saida/validacao_supabase_t11.json`).
 
 **Incidentes no acervo hospedado e evidência de tracing.** A gravação de lotes e a busca por medicamento retornaram HTTP 500 com `SQLSTATE 57014` em momentos distintos. O importador passou a retomar pelos identificadores faltantes e a reduzir o lote após timeout. Na busca, o plano genérico levou 22,7 s no `EXPLAIN ANALYZE`. A migração `202612190001_planejar_busca_pgvector_por_consulta.sql` faz a função planejar com o filtro de produto efetivo. Após a mudança, seis consultas repetidas via Data API passaram em até 0,344 s por chamada (`saida/validacao_regressao_timeout_pgvector.json`). A execução ponta a ponta do supervisor contra o Supabase PGVector hospedado após a correção foi rastreada no [projeto LangSmith `agente-bulas-interacoes`](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/projects/p/2f7fa1ca-7727-4e50-b619-2095935dff20) via `.\.venv\Scripts\python.exe -m scripts.registrar_trace_producao_langsmith`, gerando `saida/evidencia_tracing_pgvector_langsmith.json` (run `01a28c93-7b1a-7562-8649-74aac87e4c51` em 583,9 ms fim a fim, além da pausa/retomada de revisão humana nos runs `01a28c93-7cd0-741b-b3af-f2b2e0355cea` e `01a28c93-7e43-729b-9b75-f0e6f566a8ea`).
 
-### Agent Server
+### Execução local e escopo do Agent Server
 
-O [manifesto LangGraph](langgraph.json) exporta o assistente `supervisor_documental`. A fatia usa perfis sintéticos, delegação A2A e os mesmos componentes de pesquisa e verificação do Streamlit. A autorização da publicação é interrompida e retomada no runtime do servidor. Clientes devem usar `multitask_strategy=reject` para submissões na mesma thread.
+O [manifesto LangGraph](langgraph.json) exporta o assistente `supervisor_documental` com os mesmos componentes de pesquisa e verificação do Streamlit (delegação A2A, pausa/retomada de revisão humana e `multitask_strategy=reject`).
+
+**Por decisão de escopo acadêmico, o serviço não é publicado em hospedagem externa (LangSmith Cloud):** o deploy hospedado adiciona custo recorrente sem necessidade para a execução local. O script de publicação remota (`scripts/publicar_agent_server.py`) e as chaves `LANGGRAPH_HOST_API_KEY` / `LANGGRAPH_API_KEY` foram removidos do repositório. O **LangSmith Tracing** (observabilidade e avaliação) continua ativo e validado.
+
+Para testar o contrato do Agent Server localmente em loopback:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"
-$env:LANGSMITH_TRACING="false"
-$env:BACKEND_DO_INDICE_VETORIAL="faiss"
-.\scripts\iniciar_agent_server_local.ps1
+.\scripts\iniciar_agent_server_local.ps1 -Porta 2024
 # Em outro terminal
-.\.venv\Scripts\python.exe -m scripts.validar_agent_server
+.\.venv\Scripts\python.exe -m scripts.validar_agent_server --url http://127.0.0.1:2024
 ```
 
-O comando grava os identificadores de threads e runs em `saida/validacao_agent_server.json`. Para a implantação gerenciada, use o manifesto e configure no serviço os modos de execução, o backend PGVector e as variáveis do LangSmith. Os metadados permitem correlacionar o run com a tarefa devolvida pelo pesquisador. A configuração do manifesto oculta entradas e saídas no LangSmith. O servidor local em memória destina-se à validação. [Agent Server local](https://docs.langchain.com/oss/python/langgraph/local-server) · [Estrutura de implantação](https://docs.langchain.com/oss/python/langgraph/application-structure)
+O comando grava os identificadores de threads e runs em `saida/validacao_agent_server.json`. [Agent Server local](https://docs.langchain.com/oss/python/langgraph/local-server) · [Estrutura de implantação](https://docs.langchain.com/oss/python/langgraph/application-structure)
 
-Para publicar a revisão no LangSmith Cloud, habilite a hospedagem de **Agent Servers** em uma organização com plano Plus ou superior e use uma credencial com permissão de deploy no workspace. Preencha `LANGGRAPH_HOST_API_KEY` se essa credencial for diferente da usada nas avaliações. O publicador usa `LANGSMITH_WORKSPACE_ID` para selecionar o workspace, salvo quando `LANGSMITH_TENANT_ID` já indicar outro destino. O comando empacota o commit `HEAD` e usa apenas o acervo e a chave do Supabase, os modos simulados e as opções de tracing como configuração do servidor. O Cloud fornece a credencial de tracing do deployment. [Criar um Agent Server no Cloud](https://docs.langchain.com/langsmith/deploy-to-cloud)
-
-```powershell
-.\.venv\Scripts\python.exe -m scripts.publicar_agent_server --nome bulas-supervisor-rubrica
-.\.venv\Scripts\python.exe -m scripts.validar_agent_server --url https://<agent-server> --autenticar --exigir-pgvector --saida saida/validacao_agent_server_hospedado.json
-```
-
-Use a URL fornecida pelo deploy. Se a chave de acesso aos runs for própria, configure `LANGGRAPH_API_KEY` no `.env`. Para a validação local com FAISS, use o comando anterior de loopback sem essas opções.
-
-**Incidente observado no Agent Server.** No run local `01a2877e-922a-704b-8ff3-ed63f5aee735`, uma mudança de dependência na venv acionou o recarregamento automático. O servidor aceitou o run, mas a chamada de espera recebeu HTTP 500 porque o processo gRPC auxiliar deixou de aceitar conexões. A inicialização agora valida dependências e desabilita o recarregamento. A repetição da consulta normal e da pausa/retomada foi concluída e exportada em `saida/validacao_agent_server.json`. Somado ao incidente `SQLSTATE 57014` no Supabase PGVector hospedado (rastreado no LangSmith em `saida/evidencia_tracing_pgvector_langsmith.json`), o ciclo de diagnóstico, correção e tracing está evidenciado; a hospedagem gerenciada no LangSmith Cloud (plano Plus) permanece opcional.
+**Incidente observado no Agent Server local.** No run local `01a2877e-922a-704b-8ff3-ed63f5aee735`, uma mudança de dependência na venv acionou o recarregamento automático. O servidor aceitou o run, mas a chamada de espera recebeu HTTP 500 porque o processo gRPC auxiliar deixou de aceitar conexões. A inicialização agora valida dependências e desabilita o recarregamento. A repetição da consulta normal e da pausa/retomada foi concluída e exportada em `saida/validacao_agent_server.json`.
 
 ### Avaliação do supervisor multiagente
 
 Execute `.\.venv\Scripts\python.exe -m avaliacao.avaliar_multiagente` para avaliar seis casos sintéticos. Os avaliadores medem a resposta publicada, os passos de cada papel e a trajetória observada dos nós e da tarefa A2A. Os casos incluem contradição, evidência ausente, fonte indisponível e retomada após uma decisão simulada de revisão humana.
 
-A avaliação da arquitetura final usou os componentes simulados e obteve média 1,00 nas três granularidades. O arquivo local é `saida/avaliacao_multiagente_final_langsmith.json`. Para registrar uma nova execução, use `--remoto --saida` com outro caminho. O experimento v2 permanece como referência anterior ao redesenho. [Experimento final bulas-supervisor-1d386d70](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/aa2f47e4-73e5-4662-90ed-721dc2cbcb71/compare?selectedSessions=9582e96c-0bdb-427e-96d9-ec7438a55ee5) · [Experimento v2](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/9d811146-ef3b-452c-8443-cf93354c3d2a/compare?selectedSessions=a127129f-e106-4c93-972c-2e697717f6a2)
+A avaliação histórica da arquitetura final obteve média 1,00 nas três granularidades (`saida/avaliacao_multiagente_final_langsmith.json`). Para registrar uma nova execução, use `--remoto --saida` com outro caminho. O experimento v2 permanece como referência anterior ao redesenho. [Experimento final bulas-supervisor-1d386d70](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/aa2f47e4-73e5-4662-90ed-721dc2cbcb71/compare?selectedSessions=9582e96c-0bdb-427e-96d9-ec7438a55ee5) · [Experimento v2](https://smith.langchain.com/o/34ec8d7f-5b7a-4f52-b0ae-f3b3d501322c/datasets/9d811146-ef3b-452c-8443-cf93354c3d2a/compare?selectedSessions=a127129f-e106-4c93-972c-2e697717f6a2)
 
 ### Auditoria dos padrões de coordenação
 
@@ -625,9 +574,9 @@ Remove-Item Env:PYTHONPATH
 
 ### Demonstração para a entrega multiagente
 
-No Streamlit simulado, selecione um perfil sintético, marque **Revisar antes de publicar** e envie uma consulta documental, por exemplo **Consulte a bula de etoricoxibe.** A interface mostra a delegação A2A, o retorno da pesquisa e a proposta. Preencha o identificador do revisor e a justificativa para retomar o mesmo turno. Para evidenciar o efeito de um parecer contraditório, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`.
+No Streamlit local, selecione um perfil sintético, marque **Revisar antes de publicar** e envie uma consulta documental, por exemplo **Consulte a bula de etoricoxibe.** A interface mostra a delegação A2A, o retorno da pesquisa e a proposta. Preencha o identificador do revisor e a justificativa para retomar o mesmo turno. Para evidenciar o efeito de um parecer contraditório, execute `.\.venv\Scripts\python.exe -m avaliacao.demonstrar_coordenacao`.
 
-O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgraph-multiagent.pdf`. A validação de deployment local (`langgraph.json`), o Supabase PGVector hospedado e o tracing no LangSmith (`agente-bulas-interacoes`) estão concluídos; permanecem apenas a gravação do vídeo de demonstração pelo aluno e, como opção externa, a publicação em hospedagem gerenciada (LangSmith Cloud plano Plus).
+O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgraph-multiagent.pdf`. A validação local (`langgraph.json`), o Supabase PGVector hospedado com procedência integral comprovada, as integrações reais (`opencode_go`, `openfda`, `faiss_integral`, `nli_real`) e o tracing/avaliação no LangSmith (`agente-bulas-interacoes`) estão concluídos. Não há deploy em Agent Server hospedado por decisão de escopo acadêmico.
 
 ---
 
@@ -637,10 +586,11 @@ O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgrap
   - `kevin_rodrigues_ai-agents_langgraph-multiagent.pdf` (entrega multiagente atual);
   - `kevin_rodrigues_ai-agents_langchain-agents.pdf` (módulo anterior).
 - **Relatórios JSON exportados (locais em `saida/`, fora do Git):**
+  - `validacao_supabase_t11.json` (validação da procedência integral PGVector sem FAISS local);
   - `avaliacao_multiagente_final_langsmith.json` (avaliação multiagente final em 3 granularidades — média `1.00`);
   - `evidencia_tracing_pgvector_langsmith.json` (tracing pós-correção do Supabase PGVector + pausa/retomada humana);
   - `validacao_supabase_hospedado.json` e `validacao_regressao_timeout_pgvector.json` (validação e correção `SQLSTATE 57014`);
-  - `validacao_agent_server.json` (validação de `threads`, `runs`, A2A e retomada no Agent Server);
+  - `validacao_agent_server.json` (validação local em loopback de `threads`, `runs`, A2A e retomada no `langgraph dev`);
   - `comparacao_raciocinio.json` (ReAct vs. Plan-and-Execute), `demonstracao_coordenacao.json` (A2A sustentado vs. contraditório) e `comparacao_agenttool_adk.json` (LangGraph vs. Google ADK);
   - `relatorio_avaliacao_langsmith.json`, `relatorio_avaliacao_nli_real_openfda.json` e `relatorio_avaliacao_langsmith_remoto.json`.
 - **Experimentos e projeto no LangSmith:**
@@ -656,7 +606,9 @@ O PDF da entrega local fica em `saida/entrega/kevin_rodrigues_ai-agents_langgrap
 | Sintoma | O que provavelmente aconteceu | Como resolver |
 |---|---|---|
 | `ErroDePreparacaoLocalDoModelo` | O modelo `mDeBERTa` ainda não foi baixado para o cache local configurado. | Rode `.\.venv\Scripts\python.exe scripts/preparar_recursos_locais.py` com acesso à internet e confira `DIRETORIO_DE_CACHE_DE_MODELOS`. |
-| `langgraph.exe` não encontrado | O pacote opcional do Agent Server não foi instalado na `.venv`. | Rode `.\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"`. |
-| Erro HTTP 401/403 ou falha de API remota | Chave ausente, expirada ou sem permissão no `.env`. | Revise `OPENCODE_GO_API_KEY`, `SUPABASE_SECRET_KEY` ou `LANGSMITH_API_KEY` no `.env` (o sistema nunca imprime o valor das chaves). |
+| `ErroDeProcedenciaPgVector` | O acervo PGVector não teve a migração `202612200001_procedencia_acervo_bulas.sql` aplicada ou a procedência registrada via RPC. | Aplique as 3 migrações em `supabase/migrations/`, registre a procedência com `publicar_acervo_de_bulas_com_procedencia` e valide com `.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado`. |
+| `DeprecationWarning` sobre variáveis `MODO_*` ou `CAMINHO_DO_INDICE_FAISS_AMOSTRA` | Seu `.env` local ainda mantém variáveis antigas removidas do contrato ativo. | Remova essas 5 variáveis do seu `.env` (use `.env.example` como referência). Valores simulados ou de amostra são rejeitados. |
+| `langgraph.exe` não encontrado | O pacote opcional do Agent Server local não foi instalado na `.venv`. | Rode `.\.venv\Scripts\python.exe -m pip install "langgraph-cli[inmem]==0.5.2"`. |
+| Erro HTTP 401/403 ou falha de API remota | Chave ausente, expirada ou workspace incorreto no `.env`. | Revise `OPENCODE_GO_API_KEY`, `SUPABASE_SECRET_KEY`, `LANGSMITH_API_KEY` e `LANGSMITH_WORKSPACE_ID` no `.env` (o sistema nunca imprime o valor das chaves). |
 | Alteração no `.env` não fez efeito no Streamlit | O servidor ainda está usando o contexto carregado na inicialização. | Pressione `Ctrl+C` e reinicie o Streamlit (lembrando que variáveis já definidas no terminal têm precedência sobre o `.env`). |
-| `HTTP 409 Conflict` no Agent Server | Duas requisições concorrentes foram enviadas para a mesma `thread_id`. | Comportamento esperado (`multitask_strategy="reject"`): aguarde a execução atual terminar ou conclua a revisão pendente antes de enviar outra consulta. |
+| `HTTP 409 Conflict` no Agent Server local | Duas requisições concorrentes foram enviadas para a mesma `thread_id`. | Comportamento esperado (`multitask_strategy="reject"`): aguarde a execução atual terminar ou conclua a revisão pendente antes de enviar outra consulta. |
