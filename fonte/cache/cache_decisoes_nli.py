@@ -228,38 +228,6 @@ class RepositorioDeCacheNliSqlite:
             aplicar_limite_compartilhado(conexao, self.limite_bytes, agora_iso)
         return True
 
-    def _aplicar_limite_de_armazenamento(
-        self, conexao: sqlite3.Connection, agora_iso: str
-    ) -> None:
-        total = conexao.execute(
-            "SELECT COALESCE(SUM(tamanho_bytes), 0) FROM cache_decisoes_nli"
-        ).fetchone()[0]
-        if total <= self.limite_bytes:
-            return
-
-        # 1. Remove entradas expiradas primeiro
-        conexao.execute(
-            "DELETE FROM cache_decisoes_nli WHERE expira_em_utc <= ?",
-            (agora_iso,),
-        )
-        total = conexao.execute(
-            "SELECT COALESCE(SUM(tamanho_bytes), 0) FROM cache_decisoes_nli"
-        ).fetchone()[0]
-        if total <= self.limite_bytes:
-            return
-
-        # 2. Remove entradas menos recentemente usadas (LRU) ate respeitar o limite
-        candidatos = conexao.execute(
-            """SELECT chave, tamanho_bytes
-               FROM cache_decisoes_nli
-               ORDER BY ultimo_acesso_em_utc ASC, criado_em_utc ASC, chave ASC"""
-        ).fetchall()
-        for chave_antiga, bytes_antigos in candidatos:
-            if total <= self.limite_bytes:
-                break
-            conexao.execute("DELETE FROM cache_decisoes_nli WHERE chave = ?", (chave_antiga,))
-            total -= int(bytes_antigos)
-
     def contar_entradas(self) -> int:
         with closing(self._conectar()) as conexao, conexao:
             return int(conexao.execute("SELECT COUNT(*) FROM cache_decisoes_nli").fetchone()[0])
