@@ -449,6 +449,28 @@ class OrquestradorDeConversa:
         )
         return RespostaDaConsulta(texto=anterior[1].conteudo)
 
+    def _responder_consulta_do_cadastro(
+        self, perfil: ContextoDeclaradoDoPerfil, chave_do_turno: tuple[str, str, str],
+        consulta: str, emitir: Callable[..., None],
+    ) -> RespostaDaConsulta:
+        resposta_cadastral = resposta_de_medicamentos_do_cadastro(perfil)
+        emitir(EtapaDeProgresso.PREPARACAO_CONTEXTO, EstadoDeProgresso.CONCLUSAO,
+               mensagem_curta="Cadastro do perfil consultado")
+        emitir(EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.INICIO,
+               mensagem_curta="Salvando turno no histórico")
+        try:
+            self.sessoes.registrar_turno(*chave_do_turno, [
+                MensagemDaConversa(papel=PapelDaMensagem.USUARIO, conteudo=consulta),
+                MensagemDaConversa(papel=PapelDaMensagem.ASSISTENTE, conteudo=resposta_cadastral),
+            ], [])
+        except Exception:
+            emitir(EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.FALHA,
+                   mensagem_curta="Falha ao salvar o turno no histórico")
+            raise
+        emitir(EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.CONCLUSAO,
+               mensagem_curta="Turno salvo no histórico")
+        return RespostaDaConsulta(texto=resposta_cadastral)
+
     def _executar_turno(
         self,
         identificador_do_perfil: str,
@@ -526,23 +548,9 @@ class OrquestradorDeConversa:
                         "O turno foi interrompido para evitar resposta sem contexto; verifique o banco local e tente novamente.",
                     )
                 if consulta_do_cadastro:
-                    resposta_cadastral = resposta_de_medicamentos_do_cadastro(leitura_perfil.perfil)
-                    emitir(EtapaDeProgresso.PREPARACAO_CONTEXTO, EstadoDeProgresso.CONCLUSAO,
-                           mensagem_curta="Cadastro do perfil consultado")
-                    emitir(EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.INICIO,
-                           mensagem_curta="Salvando turno no histórico")
-                    try:
-                        self.sessoes.registrar_turno(*chave_do_turno, [
-                            MensagemDaConversa(papel=PapelDaMensagem.USUARIO, conteudo=consulta),
-                            MensagemDaConversa(papel=PapelDaMensagem.ASSISTENTE, conteudo=resposta_cadastral),
-                        ], [])
-                    except Exception:
-                        emitir(EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.FALHA,
-                               mensagem_curta="Falha ao salvar o turno no histórico")
-                        raise
-                    emitir(EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.CONCLUSAO,
-                           mensagem_curta="Turno salvo no histórico")
-                    return RespostaDaConsulta(texto=resposta_cadastral)
+                    return self._responder_consulta_do_cadastro(
+                        leitura_perfil.perfil, chave_do_turno, consulta, emitir,
+                    )
                 mensagem_contexto_perfil, _ = construir_mensagem_de_contexto_do_perfil(
                     leitura_perfil.perfil,
                     limite_de_caracteres=self.limite_caracteres_contexto_perfil,
