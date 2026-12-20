@@ -21,6 +21,8 @@ def validar(url: str, *, api_key: str | None = None, exigir_pgvector: bool = Fal
     final_normal = cliente.threads.get_state(thread_normal)["values"]
     if not final_normal.get("resposta") or not final_normal.get("tarefa_a2a"):
         raise RuntimeError("O servidor não publicou a resposta com delegação A2A.")
+    if final_normal["resposta"].get("verificada") is not True:
+        raise RuntimeError("O Agent Server não retornou resposta verificada no cenário positivo.")
     if exigir_pgvector:
         referencias = final_normal["resposta"].get("referencias", [])
         if not referencias or any(not ref.startswith("Supabase PGVector (") for ref in referencias):

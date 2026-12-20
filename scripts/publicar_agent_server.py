@@ -29,6 +29,37 @@ def preparar_revisao(revisao: str, destino: Path) -> None:
     arquivo.unlink()
 
 
+def montar_variaveis_de_deploy(config) -> dict[str, str]:
+    """Valida credenciais obrigatorias e monta o ambiente restrito do Agent Server."""
+    if config.chave_de_api_opencode_go is None:
+        raise ValueError("Configure OPENCODE_GO_API_KEY antes de publicar o Agent Server.")
+    url = urlsplit(config.supabase_url)
+    if url.scheme != "https" or not url.hostname or url.username or not config.supabase_chave:
+        raise ValueError("Configure a URL HTTPS do Supabase e a SUPABASE_SECRET_KEY.")
+    if not config.supabase_acervo:
+        raise ValueError("Configure SUPABASE_ACERVO após publicar o índice integral.")
+    return {
+        "BACKEND_DO_INDICE_VETORIAL": "pgvector",
+        "MODO_DO_INDICE_VETORIAL": "integral",
+        "SUPABASE_URL": config.supabase_url,
+        "SUPABASE_SECRET_KEY": config.supabase_chave.get_secret_value(),
+        "SUPABASE_ACERVO": config.supabase_acervo,
+        "OPENCODE_GO_API_KEY": config.chave_de_api_opencode_go.get_secret_value(),
+        "OPENCODE_GO_MODEL": config.nome_do_modelo_opencode_go,
+        "OPENCODE_GO_PROTOCOL": config.protocolo_opencode_go,
+        "OPENCODE_GO_BASE_URL": config.endereco_base_opencode_go,
+        "MODO_DE_EXECUCAO_DO_MODELO": "opencode_go",
+        "MODO_DA_API_EXTERNA": "real",
+        "MODO_DE_VERIFICACAO_FACTUAL": "real",
+        "MODELO_DE_INFERENCIA_NATURAL": config.nome_do_modelo_de_inferencia_natural,
+        "REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL": config.revisao_do_modelo_de_inferencia_natural,
+        "PERMITIR_DOWNLOAD_MODELO_NLI": "true",
+        "LANGSMITH_TRACING": "true",
+        "LANGSMITH_HIDE_INPUTS": "true",
+        "LANGSMITH_HIDE_OUTPUTS": "true",
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nome", required=True, help="Nome do Agent Server de destino.")
@@ -41,29 +72,15 @@ def main() -> None:
     config = carregar_configuracao_do_sistema(carregar_arquivo_env=False)
     if not os.getenv("LANGGRAPH_HOST_API_KEY") and not config.chave_de_api_langsmith:
         parser.error("Configure uma chave autorizada no LANGGRAPH_HOST_API_KEY.")
-    url = urlsplit(config.supabase_url)
-    if url.scheme != "https" or not url.hostname or url.username or not config.supabase_chave:
-        parser.error("Configure a URL HTTPS do Supabase e a SUPABASE_SECRET_KEY.")
-    if not config.supabase_acervo:
-        parser.error("Configure SUPABASE_ACERVO após publicar o índice.")
+    try:
+        variaveis = montar_variaveis_de_deploy(config)
+    except ValueError as erro:
+        parser.error(str(erro))
     ambiente_cli = {**os.environ, "PYTHONUTF8": "1"}
     workspace = os.getenv("LANGSMITH_WORKSPACE_ID")
     if workspace and not ambiente_cli.get("LANGSMITH_TENANT_ID"):
         ambiente_cli["LANGSMITH_TENANT_ID"] = workspace
     revisao = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=RAIZ).strip()
-    variaveis = {
-        "BACKEND_DO_INDICE_VETORIAL": "pgvector",
-        "MODO_DO_INDICE_VETORIAL": config.modo_do_indice_vetorial,
-        "SUPABASE_URL": config.supabase_url,
-        "SUPABASE_SECRET_KEY": config.supabase_chave.get_secret_value(),
-        "SUPABASE_ACERVO": config.supabase_acervo,
-        "MODO_DE_EXECUCAO_DO_MODELO": "simulado",
-        "MODO_DA_API_EXTERNA": "simulado",
-        "MODO_DE_VERIFICACAO_FACTUAL": "simulado",
-        "LANGSMITH_TRACING": "true",
-        "LANGSMITH_HIDE_INPUTS": "true",
-        "LANGSMITH_HIDE_OUTPUTS": "true",
-    }
     diretorio = RAIZ / "saida"
     diretorio.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="deploy_agent_server_", dir=diretorio) as temporario:
