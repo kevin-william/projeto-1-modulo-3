@@ -159,7 +159,11 @@ def avaliar(remoto: bool) -> dict[str, Any]:
         config = carregar_configuracao_do_sistema()
         if config.chave_de_api_langsmith is None:
             raise ValueError("LANGSMITH_API_KEY é obrigatória para avaliar remotamente.")
-        cliente = Client(api_key=config.chave_de_api_langsmith.get_secret_value(), api_url=config.endereco_langsmith)
+        cliente = Client(
+            api_key=config.chave_de_api_langsmith.get_secret_value(),
+            api_url=config.endereco_langsmith,
+            workspace_id=config.workspace_id_langsmith or None,
+        )
         try:
             dataset = cliente.read_dataset(dataset_name=CONJUNTO)
         except LangSmithNotFoundError:

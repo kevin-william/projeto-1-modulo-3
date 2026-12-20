@@ -100,6 +100,7 @@ class ConfiguracaoDoSistema(BaseModel):
     rastreamento_langsmith_ativo: bool = False
     endereco_langsmith: str = ENDERECO_PADRAO_LANGSMITH
     chave_de_api_langsmith: SecretStr | None = None
+    workspace_id_langsmith: str = ""
     nome_do_projeto_langsmith: str = "agente-bulas-interacoes"
 
     cache_habilitado: bool = True
@@ -168,6 +169,11 @@ def carregar_configuracao_do_sistema(
     chave_langsmith = ler_variavel_com_alternativas(
         mapa_de_ambiente, ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY")
     )
+    workspace_langsmith = ler_variavel_com_alternativas(
+        mapa_de_ambiente, ("LANGSMITH_WORKSPACE_ID", "LANGSMITH_TENANT_ID")
+    )
+    if ambiente is None and carregar_arquivo_env and workspace_langsmith:
+        os.environ.setdefault("LANGSMITH_WORKSPACE_ID", workspace_langsmith)
     rastreamento_textual = ler_variavel_com_alternativas(
         mapa_de_ambiente, ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"), "false"
     )
@@ -245,6 +251,7 @@ def carregar_configuracao_do_sistema(
             ENDERECO_PADRAO_LANGSMITH,
         ),
         chave_de_api_langsmith=converter_texto_para_segredo(chave_langsmith),
+        workspace_id_langsmith=workspace_langsmith,
         nome_do_projeto_langsmith=ler_variavel_com_alternativas(
             mapa_de_ambiente,
             ("LANGSMITH_PROJECT", "LANGCHAIN_PROJECT"),

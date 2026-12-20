@@ -483,6 +483,7 @@ def executar_avaliacao_remota_langsmith(
     cliente = cliente_langsmith or Client(
         api_key=configuracao.chave_de_api_langsmith.get_secret_value(),
         api_url=configuracao.endereco_langsmith,
+        workspace_id=configuracao.workspace_id_langsmith or None,
     )
     conjunto = garantir_conjunto_no_langsmith(cliente, nome_do_conjunto, casos_ativos)
 

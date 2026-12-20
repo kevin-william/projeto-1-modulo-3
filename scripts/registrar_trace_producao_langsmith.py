@@ -109,6 +109,7 @@ def executar_e_registrar(caminho_saida: Path) -> dict:
     cliente = Client(
         api_key=config.chave_de_api_langsmith.get_secret_value(),
         api_url=config.endereco_langsmith,
+        workspace_id=config.workspace_id_langsmith or None,
     )
     cliente.flush()
     projeto = cliente.read_project(project_name=config.nome_do_projeto_langsmith)

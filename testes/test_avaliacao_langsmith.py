@@ -309,15 +309,8 @@ def test_modo_remoto_sem_chave_langsmith_falha_com_erro_orientativo() -> None:
 @pytest.mark.integracao_real
 @pytest.mark.langsmith
 def test_integracao_real_langsmith_isolada_com_servicos_simulados(tmp_path: Path) -> None:
-    """Valida a publicacao de dataset e experimento no LangSmith isolando demais servicos."""
-    configuracao = carregar_configuracao_do_sistema().model_copy(
-        update={
-            "modo_de_execucao_do_modelo": "simulado",
-            "modo_da_api_externa": "simulado",
-            "modo_do_indice_vetorial": "amostra",
-            "modo_de_verificacao_factual": "simulado",
-        }
-    )
+    """Valida a publicacao de dataset e experimento no LangSmith com a configuracao atual."""
+    configuracao = carregar_configuracao_do_sistema()
     if configuracao.chave_de_api_langsmith is None:
         pytest.skip("LANGSMITH_API_KEY nao configurada no ambiente.")
 

@@ -98,3 +98,32 @@ def test_precedencia_ambiente_sobre_env_e_respeitada_na_validacao_legada(
     monkeypatch.setenv("MODO_DE_EXECUCAO_DO_MODELO", "opencode_go")
     with pytest.warns(DeprecationWarning, match="MODO_DE_EXECUCAO_DO_MODELO"):
         carregar_configuracao_do_sistema(carregar_arquivo_env=True)
+
+
+@pytest.mark.integracao_local
+def test_workspace_id_langsmith_propaga_do_env_e_respeita_precedencia_do_ambiente(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("LANGSMITH_WORKSPACE_ID=ws-do-env\n", encoding="utf-8")
+    monkeypatch.delenv("LANGSMITH_WORKSPACE_ID", raising=False)
+    monkeypatch.delenv("LANGSMITH_TENANT_ID", raising=False)
+
+    cfg_env = carregar_configuracao_do_sistema(carregar_arquivo_env=True)
+    assert cfg_env.workspace_id_langsmith == "ws-do-env"
+    assert os.environ.get("LANGSMITH_WORKSPACE_ID") == "ws-do-env"
+
+    monkeypatch.setenv("LANGSMITH_WORKSPACE_ID", "ws-do-ambiente")
+    cfg_amb = carregar_configuracao_do_sistema(carregar_arquivo_env=True)
+    assert cfg_amb.workspace_id_langsmith == "ws-do-ambiente"
+    assert os.environ.get("LANGSMITH_WORKSPACE_ID") == "ws-do-ambiente"
+
+    # Ambiente explicito em dict nao altera os.environ
+    cfg_dict = carregar_configuracao_do_sistema(
+        ambiente={"LANGSMITH_WORKSPACE_ID": "ws-explicito"},
+        carregar_arquivo_env=False,
+    )
+    assert cfg_dict.workspace_id_langsmith == "ws-explicito"
+    assert os.environ.get("LANGSMITH_WORKSPACE_ID") == "ws-do-ambiente"
