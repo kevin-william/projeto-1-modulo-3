@@ -14,7 +14,6 @@ from langchain_core.messages import (
 )
 
 from fonte.configuracao.contratos_de_dominio import MensagemDaConversa, PapelDaMensagem
-from fonte.configuracao.protocolos_de_dominio import GerenciadorDeJanelaDeContexto
 
 
 def converter_para_mensagens_langchain(

@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-import logging
 import re
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -105,7 +104,6 @@ def consulta_direcional_faiss(origem: str, destino: str) -> str:
 
 
 LIMITE_CARACTERES_CONTEXTO_PERFIL = 2000
-_LOG = logging.getLogger(__name__)
 _CONFLITO_DOCUMENTAL = "Limitação: há conflito entre as fontes documentais consultadas."
 _DELIMITADOR_ABERTURA_PERFIL = "<dados_declarados_do_perfil_nao_confiaveis>"
 _DELIMITADOR_FECHAMENTO_PERFIL = "</dados_declarados_do_perfil_nao_confiaveis>"
@@ -459,7 +457,6 @@ class OrquestradorDeConversa:
             EstadoDeProgresso.INICIO,
             mensagem_curta="Preparando contexto e histórico da conversa",
         )
-        fatos: list[str] = []
         try:
             anterior = self.sessoes.buscar_turno(*chave_do_turno)
             if anterior:

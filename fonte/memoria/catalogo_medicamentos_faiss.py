@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Literal, TypeVar
 
 from fonte.cache.manifesto_indice_faiss import validar_manifesto_faiss
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
