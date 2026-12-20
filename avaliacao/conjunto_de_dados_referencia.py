@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field
 
 from fonte.configuracao.contratos_de_dominio import ClassificacaoFactual
 
-VERSAO_DO_CONJUNTO_DE_DADOS = "1.0.0"
-NOME_BASE_DO_CONJUNTO_LANGSMITH = "agente-bulas-referencia-v1"
+VERSAO_DO_CONJUNTO_DE_DADOS = "2.0.0"
+NOME_BASE_DO_CONJUNTO_LANGSMITH = "agente-bulas-referencia-v2"
 
 
 class CasoDeAvaliacaoDeReferencia(BaseModel):
@@ -70,7 +70,7 @@ def obter_conjunto_de_dados_de_referencia() -> list[CasoDeAvaliacaoDeReferencia]
                 "Em estudos clinicos com etoricoxibe, foi observada maior incidencia de reacoes "
                 "adversas nos pacientes mais idosos em comparacao com os mais jovens."
             ),
-            fontes_de_referencia=["amostra_portatil"],
+            fontes_de_referencia=["acervo_integral"],
             ferramentas_esperadas=["buscar_trechos_de_bulas"],
             exigir_ordem_das_ferramentas=True,
             classificacao_factual_esperada=ClassificacaoFactual.SUSTENTACAO,

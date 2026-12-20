@@ -14,9 +14,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.base import BaseCheckpointSaver
+
+
+class ContadorDeInvocacoesDeModelo(BaseCallbackHandler):
+    """Conta invocacoes reais de modelos de chat via callbacks do LangChain."""
+
+    def __init__(self) -> None:
+        self.total_de_invocacoes = 0
+
+    def on_chat_model_start(self, serialized: Any, messages: Any, **kwargs: Any) -> None:
+        self.total_de_invocacoes += 1
+
+    def reiniciar(self) -> None:
+        self.total_de_invocacoes = 0
 
 from aplicacao_streamlit import (
     AgenteObservavel,
@@ -207,6 +221,8 @@ class DependenciasDeAvaliacao:
     modo_da_api_externa: str
     modo_de_verificacao_factual: str
     segredos_a_ocultar: tuple[str, ...] = ()
+    backend_do_indice_vetorial: str = "faiss"
+    identidade_do_acervo: str = ""
     _pilha_de_recursos: ExitStack | None = field(default=None, repr=False, compare=False)
 
     def fechar(self) -> None:
@@ -268,12 +284,24 @@ def montar_dependencias_para_avaliacao(
             else configuracao.caminho_do_indice_vetorial_amostra
         )
         if configuracao.backend_do_indice_vetorial == "pgvector":
-            buscador_vetorial = construir_buscador_pgvector(configuracao)
+            buscador_vetorial = construir_buscador_pgvector(
+                configuracao, exigir_procedencia=True
+            )
             pilha.callback(buscador_vetorial.fechar)
+            identidade_acervo = (
+                buscador_vetorial.metadados_validados.versao
+                if buscador_vetorial.metadados_validados is not None
+                else configuracao.supabase_acervo
+            )
         else:
             buscador_vetorial = BuscadorVetorialFaiss(
                 diretorio_do_indice=diretorio_indice,
                 modo_do_indice=configuracao.modo_do_indice_vetorial,
+            )
+            identidade_acervo = (
+                f"{configuracao.modo_do_indice_vetorial}-{buscador_vetorial.manifesto_validado.sha256_faiss[:12]}"
+                if buscador_vetorial.manifesto_validado is not None
+                else configuracao.modo_do_indice_vetorial
             )
         consultor_sql = ConsultorSqlSeguroEmSqlite(banco_inicializado)
         gerenciador_de_janela = GerenciadorDeJanelaComPoda(limite_de_tokens=8000)
@@ -328,6 +356,8 @@ def montar_dependencias_para_avaliacao(
             modo_da_api_externa=configuracao.modo_da_api_externa,
             modo_de_verificacao_factual=configuracao.modo_de_verificacao_factual,
             segredos_a_ocultar=segredos,
+            backend_do_indice_vetorial=configuracao.backend_do_indice_vetorial,
+            identidade_do_acervo=identidade_acervo,
             _pilha_de_recursos=pilha,
         )
     except BaseException:

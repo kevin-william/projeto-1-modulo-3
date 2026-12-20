@@ -301,3 +301,50 @@ def test_experimento_remoto_impede_subconjunto_no_dataset_canonico() -> None:
             casos=obter_conjunto_de_dados_de_referencia()[:2],
             cliente_langsmith=object(),
         )
+
+
+@pytest.mark.unitario
+def test_versoes_dos_conjuntos_e_contador_de_invocacoes() -> None:
+    from avaliacao.avaliar_multiagente import CONJUNTO
+    from avaliacao.executar_avaliacao_langsmith import ContadorDeInvocacoesDeModelo
+
+    assert VERSAO_DO_CONJUNTO_DE_DADOS == "2.0.0"
+    assert NOME_BASE_DO_CONJUNTO_LANGSMITH == "agente-bulas-referencia-v2"
+    assert CONJUNTO == "bulas-supervisor-multiagente-v5"
+
+    linha_base = Path("avaliacao/linha_de_base_langgraph.json")
+    assert linha_base.is_file()
+
+    contador = ContadorDeInvocacoesDeModelo()
+    contador.on_chat_model_start({}, [])
+    contador.on_chat_model_start({}, [])
+    assert contador.total_de_invocacoes == 2
+    contador.reiniciar()
+    assert contador.total_de_invocacoes == 0
+
+
+@pytest.mark.integracao_local
+def test_montar_dependencias_para_avaliacao_exige_procedencia_no_pgvector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from avaliacao.executar_avaliacao_langsmith import montar_dependencias_para_avaliacao
+
+    chamada: dict[str, object] = {}
+
+    def construir_fake(_cfg, *, exigir_procedencia=False):
+        chamada["exigir_procedencia"] = exigir_procedencia
+        raise ValueError("procedencia estrita acionada")
+
+    monkeypatch.setattr(
+        "avaliacao.executar_avaliacao_langsmith.construir_buscador_pgvector",
+        construir_fake,
+    )
+    cfg = ConfiguracaoDoSistema(
+        backend_do_indice_vetorial="pgvector",
+        modo_do_indice_vetorial="integral",
+        supabase_url="https://supabase.invalid",
+        supabase_acervo="integral-teste",
+    )
+    with pytest.raises(ValueError, match="procedencia estrita acionada"):
+        montar_dependencias_para_avaliacao(cfg, tmp_path / "aval.sqlite3")
+    assert chamada["exigir_procedencia"] is True
