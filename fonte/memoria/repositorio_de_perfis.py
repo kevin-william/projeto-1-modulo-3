@@ -20,7 +20,6 @@ from fonte.configuracao.contratos_de_dominio import (
 )
 
 ALERGIA_PADRAO = "nenhuma alergia informada"
-CONDICAO_PADRAO_LEGADA = "nenhuma condicao informada"
 PROVENIENCIA_PERFIL_DECLARADO = "cadastro_sintetico_declarado"
 
 _TEXTOS_PADRAO_LEGADOS_AUSENCIA: frozenset[str] = frozenset(

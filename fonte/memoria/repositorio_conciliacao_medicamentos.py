@@ -19,17 +19,6 @@ from fonte.configuracao.contratos_de_dominio import (
     VinculoDeConciliacaoDeMedicamento,
 )
 
-METODOS_PROIBIDOS_PARA_APROVACAO_AUTOMATICA: frozenset[str] = frozenset(
-    {
-        "llm",
-        "similaridade",
-        "aproximado",
-        "nome_exato_sem_identificador",
-        "candidato_textual",
-    }
-)
-
-
 def normalizar_termo_regulatorio(texto: str) -> str:
     """Normaliza nome ou ingrediente apenas para indexacao/comparacao deterministica."""
     sem_acentos = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode("ascii")
