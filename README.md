@@ -76,7 +76,7 @@ python3.12 scripts/preparar_ambiente.py --sem-lock
 
 ### Passo 4 — Preparar e validar os recursos locais
 
-Antes de abrir a interface, este passo verifica a integridade do banco SQLite, valida o índice FAISS configurado no `.env`, sincroniza o catálogo de seleção de medicamentos e — quando `MODO_DE_VERIFICACAO_FACTUAL=real` — baixa e valida o modelo NLI local (`mDeBERTa-v3-base-mnli-xnli`) dentro de `saida/cache_huggingface`.
+Antes de abrir a interface, este passo verifica a integridade do banco SQLite, valida o backend integral configurado no `.env` (`BACKEND_DO_INDICE_VETORIAL=faiss` ou `pgvector`), sincroniza o catálogo de seleção de medicamentos e prepara/valida o modelo NLI local (`mDeBERTa-v3-base-mnli-xnli`) dentro de `saida/cache_huggingface`.
 
 ```powershell
 # Prepara tudo conforme o seu .env (baixa o modelo NLI na primeira vez no modo real)
@@ -88,10 +88,8 @@ Antes de abrir a interface, este passo verifica a integridade do banco SQLite, v
 
 > **Por que esse passo importa?** Durante o uso normal do modo real, o sistema bloqueia downloads automáticos (`local_files_only=True`) para evitar surpresas em tempo de execução. Se o modelo ainda não estiver em cache, ele avisa de forma clara e pede para você rodar o comando acima.
 
-- **Se você só tem a amostra portátil:** mantenha `MODO_DO_INDICE_VETORIAL=amostra` (já vem no repositório) e, para validar sem NLI, use `--modo-verificacao simulado --modo-indice amostra`.
-
-  A amostra contém 14 trechos do arquivo `piloto_jev_chunks.json`, do lote `lote_integral_v43`, nas posições originais `0, 2, 5, 6, 678, 1728, 1966, 2577, 2578, 2812, 3053, 4098, 4127, 4171`. Para gerar o índice e seu manifesto verificável, execute `python scripts/gerar_amostra_portatil_faiss.py`.
-- **Se você tem o índice FAISS integral:** aponte a pasta em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` no `.env` e defina `MODO_DO_INDICE_VETORIAL=integral`.
+- **Se você usa o índice FAISS integral:** aponte a pasta em `CAMINHO_DO_INDICE_FAISS_INTEGRAL` no `.env` e execute `python scripts/preparar_recursos_locais.py --backend-indice faiss` (ou `--apenas-validar` para inspecionar sem baixar o modelo NLI).
+- **Se você usa Supabase PGVector:** aplique a migração aditiva `supabase/migrations/202612200001_procedencia_acervo_bulas.sql`, configure `SUPABASE_URL`, `SUPABASE_SECRET_KEY` e `SUPABASE_ACERVO`, e execute `python scripts/preparar_recursos_locais.py --backend-indice pgvector` (não exige FAISS local).
 - **Catálogo de medicamentos:** o script atualiza automaticamente a tabela `catalogo_de_medicamentos_para_perfis`, preservando os medicamentos legados e qualquer item já vinculado a perfis ou conciliações.
 
 ### Passo 5 — Instalar recursos opcionais (se for usar)
@@ -416,8 +414,8 @@ $env:HF_HOME="saida/cache_huggingface"
 
 ### Passo 2.8 — Cadernos com integrações reais (opcional)
 
-- **Caderno 02 (openFDA ao vivo):** defina `$env:MODO_DA_API_EXTERNA="real"` antes de abrir o Jupyter.
-- **Caderno 04 (FAISS integral):** defina `$env:MODO_DO_INDICE_VETORIAL="integral"` e `$env:CAMINHO_DO_INDICE_FAISS_INTEGRAL="<caminho>"` para reproduzir o diagnóstico sobre os 25.924 trechos.
+- **Caderno 02 (openFDA ao vivo):** usa `ClienteOpenFdaDrugLabel()` via `URL_BASE_OPENFDA`.
+- **Caderno 04 (FAISS integral ou PGVector):** defina `$env:BACKEND_DO_INDICE_VETORIAL="faiss"` com `$env:CAMINHO_DO_INDICE_FAISS_INTEGRAL="<caminho>"` (ou `pgvector` com credenciais Supabase).
 
 ---
 
@@ -447,7 +445,7 @@ flowchart LR
 ### Mapa de pastas
 
 - `fonte/configuracao/`: configuração tipada de ambiente (`ConfiguracaoDoSistema`), contratos Pydantic de domínio (`contratos_de_dominio.py`) e nove protocolos neutros (`protocolos_de_dominio.py`) com inversão de dependências.
-- `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI via `httpx`), `AdaptadorModeloSimulado` (determinístico), `FabricaDeModelos` (sem fallback silencioso) e `VetorizadorCompativelComBulas` (`feature-hashing-bulas-1024d-v1`, calibrado contra os 4.174 vetores do índice integral com erro máximo `< 1e-5`).
+- `fonte/adaptadores/`: `AdaptadorChatOpenCodeGo` (protocolos Anthropic Messages e OpenAI via `httpx`), `FabricaDeModelos` (somente modo real, sem fallback silencioso) e `VetorizadorCompativelComBulas` (`feature-hashing-bulas-1024d-v1`, calibrado contra os 4.174 vetores do índice integral com erro máximo `< 1e-5`).
 - `fonte/cadeias/`: templates reutilizáveis (`PromptTemplate`, `ChatPromptTemplate`, PTCF + Few-Shot + Chain-of-Thought), parser estruturado JSON com recuperação limitada (`AnalisadorDeSaidaComRecuperacao`), composição imperativa (`@chain`), declarativa (`LCEL |`), paralela (`RunnableParallel`) e roteamento dinâmico.
 - `fonte/observabilidade/`: `RegistradorDeExecucaoDoAgente` (`BaseCallbackHandler`) com latência, falhas e sanitização automática de segredos, eventos opcionais de progresso do turno (`EventoDeProgresso`, `AdaptadorCallbackDeProgresso`) independentes de interface e rastreamento thread-safe de hit/miss e proveniência dos dois níveis ativos de cache (`EventoDeCache`, `RastreadorDeCache`).
 - `fonte/ferramentas/`: ferramentas determinísticas (`ferramentas_fixas.py`), semânticas (`ferramentas_semanticas.py`), cliente **openFDA Drug Label** (`ferramenta_api_externa.py`), serviço interno HTTP em loopback (`servico_interno_protocolo.py`), **Text-to-Query** somente leitura com `set_authorizer` (`ferramenta_consulta_sql.py`), busca vetorial FAISS com validação de manifesto verificável de Nível 2 (`ferramenta_busca_vetorial.py` + `fonte/cache/manifesto_indice_faiss.py`, sem duplicar o índice existente) e transformação Multi-Query (`transformador_de_consulta.py`).
@@ -457,7 +455,7 @@ flowchart LR
 - `fonte/agente/`: ReAct em `StateGraph` e supervisor documental com subgrafos de pesquisa e verificação, integrados pelo `OrquestradorDeConversa`.
 - `aplicacao_streamlit.py`: interface conversacional conectada exclusivamente ao `OrquestradorDeConversa`, com seleção e cadastro dinâmico de perfis sintéticos na barra lateral (múltiplos medicamentos do catálogo com posologia própria e rótulos sem dados clínicos), listagem e retomada de sessões salvas por perfil e modo (usando identificadores estáveis sem expor texto sensível), modo configurado no ambiente, botão de nova conversa, indicador de progresso ao vivo via fila de eventos no contexto da thread principal (`st.status`, sem porcentagens fictícias), painel de memórias de longo prazo, inspeção sanitizada de ferramentas e selo de verificação factual/lógica.
 - `avaliacao/`: conjunto Ground Truth versionado (`1.0.0`), avaliadores compatíveis com LangSmith (`intermediate_step_correctness`, `corretude_semantica` e `verificacao_factual`) e executor CLI local/remoto.
-- `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`) e geração da amostra portátil FAISS (`gerar_amostra_portatil_faiss.py`).
+- `scripts/`: inicialização idempotente do SQLite (`inicializar_banco_de_dados.py`), preparo/validação de recursos (`preparar_recursos_locais.py`), importação e validação PGVector (`importar_bulas_pgvector.py`, `validar_supabase_hospedado.py`), tracing e publicação do Agent Server.
 - `testes/`: suíte automatizada (`pytest`) com testes offline, 5 marcadores de integração real e dublês tipados em `testes/dubles/`.
 
 ---
@@ -551,7 +549,7 @@ O filtro documental usa padrões explícitos. Paráfrases podem passar pelo filt
 1. Aplique a [migração PGVector](supabase/migrations/202612180001_bulas_pgvector.sql) e, em seguida, a [migração de planejamento da busca](supabase/migrations/202612190001_planejar_busca_pgvector_por_consulta.sql) no projeto Supabase. As tabelas e as funções ficam restritas ao `service_role`.
 2. Configure `SUPABASE_URL` com a URL HTTPS do projeto e `SUPABASE_SECRET_KEY` com uma chave secret `sb_secret_...`. O backend também lê `SUPABASE_SERVICE_ROLE_KEY` para projetos com a chave JWT legada. [Chaves da API Supabase](https://supabase.com/docs/guides/getting-started/api-keys)
 3. Importe um índice FAISS com manifesto válido usando `.\.venv\Scripts\python.exe -m scripts.importar_bulas_pgvector dados/indice_vetorial_amostra --modo amostra`. Para o acervo integral, informe seu diretório e `--modo integral`.
-4. Informe a versão de `SUPABASE_ACERVO` exibida pelo importador e selecione `BACKEND_DO_INDICE_VETORIAL=pgvector`. Mantenha `MODO_DO_INDICE_VETORIAL` igual ao modo do acervo importado.
+4. Informe a versão de `SUPABASE_ACERVO` exibida pelo importador e selecione `BACKEND_DO_INDICE_VETORIAL=pgvector`. Aplique `supabase/migrations/202612200001_procedencia_acervo_bulas.sql` para habilitar a verificação estrita de procedência integral.
 5. Execute `.\.venv\Scripts\python.exe -m scripts.validar_supabase_hospedado`. O relatório em `saida/validacao_supabase_hospedado.json` registra a recuperação com proveniência e o caso sem correspondência.
 
 O acervo fica disponível após a confirmação da contagem importada. A identidade da versão deriva dos hashes dos vetores e metadados, e a reimportação usa a mesma chave por trecho. A consulta usa produto interno e reaproveita os filtros documentais e a proveniência da busca local. Para reproduzir offline, mantenha `BACKEND_DO_INDICE_VETORIAL=faiss`. [PGVector no Supabase](https://supabase.com/docs/guides/database/extensions/pgvector)
