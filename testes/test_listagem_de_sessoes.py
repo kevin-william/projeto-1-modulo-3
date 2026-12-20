@@ -145,3 +145,117 @@ def test_duble_de_repositorio_implementa_listagem_por_perfil_e_modo() -> None:
 
     sessoes = duble.listar_sessoes("ana", "simulado")
     assert [s.identificador_da_sessao for s in sessoes] == ["s2", "s1"]
+
+
+@pytest.mark.integracao_local
+def test_chave_da_thread_real_e_bloqueio_de_aprovacao_de_proposta_de_amostra(tmp_path: Path) -> None:
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from fonte.agente.coordenacao_documental import ParecerDocumental
+    from fonte.agente.orquestrador_de_conversa import OrquestradorDeConversa
+    from fonte.configuracao.contratos_de_dominio import (
+        DecisaoDeRevisao,
+        EvidenciaDocumental,
+        OrigemDaEvidencia,
+        RevisaoPendente,
+    )
+    from testes.dubles.dubles_de_dominio import (
+        DubleDeGerenciadorDeJanelaDeContexto,
+        DubleDeRepositorioDeMemoriaDeLongoPrazo,
+        DubleDeRepositorioDeSessoes,
+        DubleDeValidadorDeCoerencia,
+        DubleDeVerificadorFactual,
+    )
+
+    class _CoordenacaoComAmostra:
+        def get_state(self, _config):
+            parecer = ParecerDocumental(
+                resposta="Proposta antiga.",
+                aprovado=True,
+                origem="teste",
+                evidencias=[
+                    EvidenciaDocumental(
+                        identificador="ev-amostra",
+                        referencia="FAISS (amostra portatil)",
+                        trecho_ou_dado="Trecho da amostra.",
+                        origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
+                    )
+                ],
+            )
+            return SimpleNamespace(values={"parecer": parecer}, interrupts=())
+
+    orq = OrquestradorDeConversa(
+        repositorio_de_sessoes=DubleDeRepositorioDeSessoes(),
+        repositorio_de_memoria=DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        gerenciador_de_janela=DubleDeGerenciadorDeJanelaDeContexto(),
+        agente=object(),
+        verificador_factual=DubleDeVerificadorFactual(),
+        validador_de_coerencia=DubleDeValidadorDeCoerencia(),
+        modo_de_execucao="real",
+    )
+    orq.coordenacao = _CoordenacaoComAmostra()
+    orq.revisao_habilitada = True
+    orq.revisao_pendente = lambda _p, _s: RevisaoPendente(
+        identificador="rev-1",
+        turno="t1",
+        proposta="Proposta antiga.",
+        motivo="Revisao pendente.",
+        referencias=["FAISS (amostra portatil)"],
+    )
+
+    esperado = hashlib.sha256(
+        json.dumps(["perfil_ana", "streamlit:opencode_go:s1", "real"], ensure_ascii=False).encode()
+    ).hexdigest()
+    assert orq._chave_da_thread("perfil_ana", "streamlit:opencode_go:s1") == esperado
+
+    with pytest.raises(ValueError, match="amostra portatil"):
+        orq.revisar_turno(
+            "perfil_ana",
+            "streamlit:opencode_go:s1",
+            "rev-1",
+            DecisaoDeRevisao(acao="aprovar", revisor="revisor-1", justificativa="Teste."),
+        )
+
+
+@pytest.mark.integracao_local
+def test_montar_contexto_aceita_cliente_http_opencode_go_injetado(tmp_path: Path) -> None:
+    import httpx
+    from pydantic import SecretStr
+    from aplicacao_streamlit import montar_contexto_da_interface
+    from fonte.adaptadores.adaptador_opencode_go import AdaptadorChatOpenCodeGo
+    from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+    from testes.suporte_real import resposta_anthropic_texto
+
+    requisicoes: list[httpx.Request] = []
+
+    def responder(req: httpx.Request) -> httpx.Response:
+        requisicoes.append(req)
+        return resposta_anthropic_texto("ok")
+
+    with httpx.Client(transport=httpx.MockTransport(responder)) as http_llm:
+        cfg = ConfiguracaoDoSistema(
+            caminho_do_banco_de_dados_sqlite=tmp_path / "opencode_real.sqlite3",
+            modo_de_execucao_do_modelo="opencode_go",
+            chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
+            modo_da_api_externa="simulado",
+            modo_de_verificacao_factual="simulado",
+            modo_do_indice_vetorial="amostra",
+        )
+        ctx = montar_contexto_da_interface(
+            cfg,
+            persistencia_local_do_grafo=False,
+            cliente_http_opencode_go=http_llm,
+        )
+        try:
+            assert ctx.modo_ativo == "opencode_go"
+            resposta = ctx.orquestrador.conversar_estruturado(
+                "perfil_sintetico_ana",
+                "streamlit:opencode_go:teste-injetado",
+                "t1",
+                "Responda apenas ok.",
+            )
+            assert resposta.texto
+            assert len(requisicoes) >= 1
+        finally:
+            ctx.fechar()

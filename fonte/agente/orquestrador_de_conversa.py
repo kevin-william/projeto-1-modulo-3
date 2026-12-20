@@ -870,6 +870,22 @@ class OrquestradorDeConversa:
                 if self.sessoes.buscar_turno(perfil, sessao, estado["tarefa"].identificador):
                     raise ValueError("Esta revisão já foi registrada.")
             else:
+                estado_pendente = self.coordenacao.get_state(config).values
+                parecer_pendente = estado_pendente.get("parecer")
+                if (
+                    decisao.acao == "aprovar"
+                    and self.modo_de_execucao == "real"
+                    and parecer_pendente is not None
+                    and any(
+                        getattr(evidencia, "origem", None) == OrigemDaEvidencia.AMOSTRA_PORTATIL
+                        for evidencia in getattr(parecer_pendente, "evidencias", ())
+                    )
+                ):
+                    raise ValueError(
+                        "Proposta antiga gerada com a amostra portatil nao pode ser aprovada "
+                        "no modo real. Execute uma nova consulta com o acervo integral."
+                    )
+
                 def verificar_edicao(texto: str, evidencias: list[EvidenciaDocumental]) -> ParecerDocumental:
                     resposta, aprovado, origem = self._verificar_resposta_com_evidencias(
                         texto, evidencias, identificador_do_perfil=perfil,

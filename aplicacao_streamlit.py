@@ -699,6 +699,7 @@ def montar_contexto_da_interface(
     cliente_protocolo_interno: ClienteProtocoloInterno | None = None,
     cliente_openfda: ClienteApiExternaDeBulas | None = None,
     cliente_http_openfda: Any | None = None,
+    cliente_http_opencode_go: Any | None = None,
 ) -> ContextoDaInterface:
     """Monta explicitamente todas as dependências do `OrquestradorDeConversa`.
 
@@ -742,7 +743,14 @@ def montar_contexto_da_interface(
                 ao_consultar_cache=ao_consultar_cache,
             )
         else:
-            modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao_efetiva)
+            if cliente_http_opencode_go is not None:
+                modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(
+                    configuracao_efetiva, cliente_http=cliente_http_opencode_go
+                )
+            else:
+                modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(
+                    configuracao_efetiva
+                )
             verificador_base = construir_verificador_factual(
                 configuracao_efetiva,
                 repositorio_cache_nli=repositorio_cache_nli,
