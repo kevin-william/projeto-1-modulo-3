@@ -128,13 +128,12 @@ def publicar(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("diretorio_do_indice", type=Path)
-    parser.add_argument("--modo", choices=["amostra", "integral"], default="amostra")
     parser.add_argument("--apenas-validar", action="store_true")
     parser.add_argument("--tamanho-lote", type=int, default=25)
     opcoes = parser.parse_args()
     if opcoes.tamanho_lote < 1:
         parser.error("--tamanho-lote deve ser maior que zero.")
-    buscador = BuscadorVetorialFaiss(opcoes.diretorio_do_indice, opcoes.modo, exigir_manifesto=True)
+    buscador = BuscadorVetorialFaiss(opcoes.diretorio_do_indice, "integral", exigir_manifesto=True)
     acervo, registros = preparar_acervo(buscador)
     if not opcoes.apenas_validar:
         config = carregar_configuracao_do_sistema()

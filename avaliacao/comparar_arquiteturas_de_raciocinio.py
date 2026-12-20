@@ -1,4 +1,4 @@
-"""Compara ReAct e Plan-and-Execute no mesmo ambiente simulado."""
+"""Compara ReAct e Plan-and-Execute usando a configuracao real do ambiente."""
 
 from __future__ import annotations
 
@@ -8,10 +8,8 @@ import tempfile
 from pathlib import Path
 from time import perf_counter
 
-from pydantic import PrivateAttr
-
 from avaliacao.executar_avaliacao_langsmith import (
-    ModeloSimuladoParaAvaliacao,
+    ContadorDeInvocacoesDeModelo,
     criar_funcao_alvo_do_agente,
     montar_dependencias_para_avaliacao,
     salvar_relatorio_json,
@@ -22,7 +20,7 @@ from fonte.agente.plan_and_execute import (
     construir_plan_and_execute,
     decompor_consulta,
 )
-from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
 from fonte.configuracao.contratos_de_dominio import (
     EstadoDaConsulta,
     OrigemDaEvidencia,
@@ -30,20 +28,14 @@ from fonte.configuracao.contratos_de_dominio import (
 )
 
 
-class ModeloComContador(ModeloSimuladoParaAvaliacao):
-    _chamadas: int = PrivateAttr(default=0)
-
-    def _gerar_mensagem(self, mensagens, **opcoes):
-        self._chamadas += 1
-        return super()._gerar_mensagem(mensagens, **opcoes)
-
-
 class OpenFdaIndisponivel:
+    """Intervencao controlada para induzir indisponibilidade HTTP 503 na comparacao."""
+
     def consultar_bula(self, nome_do_medicamento: str) -> ResultadoDeConsultaDeFonte:
         return ResultadoDeConsultaDeFonte(
             estado=EstadoDaConsulta.INDISPONIVEL,
             origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-            erro="Indisponibilidade simulada para comparação.",
+            mensagem_de_diagnostico="Indisponibilidade induzida para comparação.",
         )
 
 
@@ -55,19 +47,13 @@ def comparar() -> dict:
         caso for caso in manifesto["cenarios_fixados_para_comparacao"]
         if caso["id"] in {"busca_simples", "varios_pares", "fonte_indisponivel"}
     ]
-    configuracao = ConfiguracaoDoSistema(
-        modo_de_execucao_do_modelo="simulado",
-        modo_da_api_externa="simulado",
-        modo_de_verificacao_factual="simulado",
-        modo_do_indice_vetorial="amostra",
-    )
+    configuracao = carregar_configuracao_do_sistema()
 
     def executar_caso(caso: dict, arquitetura: str, diretorio: Path) -> dict:
-        modelo = ModeloComContador()
+        contador = ContadorDeInvocacoesDeModelo()
         dependencias = montar_dependencias_para_avaliacao(
             configuracao,
             diretorio / f"{caso['id']}-{arquitetura}.sqlite3",
-            modelo_de_linguagem=modelo,
             cliente_openfda=OpenFdaIndisponivel() if caso["id"] == "fonte_indisponivel" else None,
         )
         try:
@@ -92,7 +78,9 @@ def comparar() -> dict:
             consulta = caso["consulta"]
             inicio = perf_counter()
             if arquitetura == "plan_and_execute":
-                estado = construir_plan_and_execute(executar).invoke({"consulta": consulta})
+                estado = construir_plan_and_execute(executar).invoke(
+                    {"consulta": consulta}, config={"callbacks": [contador]}
+                )
                 resultados = estado["resultados"]
                 resposta = estado["resposta"]
             else:
@@ -106,7 +94,7 @@ def comparar() -> dict:
                 "consultas_com_resposta_verificada": sum(
                     r.aprovado and r.tarefa.consulta in partes_esperadas for r in finais.values()
                 ),
-                "chamadas_ao_modelo": modelo._chamadas,
+                "chamadas_ao_modelo": contador.total_de_invocacoes,
                 "chamadas_de_ferramenta": sum(len(r.ferramentas) for r in resultados),
                 "latencia_ms": round((perf_counter() - inicio) * 1000, 1),
                 "etapas": [r.model_dump() for r in resultados],
@@ -117,7 +105,8 @@ def comparar() -> dict:
     with tempfile.TemporaryDirectory(prefix="comparacao_raciocinio_") as temporario:
         diretorio = Path(temporario)
         return {
-            "modo": "simulado_local",
+            "modo": "real",
+            "backend_do_indice_vetorial": configuracao.backend_do_indice_vetorial,
             "casos": [
                 {
                     "id": caso["id"],

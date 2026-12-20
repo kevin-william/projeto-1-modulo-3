@@ -59,19 +59,15 @@ def validar_indice_vetorial_configurado(
     *,
     atualizar_manifesto: bool = True,
 ) -> tuple[Path, int]:
-    """Valida o indice FAISS e seu manifesto verificavel sem duplicar artefatos."""
-    modo = configuracao.modo_do_indice_vetorial
-    if modo == "integral":
-        diretorio = configuracao.caminho_do_indice_vetorial_integral
-        if diretorio is None:
-            raise ErroDePreparacaoDeRecursoLocal(
-                "MODO_DO_INDICE_VETORIAL=integral exige CAMINHO_DO_INDICE_FAISS_INTEGRAL definido. "
-                "O indice integral e um artefato externo sem origem de download definida no projeto: "
-                "forneca o diretorio local contendo 'piloto_jev.faiss' e 'piloto_jev_chunks.json' "
-                "ou configure MODO_DO_INDICE_VETORIAL=amostra."
-            )
-    else:
-        diretorio = configuracao.caminho_do_indice_vetorial_amostra
+    """Valida o indice FAISS integral e seu manifesto verificavel sem duplicar artefatos."""
+    modo = "integral"
+    diretorio = configuracao.caminho_do_indice_vetorial_integral
+    if diretorio is None:
+        raise ErroDePreparacaoDeRecursoLocal(
+            "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar definido para o backend FAISS. "
+            "Forneca o diretorio local contendo 'piloto_jev.faiss', 'piloto_jev_chunks.json' "
+            "e 'piloto_jev_manifesto.json' ou configure BACKEND_DO_INDICE_VETORIAL=pgvector."
+        )
 
     caminho_faiss, caminho_json = resolver_arquivos_do_indice(diretorio, modo)
     try:
@@ -96,15 +92,10 @@ def validar_indice_vetorial_configurado(
                 quantidade_de_vetores=buscador.total_de_vetores,
             )
     except ErroDeIndiceVetorial as erro:
-        orientacao_integral = (
-            " O indice integral nao possui download automatico; disponibilize os arquivos "
-            f"'{caminho_faiss.name}' e '{caminho_json.name}' em '{diretorio}' "
-            "ou altere MODO_DO_INDICE_VETORIAL=amostra."
-            if modo == "integral"
-            else f" Verifique se '{caminho_faiss}' e '{caminho_json}' estao integros."
-        )
         raise ErroDePreparacaoDeRecursoLocal(
-            f"Falha ao validar indice FAISS ({modo}) em '{diretorio}': {erro}.{orientacao_integral}"
+            f"Falha ao validar indice FAISS integral em '{diretorio}': {erro}. "
+            f"Disponibilize os arquivos '{caminho_faiss.name}' e '{caminho_json.name}' em '{diretorio}' "
+            "ou utilize BACKEND_DO_INDICE_VETORIAL=pgvector."
         ) from erro
 
     return diretorio, buscador.total_de_vetores
@@ -211,10 +202,6 @@ def preparar_recursos_locais(
         mensagens.append(f"Banco SQLite validado e preservado em '{caminho_banco}'.")
 
     if backend == "pgvector":
-        if configuracao.modo_do_indice_vetorial != "integral":
-            raise ErroDePreparacaoDeRecursoLocal(
-                "Combinacao invalida: backend PGVector exige MODO_DO_INDICE_VETORIAL=integral."
-            )
         try:
             with construir_buscador_pgvector(
                 configuracao, exigir_procedencia=exigir_procedencia_pgvector
@@ -266,7 +253,7 @@ def preparar_recursos_locais(
             configuracao, atualizar_manifesto=not apenas_validar
         )
         mensagens.append(
-            f"Indice FAISS ({configuracao.modo_do_indice_vetorial}) validado em "
+            f"Indice FAISS (integral) validado em "
             f"'{diretorio_indice}' ({total_vetores} vetores)."
         )
         try:
@@ -302,35 +289,29 @@ def preparar_recursos_locais(
             f"{conciliacao.total_processado} nome(s) do catalogo."
         )
 
-    modelo_preparado = False
     diretorio_cache = configuracao.diretorio_de_cache_de_modelos
-    if configuracao.modo_de_verificacao_factual == "real":
-        preparar_modelo_nli_local(
-            nome_do_modelo=configuracao.nome_do_modelo_de_inferencia_natural,
-            revisao=configuracao.revisao_do_modelo_de_inferencia_natural,
-            diretorio_de_cache=diretorio_cache,
-            apenas_validar=apenas_validar,
-            carregador_tokenizador=carregador_tokenizador,
-            carregador_modelo=carregador_modelo,
-        )
-        modelo_preparado = True
-        acao = "validado localmente" if apenas_validar else "preparado e validado localmente"
-        mensagens.append(
-            f"Modelo NLI '{configuracao.nome_do_modelo_de_inferencia_natural}' "
-            f"(revisao {configuracao.revisao_do_modelo_de_inferencia_natural}) {acao} "
-            f"em '{diretorio_cache}'."
-        )
-    else:
-        mensagens.append(
-            "Modo de verificacao factual simulado: download de modelo NLI nao necessario."
-        )
+    preparar_modelo_nli_local(
+        nome_do_modelo=configuracao.nome_do_modelo_de_inferencia_natural,
+        revisao=configuracao.revisao_do_modelo_de_inferencia_natural,
+        diretorio_de_cache=diretorio_cache,
+        apenas_validar=apenas_validar,
+        carregador_tokenizador=carregador_tokenizador,
+        carregador_modelo=carregador_modelo,
+    )
+    modelo_preparado = True
+    acao = "validado localmente" if apenas_validar else "preparado e validado localmente"
+    mensagens.append(
+        f"Modelo NLI '{configuracao.nome_do_modelo_de_inferencia_natural}' "
+        f"(revisao {configuracao.revisao_do_modelo_de_inferencia_natural}) {acao} "
+        f"em '{diretorio_cache}'."
+    )
 
     return ResultadoDaPreparacaoDeRecursosLocais(
         caminho_banco=caminho_banco,
-        modo_do_indice_vetorial=configuracao.modo_do_indice_vetorial,
+        modo_do_indice_vetorial="integral",
         diretorio_do_indice_vetorial=diretorio_indice,
         total_de_vetores_faiss=total_vetores,
-        modo_de_verificacao_factual=configuracao.modo_de_verificacao_factual,
+        modo_de_verificacao_factual="real",
         modelo_nli_preparado=modelo_preparado,
         diretorio_de_cache_de_modelos=diretorio_cache,
         mensagens=mensagens,

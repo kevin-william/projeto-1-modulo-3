@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
+
 import json
 import os
 import subprocess
@@ -17,7 +19,6 @@ from langchain_core.tools import tool
 
 from fonte.adaptadores import (
     AdaptadorChatOpenCodeGo,
-    AdaptadorModeloSimulado,
     ErroDeConfiguracaoDoModelo,
     ErroDoProvedorDeModelo,
     FabricaDeModelos,
@@ -441,20 +442,19 @@ def test_adaptador_anthropic_rejeita_resposta_sem_conteudo_util_ou_malformada(co
 
 
 @pytest.mark.unitario
-def test_fabrica_cria_modelo_simulado_somente_quando_pedido_explicitamente() -> None:
-    configuracao = carregar_configuracao_do_sistema(
-        ambiente={"MODO_DE_EXECUCAO_DO_MODELO": "simulado"}, carregar_arquivo_env=False
-    )
+def test_fabrica_rejeita_modo_simulado_legado_no_ambiente() -> None:
+    from fonte.configuracao.configuracao_do_sistema import ErroDeConfiguracaoLegada
 
-    modelo = FabricaDeModelos().criar_modelo_de_linguagem(configuracao)
-
-    assert isinstance(modelo, AdaptadorModeloSimulado)
+    with pytest.raises(ErroDeConfiguracaoLegada, match="MODO_DE_EXECUCAO_DO_MODELO"):
+        carregar_configuracao_do_sistema(
+            ambiente={"MODO_DE_EXECUCAO_DO_MODELO": "simulado"}, carregar_arquivo_env=False
+        )
 
 
 @pytest.mark.unitario
 def test_fabrica_nao_troca_silenciosamente_para_simulado_sem_chave() -> None:
     configuracao = carregar_configuracao_do_sistema(
-        ambiente={"MODO_DE_EXECUCAO_DO_MODELO": "opencode_go"}, carregar_arquivo_env=False
+        ambiente={}, carregar_arquivo_env=False
     )
 
     with pytest.raises(ErroDeConfiguracaoDoModelo, match="OPENCODE_GO_API_KEY"):
@@ -466,7 +466,6 @@ def test_fabrica_nao_troca_silenciosamente_para_simulado_sem_chave() -> None:
 def test_fabrica_cria_adaptador_real_conforme_a_configuracao(protocolo: str) -> None:
     configuracao = carregar_configuracao_do_sistema(
         ambiente={
-            "MODO_DE_EXECUCAO_DO_MODELO": "opencode_go",
             "OPENCODE_GO_API_KEY": CHAVE_SECRETA_DE_TESTE,
             "OPENCODE_GO_PROTOCOL": protocolo,
             "OPENCODE_GO_MODEL": "modelo-x",

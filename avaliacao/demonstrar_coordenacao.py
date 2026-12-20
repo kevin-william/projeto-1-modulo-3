@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from avaliacao.conjunto_de_dados_referencia import obter_conjunto_de_dados_de_referencia
 from avaliacao.executar_avaliacao_langsmith import montar_dependencias_para_avaliacao, salvar_relatorio_json
 from fonte.agente.coordenacao_documental import EstadoDaCoordenacao
-from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
 
 
 def demonstrar_coordenacao() -> list[dict]:
@@ -18,14 +18,10 @@ def demonstrar_coordenacao() -> list[dict]:
         caso for caso in obter_conjunto_de_dados_de_referencia()
         if caso.categoria in {"verificacao_factual_sustentada", "verificacao_factual_contradicao"}
     ]
+    configuracao = carregar_configuracao_do_sistema()
     with TemporaryDirectory(prefix="coordenacao_documental_") as temporario:
         dependencias = montar_dependencias_para_avaliacao(
-            ConfiguracaoDoSistema(
-                modo_de_execucao_do_modelo="simulado",
-                modo_de_verificacao_factual="simulado",
-                modo_da_api_externa="simulado",
-                modo_do_indice_vetorial="amostra",
-            ),
+            configuracao,
             Path(temporario) / "coordenacao.sqlite3",
             usar_a2a=True,
         )
@@ -72,7 +68,7 @@ def main() -> None:
     parser.add_argument("--saida", type=Path, default=Path("saida/demonstracao_coordenacao.json"))
     argumentos = parser.parse_args()
     casos = demonstrar_coordenacao()
-    salvar_relatorio_json({"modo": "simulado_local", "casos": casos}, argumentos.saida)
+    salvar_relatorio_json({"modo": "real", "casos": casos}, argumentos.saida)
     for caso in casos:
         print(f"{caso['caso']}: {caso['parecer']}, proposta_alterada={caso['proposta_alterada']}")
 

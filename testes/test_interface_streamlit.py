@@ -9,9 +9,9 @@ import httpx
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from testes.dubles.adaptador_de_teste import ModeloSimuladoParaInterface
 from aplicacao_streamlit import (
     ContextoDaInterface,
-    ModeloSimuladoParaInterface,
     montar_contexto_da_interface,
 )
 from fonte.adaptadores import ErroDoProvedorDeModelo
@@ -24,12 +24,11 @@ from fonte.memoria.repositorio_de_perfis import RepositorioDePerfisSqlite
 CAMINHO_DA_APLICACAO = Path(__file__).resolve().parent.parent / "aplicacao_streamlit.py"
 
 
-@pytest.mark.parametrize("modo", ["simulado", "opencode_go"])
-def test_interface_obtem_modo_da_configuracao_sem_seletor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modo: str,
+def test_interface_obtem_modo_unico_da_configuracao_sem_seletor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     caminho_banco = tmp_path / "modo.sqlite3"
-    monkeypatch.setenv("MODO_DE_EXECUCAO_DO_MODELO", modo)
+    monkeypatch.delenv("MODO_DE_EXECUCAO_DO_MODELO", raising=False)
     monkeypatch.setenv("CAMINHO_DO_BANCO_SQLITE", str(caminho_banco))
     modos_recebidos: list[str] = []
     fabrica = criar_fabrica_simulada_para_teste(caminho_banco)
@@ -42,15 +41,18 @@ def test_interface_obtem_modo_da_configuracao_sem_seletor(
     aplicacao.session_state["fabrica_de_contexto_da_interface"] = registrar_modo
     aplicacao.run()
     assert not aplicacao.exception
-    assert modos_recebidos == [modo]
+    assert modos_recebidos == ["opencode_go"]
     assert len(aplicacao.sidebar.selectbox) == 1
-    assert f"Modo ativo: **{modo}**" in extrair_textos_da_aplicacao(aplicacao)
+    assert "Modo ativo: **opencode_go**" in extrair_textos_da_aplicacao(aplicacao)
 
 
 def exibir_diagnostico_de_conflito_para_teste() -> None:
     from aplicacao_streamlit import ObservadorDeTurnoDaInterface, renderizar_inspecao_do_turno
     from fonte.configuracao.contratos_de_dominio import EvidenciaDocumental, OrigemDaEvidencia
-    from fonte.verificacao.verificador_factual import InferenciaDeterministica, VerificadorFactualPorInferencia
+    from fonte.verificacao.verificador_factual import VerificadorFactualPorInferencia
+    from testes.dubles.avaliacao_e_verificacao_de_teste import (
+        InferenciaDeterministicaDeTeste as InferenciaDeterministica,
+    )
 
     afirmacao = "O documento confirma o item."
     evidencias = [
@@ -120,9 +122,20 @@ def test_montagem_streamlit_usa_http_quando_openfda_esta_em_modo_real(
             "results": [{"id": "bula-http", "warnings": ["Advertência sintética."]}]
         })
 
+    from testes.suporte_real import (
+        criar_indice_faiss_integral_temporario,
+        criar_verificador_nli_controlado,
+    )
+
+    dir_indice = tmp_path / "idx_http"
+    criar_indice_faiss_integral_temporario(dir_indice)
     monkeypatch.setattr(
         "aplicacao_streamlit.FabricaDeModelos.criar_modelo_de_linguagem",
         lambda fabrica, configuracao: ModeloSimuladoParaInterface(),
+    )
+    monkeypatch.setattr(
+        "aplicacao_streamlit.construir_verificador_factual",
+        lambda *_a, **_kw: criar_verificador_nli_controlado("entailment"),
     )
     with httpx.Client(transport=httpx.MockTransport(responder)) as cliente_http:
         def criar_cliente(**opcoes):
@@ -132,16 +145,18 @@ def test_montagem_streamlit_usa_http_quando_openfda_esta_em_modo_real(
         contexto = montar_contexto_da_interface(
             ConfiguracaoDoSistema(
                 caminho_do_banco_de_dados_sqlite=tmp_path / "interface.sqlite3",
-                modo_da_api_externa="real",
-                modo_de_execucao_do_modelo="opencode_go",
+                caminho_do_indice_vetorial_integral=dir_indice,
             ),
         )
-        resposta = contexto.orquestrador.conversar(
-            identificador_do_perfil="perfil_sintetico_ana",
-            identificador_da_sessao="sessao_http",
-            identificador_do_turno="turno_http",
-            consulta="Verifique na openFDA as advertências de sangramento da varfarina.",
-        )
+        try:
+            resposta = contexto.orquestrador.conversar(
+                identificador_do_perfil="perfil_sintetico_ana",
+                identificador_da_sessao="sessao_http",
+                identificador_do_turno="turno_http",
+                consulta="Verifique na openFDA as advertências de sangramento da varfarina.",
+            )
+        finally:
+            contexto.fechar()
 
     assert len(requisicoes) == 1
     assert requisicoes[0].url.host == "api.fda.gov"
@@ -150,22 +165,81 @@ def test_montagem_streamlit_usa_http_quando_openfda_esta_em_modo_real(
 
 
 def criar_configuracao_simulada_para_teste(caminho_do_banco: Path) -> ConfiguracaoDoSistema:
-    """Cria configuração offline apontando para o banco temporário do teste."""
+    """Cria configuração offline apontando para banco e FAISS integral temporários."""
+    from pydantic import SecretStr
+    from testes.suporte_real import criar_indice_faiss_integral_temporario
+
+    dir_indice = caminho_do_banco.parent / "_idx_integral_teste"
+    if not (dir_indice / "piloto_jev_manifesto.json").is_file():
+        criar_indice_faiss_integral_temporario(
+            dir_indice,
+            [
+                {
+                    "span_id": "etori-1",
+                    "id_bula": "bula-etori",
+                    "nome_arquivo": "etoricoxibe.pdf",
+                    "medicamento_normalizado": "etoricoxibe",
+                    "texto": "Em estudos clinicos com etoricoxibe, foi observada maior incidencia de reacoes adversas nos pacientes mais idosos em comparacao com os mais jovens. Etoricoxibe com varfarina requer monitoramento.",
+                },
+                {
+                    "span_id": "varf-1",
+                    "id_bula": "bula-varf",
+                    "nome_arquivo": "varfarina.pdf",
+                    "medicamento_normalizado": "varfarina",
+                    "texto": "O uso concomitante de varfarina e ibuprofeno aumenta o risco de sangramento grave.",
+                },
+                {
+                    "span_id": "ibup-1",
+                    "id_bula": "bula-ibup",
+                    "nome_arquivo": "ibuprofeno.pdf",
+                    "medicamento_normalizado": "ibuprofeno",
+                    "texto": "Ibuprofeno deve ser evitado com anticoagulantes como varfarina.",
+                },
+                {
+                    "span_id": "clop-1",
+                    "id_bula": "bula-clop",
+                    "nome_arquivo": "clopidogrel.pdf",
+                    "medicamento_normalizado": "clopidogrel",
+                    "texto": "Omeprazol pode reduzir a ativacao e eficacia do clopidogrel.",
+                },
+            ],
+        )
     return ConfiguracaoDoSistema(
-        modo_de_execucao_do_modelo="simulado",
         caminho_do_banco_de_dados_sqlite=caminho_do_banco,
-        modo_do_indice_vetorial="amostra",
-        modo_da_api_externa="simulado",
-        modo_de_verificacao_factual="simulado",
+        caminho_do_indice_vetorial_integral=dir_indice,
+        chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
     )
 
 
 def criar_fabrica_simulada_para_teste(caminho_do_banco: Path):
     """Cria fábrica explícita e offline para injeção nos testes de interface."""
+    import aplicacao_streamlit as app
+    from fonte.verificacao.verificador_factual import VerificadorFactualPorInferencia
+    from testes.dubles.avaliacao_e_verificacao_de_teste import InferenciaDeterministicaDeTeste
+    from testes.suporte_real import resposta_openfda_bula
 
     def montar(modo_selecionado: str) -> ContextoDaInterface:
         configuracao = criar_configuracao_simulada_para_teste(caminho_do_banco)
-        contexto = montar_contexto_da_interface(configuracao)
+        modelo_orig = app.FabricaDeModelos.criar_modelo_de_linguagem
+        verif_orig = app.construir_verificador_factual
+        app.FabricaDeModelos.criar_modelo_de_linguagem = lambda *_a, **_kw: ModeloSimuladoParaInterface()  # type: ignore[method-assign]
+        app.construir_verificador_factual = lambda *_a, **_kw: VerificadorFactualPorInferencia(InferenciaDeterministicaDeTeste())
+        try:
+            http_openfda = httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _r: resposta_openfda_bula(
+                        boxed_warning=["A varfarina apresenta advertencia de risco aumentado de sangramento."]
+                    )
+                )
+            )
+            contexto = montar_contexto_da_interface(
+                configuracao, cliente_http_openfda=http_openfda
+            )
+            if contexto._pilha_de_recursos is not None:
+                contexto._pilha_de_recursos.callback(http_openfda.close)
+        finally:
+            app.FabricaDeModelos.criar_modelo_de_linguagem = modelo_orig  # type: ignore[method-assign]
+            app.construir_verificador_factual = verif_orig
         contexto.modo_ativo = modo_selecionado
         return contexto
 
@@ -357,8 +431,10 @@ def test_streamlit_busca_interacao_do_perfil_nas_secoes_do_par(tmp_path: Path, m
 
     monkeypatch.setattr("aplicacao_streamlit.BuscadorVetorialFaiss.buscar_trechos_com_escopo", buscar)
     with httpx.Client(transport=httpx.MockTransport(responder)) as http:
-        monkeypatch.setattr("aplicacao_streamlit.ClienteOpenFdaSimuladoLocal",
-                            lambda: ClienteOpenFdaDrugLabel("real", cliente_http=http))
+        monkeypatch.setattr(
+            "aplicacao_streamlit.criar_cliente_openfda_real",
+            lambda **_kw: ClienteOpenFdaDrugLabel(cliente_http=http),
+        )
         app = criar_app_teste_com_banco(banco)
         app.session_state["perfil_pendente_de_selecao"] = perfil
         app.run()
@@ -422,7 +498,7 @@ def test_interface_streamlit_executa_conversa_multiturno_com_inspecao_e_selo(
     assert "não garante a segurança do uso" in textos_visiveis
     assert "buscar_trechos_de_bulas" in textos_visiveis
     assert "consultar_dados_estruturados_de_medicamentos" in textos_visiveis
-    assert "Amostra portátil de bulas (FAISS)" in textos_visiveis
+    assert "Acervo integral de bulas (FAISS)" in textos_visiveis
     assert "Catálogo estruturado (SQLite)" in textos_visiveis
 
     textos_barra_lateral = "\n".join(
@@ -1013,7 +1089,7 @@ def _criar_indice_fixture_para_interface(
     from fonte.ferramentas.ferramenta_busca_vetorial import resolver_arquivos_do_indice
 
     diretorio.mkdir(parents=True, exist_ok=True)
-    caminho_faiss, caminho_json = resolver_arquivos_do_indice(diretorio, "amostra")
+    caminho_faiss, caminho_json = resolver_arquivos_do_indice(diretorio, "integral")
 
     indice = faiss.IndexFlatIP(DIMENSAO_DO_VETOR)
     vetores = np.zeros((len(medicamentos), DIMENSAO_DO_VETOR), dtype=np.float32)
@@ -1037,7 +1113,7 @@ def _criar_indice_fixture_para_interface(
     if gerar_manifesto:
         gerar_e_salvar_manifesto_faiss(
             diretorio,
-            "amostra",
+            "integral",
             caminho_faiss=caminho_faiss,
             caminho_metadados=caminho_json,
             quantidade_de_vetores=len(medicamentos),
@@ -1058,12 +1134,8 @@ def test_interface_sincroniza_fixture_cadastra_medicamentos_novos_e_atualiza_cat
     def criar_app(dir_indice: Path) -> AppTest:
         app = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
         app.session_state["configuracao_da_interface"] = ConfiguracaoDoSistema(
-            modo_de_execucao_do_modelo="simulado",
             caminho_do_banco_de_dados_sqlite=caminho_banco,
-            modo_do_indice_vetorial="amostra",
-            caminho_do_indice_vetorial_amostra=dir_indice,
-            modo_da_api_externa="simulado",
-            modo_de_verificacao_factual="simulado",
+            caminho_do_indice_vetorial_integral=dir_indice,
         )
         app.session_state["fabrica_de_contexto_da_interface"] = (
             criar_fabrica_simulada_para_teste(caminho_banco)
@@ -1160,12 +1232,8 @@ def test_interface_exibe_aviso_em_erro_de_sincronizacao_e_permite_selecao_legada
 
     aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
     aplicacao.session_state["configuracao_da_interface"] = ConfiguracaoDoSistema(
-        modo_de_execucao_do_modelo="simulado",
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_sem_manifesto,
-        modo_da_api_externa="simulado",
-        modo_de_verificacao_factual="simulado",
+        caminho_do_indice_vetorial_integral=dir_sem_manifesto,
     )
     aplicacao.session_state["fabrica_de_contexto_da_interface"] = (
         criar_fabrica_simulada_para_teste(caminho_banco)
@@ -1198,18 +1266,12 @@ def test_interface_cadastra_envia_contexto_de_perfil_retoma_e_nao_vaza_na_inspec
     tmp_path: Path,
 ) -> None:
     caminho_banco = tmp_path / "interface_contexto_perfil.sqlite3"
-    configuracao = ConfiguracaoDoSistema(
-        modo_de_execucao_do_modelo="simulado",
-        caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        modo_da_api_externa="simulado",
-        modo_de_verificacao_factual="simulado",
-    )
+    configuracao = criar_configuracao_simulada_para_teste(caminho_banco)
 
     mensagens_recebidas: list[list[str]] = []
 
-    def fabrica_monitorada(_modo: str) -> ContextoDaInterface:
-        contexto = montar_contexto_da_interface(configuracao)
+    def fabrica_monitorada(modo: str) -> ContextoDaInterface:
+        contexto = criar_fabrica_simulada_para_teste(caminho_banco)(modo)
         assert contexto.orquestrador.repositorio_de_perfis is not None
         agente_original = contexto.orquestrador.agente
 
@@ -1306,13 +1368,7 @@ def test_interface_exibe_estado_identificacao_sem_validacao_clinica_e_alerta_des
         },
     )
 
-    configuracao = ConfiguracaoDoSistema(
-        modo_de_execucao_do_modelo="simulado",
-        caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        modo_da_api_externa="simulado",
-        modo_de_verificacao_factual="simulado",
-    )
+    configuracao = criar_configuracao_simulada_para_teste(caminho_banco)
     aplicacao = AppTest.from_file(str(CAMINHO_DA_APLICACAO), default_timeout=20)
     aplicacao.session_state["configuracao_da_interface"] = configuracao
     aplicacao.session_state["fabrica_de_contexto_da_interface"] = (

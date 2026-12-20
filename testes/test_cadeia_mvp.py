@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from langchain_core.exceptions import OutputParserException
 
-from fonte.adaptadores import AdaptadorModeloSimulado
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
 from fonte.cadeias import (
     analisar_texto_para_interacao_estruturada,
     construir_cadeia_declarativa_de_analise,

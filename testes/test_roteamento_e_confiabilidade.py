@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from fonte.adaptadores import AdaptadorModeloSimulado
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
 from fonte.cadeias import (
     AnalisadorDeSaidaComRecuperacao,
     ErroDeAnaliseIndisponivel,

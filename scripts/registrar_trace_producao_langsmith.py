@@ -40,10 +40,6 @@ def executar_e_registrar(caminho_saida: Path) -> dict:
     os.environ["LANGSMITH_PROJECT"] = config.nome_do_projeto_langsmith
 
     config_pgvector = config.model_copy(update={
-        "modo_de_execucao_do_modelo": "opencode_go",
-        "modo_de_verificacao_factual": "real",
-        "modo_da_api_externa": "real",
-        "modo_do_indice_vetorial": "integral",
         "backend_do_indice_vetorial": "pgvector",
         "rastreamento_langsmith_ativo": True,
     })

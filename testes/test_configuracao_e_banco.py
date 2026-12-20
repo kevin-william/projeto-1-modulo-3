@@ -28,9 +28,8 @@ from scripts.inicializar_banco_de_dados import (
 def test_carregar_configuracao_com_valores_padrao() -> None:
     configuracao = carregar_configuracao_do_sistema(ambiente={}, carregar_arquivo_env=False)
 
-    assert configuracao.modo_de_execucao_do_modelo == "simulado"
-    assert configuracao.modo_do_indice_vetorial == "amostra"
-    assert configuracao.modo_da_api_externa == "simulado"
+    assert configuracao.backend_do_indice_vetorial == "faiss"
+    assert configuracao.caminho_do_indice_vetorial_integral is None
     assert configuracao.rastreamento_langsmith_ativo is False
     assert configuracao.chave_de_api_opencode_go is None
 
@@ -38,10 +37,8 @@ def test_carregar_configuracao_com_valores_padrao() -> None:
 @pytest.mark.unitario
 def test_carregar_configuracao_aceita_variaveis_e_aliases_langsmith() -> None:
     ambiente_customizado = {
-        "MODO_DE_EXECUCAO_DO_MODELO": "opencode_go",
         "OPENCODE_GO_API_KEY": "chave-teste-opencode",
         "OPENCODE_GO_PROTOCOL": "openai",
-        "MODO_DO_INDICE_VETORIAL": "integral",
         "CAMINHO_DO_INDICE_FAISS_INTEGRAL": "dados/indice_externo",
         "LANGCHAIN_TRACING_V2": "true",
         "LANGCHAIN_API_KEY": "chave-teste-langsmith",
@@ -53,11 +50,9 @@ def test_carregar_configuracao_aceita_variaveis_e_aliases_langsmith() -> None:
         carregar_arquivo_env=False,
     )
 
-    assert configuracao.modo_de_execucao_do_modelo == "opencode_go"
     assert configuracao.chave_de_api_opencode_go is not None
     assert configuracao.chave_de_api_opencode_go.get_secret_value() == "chave-teste-opencode"
     assert configuracao.protocolo_opencode_go == "openai"
-    assert configuracao.modo_do_indice_vetorial == "integral"
     assert configuracao.caminho_do_indice_vetorial_integral == Path("dados/indice_externo")
     assert configuracao.rastreamento_langsmith_ativo is True
     assert configuracao.chave_de_api_langsmith is not None

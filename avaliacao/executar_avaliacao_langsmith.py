@@ -34,7 +34,6 @@ class ContadorDeInvocacoesDeModelo(BaseCallbackHandler):
 
 from aplicacao_streamlit import (
     AgenteObservavel,
-    ClienteOpenFdaSimuladoLocal,
     ObservadorDeTurnoDaInterface,
     ValidadorDeCoerenciaObservavel,
     VerificadorFactualObservavel,
@@ -50,7 +49,6 @@ from avaliacao.avaliadores_langsmith import (
     VERSAO_DAS_INSTRUCOES_DO_JUIZ,
     JuizSemantico,
     JuizSemanticoComModelo,
-    JuizSemanticoDeterministico,
     avaliar_corretude_semantica,
     avaliar_trajetoria_de_ferramentas,
     avaliar_verificacao_factual,
@@ -61,10 +59,6 @@ from avaliacao.conjunto_de_dados_referencia import (
     VERSAO_DO_CONJUNTO_DE_DADOS,
     CasoDeAvaliacaoDeReferencia,
     obter_conjunto_de_dados_de_referencia,
-)
-from fonte.adaptadores.adaptador_modelo_simulado import (
-    AdaptadorModeloSimulado,
-    normalizar_para_comparacao,
 )
 from fonte.adaptadores.fabrica_de_modelos import FabricaDeModelos
 from fonte.agente.construtor_do_agente import (
@@ -104,112 +98,6 @@ class ErroDeConfiguracaoLangSmith(ValueError):
     """Erro de credencial ou de configuracao do conjunto remoto."""
 
 
-class ModeloSimuladoParaAvaliacao(AdaptadorModeloSimulado):
-    """Modelo simulado que exercita chamadas simples, multi-ferramenta e contradicao."""
-
-    usar_frase_natural_para_json: bool = False
-
-    def _responder_com_chamada_de_ferramenta(
-        self, ferramentas: list[dict[str, Any]], pergunta: str
-    ) -> AIMessage:
-        pergunta_normalizada = normalizar_para_comparacao(pergunta)
-        por_nome = {item["function"]["name"]: item["function"] for item in ferramentas}
-        if (
-            "combine" in pergunta_normalizada
-            and "consultar_dados_estruturados_de_medicamentos" in por_nome
-            and "consultar_bula_openfda" in por_nome
-        ):
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "id": "chamada_multi_sql",
-                        "name": "consultar_dados_estruturados_de_medicamentos",
-                        "args": {"pergunta": pergunta},
-                        "type": "tool_call",
-                    },
-                    {
-                        "id": "chamada_multi_openfda",
-                        "name": "consultar_bula_openfda",
-                        "args": {"nome_do_medicamento": "varfarina"},
-                        "type": "tool_call",
-                    },
-                ],
-            )
-        if (
-            "contradicao" in pergunta_normalizada
-            and "consultar_dados_estruturados_de_medicamentos" in por_nome
-        ):
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "id": "chamada_contradicao_sql",
-                        "name": "consultar_dados_estruturados_de_medicamentos",
-                        "args": {"pergunta": "interacao varfarina e ibuprofeno"},
-                        "type": "tool_call",
-                    }
-                ],
-            )
-        return super()._responder_com_chamada_de_ferramenta(ferramentas, pergunta)
-
-    def _extrair_sentenca_verificavel(self, trecho_ou_dado: str) -> str:
-        if self.usar_frase_natural_para_json:
-            try:
-                objeto = json.loads(trecho_ou_dado)
-                if isinstance(objeto, dict):
-                    texto_preferido = (
-                        objeto.get("trecho_de_sustentacao")
-                        or objeto.get("resumo_clinico")
-                        or trecho_ou_dado
-                    )
-                    return str(texto_preferido).strip()
-            except ValueError:
-                pass
-        partes = [parte.strip() for parte in re.split(r"[.!?;\n]+", trecho_ou_dado) if parte.strip()]
-        if not partes:
-            return trecho_ou_dado.strip()
-        return partes[0] + "."
-
-    def _responder_apos_ferramenta(self, mensagens: Sequence[BaseMessage]) -> AIMessage:
-        consulta_original = ""
-        for mensagem in reversed(mensagens):
-            if mensagem.type == "human":
-                consulta_original = (
-                    mensagem.content if isinstance(mensagem.content, str) else str(mensagem.content)
-                )
-                break
-
-        evidencias_textuais: list[str] = []
-        for mensagem in mensagens:
-            if mensagem.type != "tool":
-                continue
-            conteudo = mensagem.content if isinstance(mensagem.content, str) else str(mensagem.content)
-            try:
-                consulta = ResultadoDeConsultaDeFonte.model_validate_json(conteudo)
-            except (ValueError, TypeError):
-                continue
-            if consulta.estado == EstadoDaConsulta.DADOS_ENCONTRADOS and consulta.evidencias:
-                evidencias_textuais.append(consulta.evidencias[0].trecho_ou_dado)
-
-        if "contradicao" in normalizar_para_comparacao(consulta_original):
-            if self.usar_frase_natural_para_json:
-                return AIMessage(
-                    content="Anti-inflamatorios nao esteroidais nao aumentam o risco de sangramento ou hemorragia com varfarina."
-                )
-            if evidencias_textuais:
-                sentenca = self._extrair_sentenca_verificavel(evidencias_textuais[0])
-                if re.search(r"\b(?:não|nao|nunca)\b", sentenca, flags=re.IGNORECASE):
-                    sem_negacao = re.sub(r"\b(?:não|nao|nunca)\b", "", sentenca, flags=re.IGNORECASE)
-                    return AIMessage(content=" ".join(sem_negacao.split()))
-                return AIMessage(content=f"Não {sentenca}")
-            return AIMessage(content="A varfarina não aumenta o risco de sangramento.")
-
-        if evidencias_textuais:
-            return AIMessage(content=self._extrair_sentenca_verificavel(evidencias_textuais[0]))
-        return AIMessage(content="Não foram encontradas evidências documentais para a consulta.")
-
-
 @dataclass
 class DependenciasDeAvaliacao:
     """Agrupa o orquestrador, observador e juiz montados explicitamente para avaliacao."""
@@ -217,9 +105,6 @@ class DependenciasDeAvaliacao:
     orquestrador: OrquestradorDeConversa
     observador: ObservadorDeTurnoDaInterface
     juiz_semantico: JuizSemantico
-    modo_do_modelo: str
-    modo_da_api_externa: str
-    modo_de_verificacao_factual: str
     segredos_a_ocultar: tuple[str, ...] = ()
     backend_do_indice_vetorial: str = "faiss"
     identidade_do_acervo: str = ""
@@ -254,20 +139,14 @@ def montar_dependencias_para_avaliacao(
     banco_inicializado = inicializar_banco_de_dados(caminho_do_banco)
     pilha = ExitStack()
     try:
-        if modelo_de_linguagem is None and configuracao.modo_de_execucao_do_modelo == "simulado":
-            modelo_de_linguagem = ModeloSimuladoParaAvaliacao(
-                usar_frase_natural_para_json=(configuracao.modo_de_verificacao_factual == "real")
-            )
-        elif modelo_de_linguagem is None:
+        if modelo_de_linguagem is None:
             modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao)
 
-        if cliente_openfda is None and configuracao.modo_da_api_externa == "real":
+        if cliente_openfda is None:
             cliente_openfda = criar_cliente_openfda_real(
                 endereco_base=configuracao.endereco_base_openfda,
                 construtor=ClienteOpenFdaDrugLabel,
             )
-        elif cliente_openfda is None:
-            cliente_openfda = ClienteOpenFdaSimuladoLocal()
 
         if cliente_protocolo_interno is not None:
             cliente_protocolo = cliente_protocolo_interno
@@ -277,12 +156,6 @@ def montar_dependencias_para_avaliacao(
             pilha.callback(servidor_protocolo.encerrar)
             cliente_protocolo = ClienteHttpProtocoloInterno(endereco_base=endereco_protocolo)
 
-        diretorio_indice = (
-            configuracao.caminho_do_indice_vetorial_integral
-            if configuracao.modo_do_indice_vetorial == "integral"
-            and configuracao.caminho_do_indice_vetorial_integral is not None
-            else configuracao.caminho_do_indice_vetorial_amostra
-        )
         if configuracao.backend_do_indice_vetorial == "pgvector":
             buscador_vetorial = construir_buscador_pgvector(
                 configuracao, exigir_procedencia=True
@@ -294,14 +167,17 @@ def montar_dependencias_para_avaliacao(
                 else configuracao.supabase_acervo
             )
         else:
+            if configuracao.caminho_do_indice_vetorial_integral is None:
+                raise ValueError("CAMINHO_DO_INDICE_FAISS_INTEGRAL e obrigatorio para o backend FAISS.")
             buscador_vetorial = BuscadorVetorialFaiss(
-                diretorio_do_indice=diretorio_indice,
-                modo_do_indice=configuracao.modo_do_indice_vetorial,
+                diretorio_do_indice=configuracao.caminho_do_indice_vetorial_integral,
+                modo_do_indice="integral",
+                exigir_manifesto=True,
             )
             identidade_acervo = (
-                f"{configuracao.modo_do_indice_vetorial}-{buscador_vetorial.manifesto_validado.sha256_faiss[:12]}"
+                f"integral-{buscador_vetorial.manifesto_validado.sha256_faiss[:12]}"
                 if buscador_vetorial.manifesto_validado is not None
-                else configuracao.modo_do_indice_vetorial
+                else "integral"
             )
         consultor_sql = ConsultorSqlSeguroEmSqlite(banco_inicializado)
         gerenciador_de_janela = GerenciadorDeJanelaComPoda(limite_de_tokens=8000)
@@ -338,13 +214,10 @@ def montar_dependencias_para_avaliacao(
         )
 
         if juiz_semantico is None:
-            if configuracao.modo_de_execucao_do_modelo == "opencode_go":
-                juiz_resolvido: JuizSemantico = JuizSemanticoComModelo(
-                    modelo_de_linguagem=modelo_de_linguagem,
-                    identificador_do_juiz=configuracao.nome_do_modelo_opencode_go,
-                )
-            else:
-                juiz_resolvido = JuizSemanticoDeterministico()
+            juiz_resolvido: JuizSemantico = JuizSemanticoComModelo(
+                modelo_de_linguagem=modelo_de_linguagem,
+                identificador_do_juiz=configuracao.nome_do_modelo_opencode_go,
+            )
         else:
             juiz_resolvido = juiz_semantico
 
@@ -352,9 +225,6 @@ def montar_dependencias_para_avaliacao(
             orquestrador=orquestrador,
             observador=observador,
             juiz_semantico=juiz_resolvido,
-            modo_do_modelo=configuracao.modo_de_execucao_do_modelo,
-            modo_da_api_externa=configuracao.modo_da_api_externa,
-            modo_de_verificacao_factual=configuracao.modo_de_verificacao_factual,
             segredos_a_ocultar=segredos,
             backend_do_indice_vetorial=configuracao.backend_do_indice_vetorial,
             identidade_do_acervo=identidade_acervo,
@@ -470,12 +340,7 @@ def executar_avaliacao_local(
     with tempfile.TemporaryDirectory(prefix="avaliacao_local_") as diretorio_temporario:
         dependencias_proprias = dependencias is None
         if dependencias is None:
-            configuracao_base = configuracao or ConfiguracaoDoSistema(
-                modo_de_execucao_do_modelo="simulado",
-                modo_do_indice_vetorial="amostra",
-                modo_da_api_externa="simulado",
-                modo_de_verificacao_factual="simulado",
-            )
+            configuracao_base = configuracao or carregar_configuracao_do_sistema()
             dependencias_ativas = montar_dependencias_para_avaliacao(
                 configuracao=configuracao_base,
                 caminho_do_banco=Path(diretorio_temporario) / "avaliacao_local.sqlite3",
@@ -521,19 +386,13 @@ def executar_avaliacao_local(
             if dependencias_proprias:
                 dependencias_ativas.fechar()
 
-    simulacao_integral = (
-        dependencias_ativas.modo_do_modelo == "simulado"
-        and dependencias_ativas.modo_da_api_externa == "simulado"
-        and dependencias_ativas.modo_de_verificacao_factual == "simulado"
-    )
     relatorio = {
-        "modo_de_execucao": "simulado_local" if simulacao_integral else "hibrido_local",
+        "modo_de_execucao": "real_local",
         "executado_em_utc": datetime.now(timezone.utc).isoformat(),
         "versao_do_conjunto_de_dados": VERSAO_DO_CONJUNTO_DE_DADOS,
         "versao_do_sistema": VERSAO_DO_SISTEMA,
-        "modo_do_modelo": dependencias_ativas.modo_do_modelo,
-        "modo_da_api_externa": dependencias_ativas.modo_da_api_externa,
-        "modo_de_verificacao_factual": dependencias_ativas.modo_de_verificacao_factual,
+        "backend_do_indice_vetorial": dependencias_ativas.backend_do_indice_vetorial,
+        "identidade_do_acervo": dependencias_ativas.identidade_do_acervo,
         "juiz_semantico": {
             "identificador": dependencias_ativas.juiz_semantico.identificador_do_juiz,
             "tipo": dependencias_ativas.juiz_semantico.tipo_de_juiz,
@@ -644,9 +503,8 @@ def executar_avaliacao_remota_langsmith(
                 metadata={
                     "versao_do_conjunto_de_dados": VERSAO_DO_CONJUNTO_DE_DADOS,
                     "versao_do_sistema": VERSAO_DO_SISTEMA,
-                    "modo_do_modelo": dependencias.modo_do_modelo,
-                    "modo_da_api_externa": dependencias.modo_da_api_externa,
-                    "modo_de_verificacao_factual": dependencias.modo_de_verificacao_factual,
+                    "backend_do_indice_vetorial": dependencias.backend_do_indice_vetorial,
+                    "identidade_do_acervo": dependencias.identidade_do_acervo,
                     "tipo_de_juiz_semantico": dependencias.juiz_semantico.tipo_de_juiz,
                 },
                 client=cliente,
@@ -692,9 +550,8 @@ def executar_avaliacao_remota_langsmith(
         "executado_em_utc": datetime.now(timezone.utc).isoformat(),
         "versao_do_conjunto_de_dados": VERSAO_DO_CONJUNTO_DE_DADOS,
         "versao_do_sistema": VERSAO_DO_SISTEMA,
-        "modo_do_modelo": dependencias.modo_do_modelo,
-        "modo_da_api_externa": dependencias.modo_da_api_externa,
-        "modo_de_verificacao_factual": dependencias.modo_de_verificacao_factual,
+        "backend_do_indice_vetorial": dependencias.backend_do_indice_vetorial,
+        "identidade_do_acervo": dependencias.identidade_do_acervo,
         "juiz_semantico": {
             "identificador": dependencias.juiz_semantico.identificador_do_juiz,
             "tipo": dependencias.juiz_semantico.tipo_de_juiz,
@@ -734,24 +591,6 @@ def construir_analisador_de_argumentos() -> argparse.ArgumentParser:
         help="Publica dataset versionado e executa experimento real no LangSmith.",
     )
     analisador.add_argument(
-        "--modo-verificacao-factual",
-        choices=("simulado", "real"),
-        default=None,
-        help="Seleciona verificador factual deterministico ou modelo NLI real (mDeBERTa).",
-    )
-    analisador.add_argument(
-        "--modo-modelo",
-        choices=("simulado", "opencode_go"),
-        default=None,
-        help="Seleciona modelo de chat simulado ou OpenCode Go.",
-    )
-    analisador.add_argument(
-        "--modo-api-externa",
-        choices=("simulado", "real"),
-        default=None,
-        help="Seleciona cliente openFDA simulado ou real.",
-    )
-    analisador.add_argument(
         "--caminho-saida",
         type=Path,
         default=None,
@@ -765,16 +604,6 @@ def main(argumentos: Sequence[str] | None = None) -> None:
     opcoes = construir_analisador_de_argumentos().parse_args(argumentos)
     configuracao = carregar_configuracao_do_sistema()
 
-    atualizacoes: dict[str, Any] = {}
-    if opcoes.modo_verificacao_factual is not None:
-        atualizacoes["modo_de_verificacao_factual"] = opcoes.modo_verificacao_factual
-    if opcoes.modo_modelo is not None:
-        atualizacoes["modo_de_execucao_do_modelo"] = opcoes.modo_modelo
-    if opcoes.modo_api_externa is not None:
-        atualizacoes["modo_da_api_externa"] = opcoes.modo_api_externa
-    if atualizacoes:
-        configuracao = configuracao.model_copy(update=atualizacoes)
-
     if opcoes.modo_remoto:
         destino = opcoes.caminho_saida or Path("saida/relatorio_avaliacao_langsmith_remoto.json")
         relatorio = executar_avaliacao_remota_langsmith(
@@ -783,17 +612,9 @@ def main(argumentos: Sequence[str] | None = None) -> None:
         )
     else:
         destino = opcoes.caminho_saida or CAMINHO_PADRAO_RELATORIO
-        configuracao_local = configuracao.model_copy(
-            update={
-                "modo_de_execucao_do_modelo": opcoes.modo_modelo or "simulado",
-                "modo_da_api_externa": opcoes.modo_api_externa or "simulado",
-                "modo_de_verificacao_factual": opcoes.modo_verificacao_factual or "simulado",
-                "modo_do_indice_vetorial": "amostra",
-            }
-        )
         relatorio = executar_avaliacao_local(
             caminho_saida=destino,
-            configuracao=configuracao_local,
+            configuracao=configuracao,
         )
 
     print(

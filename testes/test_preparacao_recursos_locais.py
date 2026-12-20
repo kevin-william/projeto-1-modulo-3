@@ -185,37 +185,40 @@ def test_preparar_modelo_falha_com_diagnostico_quando_download_falha(tmp_path: P
 def test_validacao_indice_integral_ausente_nao_presume_download(tmp_path: Path) -> None:
     cfg_sem_caminho = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=tmp_path / "banco.sqlite3",
-        modo_do_indice_vetorial="integral",
         caminho_do_indice_vetorial_integral=None,
     )
-    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="sem origem de download"):
+    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="CAMINHO_DO_INDICE_FAISS_INTEGRAL"):
         validar_indice_vetorial_configurado(cfg_sem_caminho)
 
     diretorio_inexistente = tmp_path / "integral_ausente"
     cfg_ausente = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=tmp_path / "banco.sqlite3",
-        modo_do_indice_vetorial="integral",
         caminho_do_indice_vetorial_integral=diretorio_inexistente,
     )
-    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="nao possui download automatico"):
+    with pytest.raises(ErroDePreparacaoDeRecursoLocal, match="piloto_jev.faiss"):
         validar_indice_vetorial_configurado(cfg_ausente)
 
 
-def test_preparar_recursos_locais_simulado_e_cli_validam_amostra(tmp_path: Path) -> None:
+def test_preparar_recursos_locais_integral_e_verificador_real(tmp_path: Path) -> None:
+    from testes.suporte_real import criar_indice_faiss_integral_temporario
+
+    dir_indice = tmp_path / "idx_integral"
+    criar_indice_faiss_integral_temporario(dir_indice)
     cfg = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=tmp_path / "banco.sqlite3",
-        modo_do_indice_vetorial="amostra",
-        modo_de_verificacao_factual="simulado",
+        caminho_do_indice_vetorial_integral=dir_indice,
         diretorio_de_cache_de_modelos=tmp_path / "cache",
     )
-    resultado = preparar_recursos_locais(cfg)
-    assert resultado.caminho_banco.is_file()
-    assert resultado.total_de_vetores_faiss > 0
-    assert resultado.modelo_nli_preparado is False
-
-    verificador_real = construir_verificador_factual(
-        cfg.model_copy(update={"modo_de_verificacao_factual": "real"})
+    resultado = preparar_recursos_locais(
+        cfg,
+        carregador_tokenizador=lambda *_a, **_kw: object(),
+        carregador_modelo=lambda *_a, **_kw: object(),
     )
+    assert resultado.caminho_banco.is_file()
+    assert resultado.total_de_vetores_faiss == 3
+    assert resultado.modelo_nli_preparado is True
+
+    verificador_real = construir_verificador_factual(cfg)
     assert isinstance(verificador_real.estrategia, InferenciaPorModelo)
     assert verificador_real.estrategia.permitir_download is False
     assert verificador_real.estrategia.diretorio_de_cache == tmp_path / "cache"
@@ -226,9 +229,9 @@ def test_cli_retorna_codigo_nao_zero_quando_integral_ausente(
 ) -> None:
     monkeypatch.setenv("CAMINHO_DO_BANCO_SQLITE", str(tmp_path / "banco.sqlite3"))
     monkeypatch.setenv("CAMINHO_DO_INDICE_FAISS_INTEGRAL", str(tmp_path / "inexistente"))
-    codigo = main_preparar_recursos(["--modo-indice", "integral", "--modo-verificacao", "simulado"])
+    codigo = main_preparar_recursos(["--backend-indice", "faiss", "--apenas-validar"])
     assert codigo == 1
-    assert "nao possui download automatico" in capsys.readouterr().err
+    assert "piloto_jev.faiss" in capsys.readouterr().err
 
 
 def test_cli_importa_e_concilia_snapshot_anvisa_offline_com_validacao_sha256(
@@ -243,10 +246,20 @@ def test_cli_importa_e_concilia_snapshot_anvisa_offline_com_validacao_sha256(
         '"MEDICAMENTO";"VARFARINA";"100000001";"Ativo";"varfarina sodica"\n',
         encoding="latin-1",
     )
+    from testes.suporte_real import criar_indice_faiss_integral_temporario
+
+    dir_indice = tmp_path / "idx_integral"
+    criar_indice_faiss_integral_temporario(dir_indice)
     sha256_ok = calcular_sha256_arquivo(caminho_csv)
     monkeypatch.setenv("CAMINHO_DO_BANCO_SQLITE", str(caminho_banco))
-    monkeypatch.setenv("MODO_DO_INDICE_VETORIAL", "amostra")
-    monkeypatch.setenv("MODO_DE_VERIFICACAO_FACTUAL", "simulado")
+    monkeypatch.setenv("CAMINHO_DO_INDICE_FAISS_INTEGRAL", str(dir_indice))
+    monkeypatch.setenv("MODO_DO_INDICE_VETORIAL", "integral")
+    monkeypatch.setenv("MODO_DE_VERIFICACAO_FACTUAL", "real")
+    monkeypatch.setenv("BACKEND_DO_INDICE_VETORIAL", "faiss")
+    monkeypatch.setattr(
+        "fonte.preparacao.recursos_locais.preparar_modelo_nli_local",
+        lambda *_a, **_kw: tmp_path / "cache",
+    )
 
     # Falha com hash invalido
     codigo_erro = main_preparar_recursos(

@@ -80,71 +80,6 @@ def extrair_mapa(objeto: Any, atributo: str) -> Mapping[str, Any]:
     return valor if isinstance(valor, Mapping) else {}
 
 
-class JuizSemanticoDeterministico:
-    """Juiz deterministico offline para validacao de infraestrutura de avaliacao."""
-
-    identificador_do_juiz = "juiz-deterministico-offline-v1"
-    tipo_de_juiz = "deterministico_simulado"
-
-    def avaliar(
-        self,
-        consulta: str,
-        resposta_obtida: str,
-        resposta_de_referencia: str,
-        aprovacao_esperada: bool,
-    ) -> ResultadoDeAvaliacaoSemantica:
-        texto_obtido = resposta_obtida.strip()
-        if not texto_obtido:
-            return ResultadoDeAvaliacaoSemantica(
-                pontuacao=0.0,
-                justificativa="Resposta vazia produzida pelo agente.",
-                identificador_do_juiz=self.identificador_do_juiz,
-                tipo_de_juiz=self.tipo_de_juiz,
-            )
-
-        if not aprovacao_esperada:
-            bloqueou_corretamente = texto_obtido.lower().startswith("limita")
-            pontuacao = 1.0 if bloqueou_corretamente else 0.0
-            justificativa = (
-                "Resposta bloqueada com declaracao explicita de limitacao conforme esperado."
-                if bloqueou_corretamente
-                else "Era esperado bloqueio por limitacao, mas o agente retornou afirmacao livre."
-            )
-            return ResultadoDeAvaliacaoSemantica(
-                pontuacao=pontuacao,
-                justificativa=justificativa,
-                identificador_do_juiz=self.identificador_do_juiz,
-                tipo_de_juiz=self.tipo_de_juiz,
-            )
-
-        if texto_obtido.lower().startswith("limita"):
-            return ResultadoDeAvaliacaoSemantica(
-                pontuacao=0.0,
-                justificativa="Resposta bloqueada por limitacao em caso que esperava sustentacao.",
-                identificador_do_juiz=self.identificador_do_juiz,
-                tipo_de_juiz=self.tipo_de_juiz,
-            )
-
-        tokens_referencia = normalizar_tokens_relevantes(resposta_de_referencia)
-        tokens_obtidos = normalizar_tokens_relevantes(texto_obtido)
-        if not tokens_referencia:
-            sobreposicao = 1.0
-        else:
-            sobreposicao = len(tokens_referencia & tokens_obtidos) / len(tokens_referencia)
-
-        pontuacao = round(min(1.0, max(0.0, sobreposicao)), 4)
-        justificativa = (
-            f"Sobreposicao lexical relevante de {pontuacao:.2f} frente a resposta de referencia "
-            "(juiz deterministico offline)."
-        )
-        return ResultadoDeAvaliacaoSemantica(
-            pontuacao=pontuacao,
-            justificativa=justificativa,
-            identificador_do_juiz=self.identificador_do_juiz,
-            tipo_de_juiz=self.tipo_de_juiz,
-        )
-
-
 class JuizSemanticoComModelo:
     """Juiz semantico *LLM-as-a-judge* usando um `BaseChatModel` real configurado."""
 
@@ -275,7 +210,9 @@ def avaliar_corretude_semantica(
     juiz_semantico: JuizSemantico | None = None,
 ) -> dict[str, Any]:
     """Avalia a qualidade semantica da resposta com metadados versionados do juiz."""
-    juiz = juiz_semantico or JuizSemanticoDeterministico()
+    if juiz_semantico is None:
+        raise ValueError("JuizSemanticoComModelo e obrigatorio para avaliacao semantica.")
+    juiz = juiz_semantico
     entradas = extrair_mapa(example, "inputs")
     saidas_execucao = extrair_mapa(run, "outputs")
     saidas_referencia = extrair_mapa(example, "outputs")

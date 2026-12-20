@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+import warnings
 from pathlib import Path
 from typing import Literal, Mapping
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 ENDERECO_BASE_PADRAO_OPENCODE_GO = "https://opencode.ai/inference/go/anthropic/v1"
@@ -17,13 +18,62 @@ MODELO_PADRAO_DE_INFERENCIA_NATURAL = "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"
 REVISAO_PADRAO_DE_INFERENCIA_NATURAL = "8adb042d524ecd5c26d3e3ba0e3fbcf7e2d0864c"
 DIRETORIO_PADRAO_DE_CACHE_DE_MODELOS = Path("saida/cache_huggingface")
 
+VARIAVEIS_LEGADAS_COMPATIBILIDADE: dict[str, str] = {
+    "MODO_DE_EXECUCAO_DO_MODELO": "opencode_go",
+    "MODO_DA_API_EXTERNA": "real",
+    "MODO_DE_VERIFICACAO_FACTUAL": "real",
+    "MODO_DO_INDICE_VETORIAL": "integral",
+}
+VARIAVEL_LEGADA_IGNORADA = "CAMINHO_DO_INDICE_FAISS_AMOSTRA"
+
+
+class ErroDeConfiguracaoLegada(ValueError):
+    """Erro acionavel quando uma variavel legada possui valor nao mais suportado."""
+
+
+def validar_variaveis_legadas(mapa_de_ambiente: Mapping[str, str]) -> list[str]:
+    """Valida variaveis legadas efetivas sem ecoar conteudo arbitrario.
+
+    Retorna a lista de avisos emitidos (tambem publicados via ``warnings.warn``).
+    """
+    avisos: list[str] = []
+    for variavel, valor_compativel in VARIAVEIS_LEGADAS_COMPATIBILIDADE.items():
+        bruto = mapa_de_ambiente.get(variavel)
+        if bruto is None or not bruto.strip():
+            continue
+        normalizado = bruto.strip().casefold()
+        if normalizado == valor_compativel:
+            aviso = (
+                f"Variavel legada '{variavel}' com valor '{valor_compativel}' foi aceita "
+                "temporariamente e pode ser removida do ambiente ou do arquivo .env."
+            )
+            avisos.append(aviso)
+            warnings.warn(aviso, DeprecationWarning, stacklevel=2)
+            continue
+        raise ErroDeConfiguracaoLegada(
+            f"Variavel legada '{variavel}' possui valor nao suportado. "
+            f"O modo simulado e a amostra portatil foram removidos. "
+            f"Remova '{variavel}' do ambiente e do arquivo .env "
+            f"(ou defina '{valor_compativel}' apenas durante migracao)."
+        )
+
+    caminho_amostra = mapa_de_ambiente.get(VARIAVEL_LEGADA_IGNORADA)
+    if caminho_amostra is not None and caminho_amostra.strip():
+        aviso = (
+            f"Variavel legada '{VARIAVEL_LEGADA_IGNORADA}' e ignorada; "
+            "configure CAMINHO_DO_INDICE_FAISS_INTEGRAL (para FAISS) ou "
+            "BACKEND_DO_INDICE_VETORIAL=pgvector."
+        )
+        avisos.append(aviso)
+        warnings.warn(aviso, DeprecationWarning, stacklevel=2)
+    return avisos
+
 
 class ConfiguracaoDoSistema(BaseModel):
-    """Agrupa parametros validados para execucao real ou simulada do agente."""
+    """Agrupa parametros validados para execucao real com acervo integral."""
 
     model_config = ConfigDict(protected_namespaces=())
 
-    modo_de_execucao_do_modelo: Literal["simulado", "opencode_go"] = "simulado"
     chave_de_api_opencode_go: SecretStr | None = None
     nome_do_modelo_opencode_go: str = MODELO_PADRAO_OPENCODE_GO
     protocolo_opencode_go: Literal["anthropic", "openai"] = "anthropic"
@@ -33,19 +83,15 @@ class ConfiguracaoDoSistema(BaseModel):
     tempo_limite_em_segundos: float = Field(default=60.0, gt=0.0)
 
     caminho_do_banco_de_dados_sqlite: Path = Path("dados/banco_medicamentos.sqlite3")
-    modo_do_indice_vetorial: Literal["amostra", "integral"] = "amostra"
     backend_do_indice_vetorial: Literal["faiss", "pgvector"] = "faiss"
     supabase_url: str = ""
     supabase_chave: SecretStr | None = None
     supabase_acervo: str = ""
-    caminho_do_indice_vetorial_amostra: Path = Path("dados/indice_vetorial_amostra")
     caminho_do_indice_vetorial_integral: Path | None = None
 
-    modo_da_api_externa: Literal["simulado", "real"] = "simulado"
     endereco_base_openfda: str = ENDERECO_BASE_PADRAO_OPENFDA
     porta_do_servico_interno: int = Field(default=0, ge=0, le=65535)
 
-    modo_de_verificacao_factual: Literal["simulado", "real"] = "simulado"
     nome_do_modelo_de_inferencia_natural: str = MODELO_PADRAO_DE_INFERENCIA_NATURAL
     revisao_do_modelo_de_inferencia_natural: str = REVISAO_PADRAO_DE_INFERENCIA_NATURAL
     diretorio_de_cache_de_modelos: Path = DIRETORIO_PADRAO_DE_CACHE_DE_MODELOS
@@ -101,13 +147,20 @@ def carregar_configuracao_do_sistema(
     ambiente: Mapping[str, str] | None = None,
     carregar_arquivo_env: bool = True,
 ) -> ConfiguracaoDoSistema:
-    """Carrega e valida a configuracao completa do sistema a partir do ambiente."""
+    """Carrega e valida a configuracao efetiva (ambiente sobrepõe ``.env``)."""
     if ambiente is None:
+        valores_env: dict[str, str] = {}
         if carregar_arquivo_env:
-            load_dotenv(override=False)
-        mapa_de_ambiente: Mapping[str, str] = os.environ
+            caminho_env = Path(".env")
+            if caminho_env.is_file():
+                for chave, valor in dotenv_values(caminho_env).items():
+                    if valor is not None:
+                        valores_env[chave] = valor
+        mapa_de_ambiente: Mapping[str, str] = {**valores_env, **os.environ}
     else:
         mapa_de_ambiente = ambiente
+
+    validar_variaveis_legadas(mapa_de_ambiente)
 
     chave_opencode_go = ler_variavel_com_alternativas(
         mapa_de_ambiente, ("OPENCODE_GO_API_KEY",)
@@ -123,9 +176,6 @@ def carregar_configuracao_do_sistema(
     )
 
     return ConfiguracaoDoSistema(
-        modo_de_execucao_do_modelo=ler_variavel_com_alternativas(
-            mapa_de_ambiente, ("MODO_DE_EXECUCAO_DO_MODELO",), "simulado"
-        ).lower(),
         chave_de_api_opencode_go=converter_texto_para_segredo(chave_opencode_go),
         nome_do_modelo_opencode_go=ler_variavel_com_alternativas(
             mapa_de_ambiente, ("OPENCODE_GO_MODEL",), MODELO_PADRAO_OPENCODE_GO
@@ -143,9 +193,6 @@ def carregar_configuracao_do_sistema(
                 "dados/banco_medicamentos.sqlite3",
             )
         ),
-        modo_do_indice_vetorial=ler_variavel_com_alternativas(
-            mapa_de_ambiente, ("MODO_DO_INDICE_VETORIAL",), "amostra"
-        ).lower(),
         backend_do_indice_vetorial=ler_variavel_com_alternativas(
             mapa_de_ambiente, ("BACKEND_DO_INDICE_VETORIAL",), "faiss"
         ).lower(),
@@ -156,19 +203,9 @@ def carregar_configuracao_do_sistema(
             )
         ),
         supabase_acervo=ler_variavel_com_alternativas(mapa_de_ambiente, ("SUPABASE_ACERVO",)),
-        caminho_do_indice_vetorial_amostra=Path(
-            ler_variavel_com_alternativas(
-                mapa_de_ambiente,
-                ("CAMINHO_DO_INDICE_FAISS_AMOSTRA",),
-                "dados/indice_vetorial_amostra",
-            )
-        ),
         caminho_do_indice_vetorial_integral=converter_texto_para_caminho_opcional(
             caminho_integral_textual
         ),
-        modo_da_api_externa=ler_variavel_com_alternativas(
-            mapa_de_ambiente, ("MODO_DA_API_EXTERNA",), "simulado"
-        ).lower(),
         endereco_base_openfda=ler_variavel_com_alternativas(
             mapa_de_ambiente, ("URL_BASE_OPENFDA",), ENDERECO_BASE_PADRAO_OPENFDA
         ),
@@ -177,9 +214,6 @@ def carregar_configuracao_do_sistema(
                 mapa_de_ambiente, ("PORTA_DO_SERVICO_INTERNO",), "0"
             )
         ),
-        modo_de_verificacao_factual=ler_variavel_com_alternativas(
-            mapa_de_ambiente, ("MODO_DE_VERIFICACAO_FACTUAL",), "simulado"
-        ).lower(),
         nome_do_modelo_de_inferencia_natural=ler_variavel_com_alternativas(
             mapa_de_ambiente,
             ("MODELO_DE_INFERENCIA_NATURAL",),

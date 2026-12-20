@@ -72,19 +72,14 @@ class ResultadoDaSincronizacaoDoCatalogo:
 
 def resolver_diretorio_do_indice_configurado(
     configuracao: ConfiguracaoDoSistema,
-) -> tuple[Literal["amostra", "integral"], Path]:
-    """Resolve modo e diretorio do indice FAISS conforme a configuracao existente."""
-    modo = configuracao.modo_do_indice_vetorial
-    if modo == "integral":
-        diretorio = configuracao.caminho_do_indice_vetorial_integral
-        if diretorio is None:
-            raise ErroDeSincronizacaoDeCatalogo(
-                "MODO_DO_INDICE_VETORIAL=integral exige CAMINHO_DO_INDICE_FAISS_INTEGRAL "
-                "configurado. Informe o diretorio do indice integral ou utilize "
-                "MODO_DO_INDICE_VETORIAL=amostra."
-            )
-        return "integral", Path(diretorio)
-    return "amostra", Path(configuracao.caminho_do_indice_vetorial_amostra)
+) -> tuple[Literal["integral"], Path]:
+    """Resolve diretorio do indice FAISS integral conforme a configuracao."""
+    diretorio = configuracao.caminho_do_indice_vetorial_integral
+    if diretorio is None:
+        raise ErroDeSincronizacaoDeCatalogo(
+            "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar configurado para o backend FAISS."
+        )
+    return "integral", Path(diretorio)
 
 
 def extrair_nomes_de_medicamentos_dos_metadados(
@@ -503,7 +498,7 @@ def sincronizar_catalogo_com_tolerancia_a_falha(
     except (ErroDeSincronizacaoDeCatalogo, sqlite3.Error, OSError) as erro:
         estado_anterior = consultar_estado_sincronizacao_catalogo(alvo_banco)
         total_disponivel = _contar_itens_catalogo(alvo_banco)
-        modo_configurado = configuracao.modo_do_indice_vetorial
+        modo_configurado = "integral"
         if estado_anterior is not None and total_disponivel > 0:
             return ResultadoDaSincronizacaoDoCatalogo(
                 status="falha_com_catalogo_anterior",

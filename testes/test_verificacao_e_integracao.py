@@ -9,7 +9,8 @@ from fonte.configuracao.contratos_de_dominio import (ClassificacaoFactual, Estad
 from fonte.configuracao.configuracao_do_sistema import MODELO_PADRAO_DE_INFERENCIA_NATURAL, REVISAO_PADRAO_DE_INFERENCIA_NATURAL
 from fonte.memoria.memoria_de_longo_prazo import MemoriaDeLongoPrazoSqlite
 from fonte.memoria.repositorio_de_sessoes import RepositorioDeSessoesSqlite
-from fonte.verificacao.verificador_factual import InferenciaDeterministica, InferenciaPorModelo, VerificadorFactualPorInferencia
+from fonte.verificacao.verificador_factual import InferenciaPorModelo, VerificadorFactualPorInferencia
+from testes.dubles.avaliacao_e_verificacao_de_teste import InferenciaDeterministicaDeTeste as InferenciaDeterministica
 from fonte.verificacao.validador_de_coerencia import ValidadorDeCoerenciaLogica
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
 from testes.dubles.dubles_de_dominio import DubleDeRepositorioDeSessoes, DubleDeRepositorioDeMemoriaDeLongoPrazo, DubleDeGerenciadorDeJanelaDeContexto, DubleDeVerificadorFactual, DubleDeValidadorDeCoerencia
@@ -383,7 +384,7 @@ def test_openfda_pertinente_pode_compensar_ausencia_no_faiss(nome_generico, apro
                 estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=OrigemDaEvidencia.AMOSTRA_PORTATIL,
             )
             with httpx.Client(transport=httpx.MockTransport(responder)) as http:
-                dados = ClienteOpenFdaDrugLabel("real", cliente_http=http).consultar_bula("cloridrato de buspirona")
+                dados = ClienteOpenFdaDrugLabel(cliente_http=http).consultar_bula("cloridrato de buspirona")
             referencia = dados.evidencias[0].referencia
             assert "termo=buspirone" in referencia
             assert f"generic_name={nome_generico}" in referencia
@@ -535,7 +536,7 @@ def test_falha_no_verificador_e_coerencia_reprovada_bloqueiam():
 
 
 def test_agente_unico_executa_tres_fontes_no_mesmo_turno():
-    from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     from fonte.agente.construtor_do_agente import construir_agente_react, construir_conjunto_de_ferramentas_do_agente
     from testes.dubles.dubles_de_dominio import DubleDeBuscadorVetorialDeBulas, DubleDeClienteApiExternaDeBulas, DubleDeClienteProtocoloInterno, DubleDeConsultorSqlSeguro
     class ModeloMultiplasFontes(AdaptadorModeloSimulado):
@@ -563,7 +564,7 @@ def test_agente_unico_executa_tres_fontes_no_mesmo_turno():
 ])
 def test_pedido_explicito_faiss_preserva_consulta_e_deduplica_no_grafo(medicamento, encontrado):
     from langchain_core.tools import tool
-    from fonte.adaptadores import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     from fonte.agente.construtor_do_agente import construir_agente_react
     from aplicacao_streamlit import AgenteObservavel, ObservadorDeTurnoDaInterface, VerificadorFactualObservavel
 
@@ -724,7 +725,7 @@ def test_resposta_a_pedido_de_bula_atribui_sustentacao_sqlite_ao_catalogo():
 def test_pedido_explicito_ao_sqlite_exclui_protocolo_e_separa_os_efeitos():
     import json
     from langchain_core.tools import tool
-    from fonte.adaptadores import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     from fonte.agente.construtor_do_agente import construir_agente_react
 
     chamadas = []
@@ -816,7 +817,7 @@ def test_solicitou_bula_faiss_natural(consulta, esperado):
 @pytest.mark.unitario
 def test_programa_faiss_para_interacao_natural_antes_de_chamar_o_modelo():
     from langchain_core.tools import tool
-    from fonte.adaptadores import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     from fonte.agente.construtor_do_agente import construir_agente_react
 
     chamadas = []
@@ -1004,7 +1005,7 @@ def test_verificacao_diferencia_sem_trecho_do_par_de_ausencia_de_bula() -> None:
 @pytest.mark.integracao_local
 def test_fluxo_integrado_consulta_multifrase_interacao_e_medicamento_unico(monkeypatch, tmp_path) -> None:
     import numpy as np
-    from fonte.adaptadores import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     from fonte.agente.construtor_do_agente import construir_agente_react
     from fonte.ferramentas.ferramenta_busca_vetorial import (
         BuscadorVetorialFaiss,
@@ -1121,7 +1122,7 @@ def test_fluxo_natural_com_faiss_sintetico_e_modelo_sem_tool_calls(
     medicamento, classificacao, monkeypatch, tmp_path,
 ):
     import numpy as np
-    from fonte.adaptadores import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     from fonte.agente.construtor_do_agente import construir_agente_react
     from fonte.ferramentas.ferramenta_busca_vetorial import (
         BuscadorVetorialFaiss,
@@ -1217,7 +1218,7 @@ def test_fluxo_natural_com_faiss_sintetico_e_modelo_sem_tool_calls(
 ], ids=["sqlite", "openfda", "protocolo-interno"])
 def test_fluxo_documental_preserva_a_fonte_explicita(consulta, fonte_solicitada, argumentos):
     from langchain_core.tools import tool
-    from fonte.adaptadores import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     from fonte.agente.construtor_do_agente import construir_agente_react
 
     eventos = []

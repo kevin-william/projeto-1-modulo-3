@@ -234,13 +234,14 @@ def test_montar_contexto_aceita_cliente_http_opencode_go_injetado(tmp_path: Path
         return resposta_anthropic_texto("ok")
 
     with httpx.Client(transport=httpx.MockTransport(responder)) as http_llm:
+        from testes.suporte_real import criar_indice_faiss_integral_temporario
+
+        dir_indice = tmp_path / "idx_integral"
+        criar_indice_faiss_integral_temporario(dir_indice)
         cfg = ConfiguracaoDoSistema(
             caminho_do_banco_de_dados_sqlite=tmp_path / "opencode_real.sqlite3",
-            modo_de_execucao_do_modelo="opencode_go",
             chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
-            modo_da_api_externa="simulado",
-            modo_de_verificacao_factual="simulado",
-            modo_do_indice_vetorial="amostra",
+            caminho_do_indice_vetorial_integral=dir_indice,
         )
         ctx = montar_contexto_da_interface(
             cfg,

@@ -6,7 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
-from fonte.adaptadores import AdaptadorModeloSimulado
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
 from fonte.agente import (
     construir_agente_react,
     construir_conjunto_de_ferramentas_do_agente,

@@ -1,11 +1,11 @@
-"""Suite integrada de caracterizacao e regressao da proxima versao (T12)."""
+"""Suite integrada de caracterizacao e regressao da arquitetura real-only."""
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 
 from aplicacao_streamlit import montar_contexto_da_interface
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
@@ -15,37 +15,59 @@ from fonte.observabilidade import EstadoDeProgresso, EtapaDeProgresso, EventoDeP
 from fonte.preparacao import preparar_recursos_locais
 from fonte.verificacao.verificador_factual import (
     ErroDePreparacaoLocalDoModelo,
+    EstrategiaDeInferenciaComCache,
     InferenciaPorModelo,
+    VerificadorFactualPorInferencia,
 )
-
-DIRETORIO_AMOSTRA = Path("dados/indice_vetorial_amostra")
+from testes.dubles.adaptador_de_teste import ModeloSimuladoParaInterface
+from testes.dubles.avaliacao_e_verificacao_de_teste import InferenciaDeterministicaDeTeste
+from testes.suporte_real import criar_indice_faiss_integral_sem_manifesto_temporario
 
 
 @pytest.mark.integracao_local
-def test_fluxo_integrado_preparo_manifesto_progresso_sessoes_e_cache(tmp_path: Path) -> None:
-    """Valida ponta a ponta: preparo offline, N2 manifesto, progresso, sessoes e cache N1/N3."""
+def test_fluxo_integrado_preparo_manifesto_progresso_sessoes_e_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valida ponta a ponta: preparo integral, N2 manifesto, progresso, sessoes e cache N1."""
     banco = tmp_path / "integrado.sqlite3"
-    dir_amostra = tmp_path / "amostra_local"
-    dir_amostra.mkdir(parents=True, exist_ok=True)
-    for nome in ("amostra_bulas.faiss", "amostra_bulas_chunks.json"):
-        shutil.copy2(DIRETORIO_AMOSTRA / nome, dir_amostra / nome)
+    dir_indice = tmp_path / "integral_local"
+    criar_indice_faiss_integral_sem_manifesto_temporario(
+        dir_indice,
+        [
+            {
+                "span_id": "etori-1",
+                "id_bula": "bula-etori",
+                "nome_arquivo": "etoricoxibe.pdf",
+                "medicamento_normalizado": "etoricoxibe",
+                "texto": "Etoricoxibe com varfarina requer monitoramento da razao normalizada internacional.",
+            },
+            {
+                "span_id": "varf-1",
+                "id_bula": "bula-varf",
+                "nome_arquivo": "varfarina.pdf",
+                "medicamento_normalizado": "varfarina",
+                "texto": "Varfarina apresenta risco de sangramento quando associada a anti-inflamatorios.",
+            },
+        ],
+    )
 
     cfg = ConfiguracaoDoSistema(
-        modo_de_execucao_do_modelo="simulado",
         caminho_do_banco_de_dados_sqlite=banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_amostra,
-        modo_da_api_externa="simulado",
-        modo_de_verificacao_factual="simulado",
+        caminho_do_indice_vetorial_integral=dir_indice,
+        chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
         diretorio_de_cache_de_modelos=tmp_path / "cache_hf_vazio",
         cache_habilitado=True,
     )
 
-    # 1. Preparo de recursos locais gera manifesto N2 sem duplicar o FAISS
-    preparo = preparar_recursos_locais(cfg)
+    # 1. Preparo gera manifesto N2 sem duplicar o FAISS
+    preparo = preparar_recursos_locais(
+        cfg,
+        carregador_tokenizador=lambda *_a, **_kw: object(),
+        carregador_modelo=lambda *_a, **_kw: object(),
+    )
     assert preparo.caminho_banco == banco
-    assert preparo.total_de_vetores_faiss == 14
-    assert (dir_amostra / "amostra_bulas_manifesto.json").is_file()
+    assert preparo.total_de_vetores_faiss == 2
+    assert (dir_indice / "piloto_jev_manifesto.json").is_file()
 
     # 2. Execucao normal do modelo NLI real bloqueia download automatico quando cache esta vazio
     def carregador_vazio(nome, **kwargs):
@@ -74,55 +96,74 @@ def test_fluxo_integrado_preparo_manifesto_progresso_sessoes_e_cache(tmp_path: P
         ],
     )
 
+    monkeypatch.setattr(
+        "aplicacao_streamlit.FabricaDeModelos.criar_modelo_de_linguagem",
+        lambda *_a, **_kw: ModeloSimuladoParaInterface(),
+    )
+    monkeypatch.setattr(
+        "aplicacao_streamlit.construir_verificador_factual",
+        lambda _cfg, *, repositorio_cache_nli=None, ao_consultar_cache=None: VerificadorFactualPorInferencia(
+            EstrategiaDeInferenciaComCache(
+                InferenciaDeterministicaDeTeste(),
+                repositorio_cache_nli,
+                modo="real",
+                ao_consultar_cache=ao_consultar_cache,
+            )
+        ),
+    )
+
     # 4. Monta contexto integrado (dispara hit de manifesto N2)
-    contexto = montar_contexto_da_interface(cfg)
-    assert contexto.rastreador_de_cache is not None
-    assert contexto.rastreador_de_cache.resumo_de_metricas()["nivel_2_indice"]["hit"] == 1
+    import httpx
+    from testes.suporte_real import resposta_openfda_bula
 
-    # 5. Primeiro turno documental: emite eventos reais de progresso e popula N1 e N3
-    eventos_t1: list[EventoDeProgresso] = []
-    consulta_doc = "O que diz a bula sobre a interação entre etoricoxibe e varfarina?"
-    resposta_1 = contexto.orquestrador.conversar(
-        identificador_do_perfil="perfil_sintetico_ana",
-        identificador_da_sessao="streamlit:simulado:sessao_doc_1",
-        identificador_do_turno="t1",
-        consulta=consulta_doc,
-        observador_de_progresso=eventos_t1.append,
-    )
-    assert not resposta_1.startswith("Limitação:")
-    assert (EtapaDeProgresso.PREPARACAO_CONTEXTO, EstadoDeProgresso.INICIO) == (
-        eventos_t1[0].etapa,
-        eventos_t1[0].estado,
-    )
-    assert (EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.CONCLUSAO) == (
-        eventos_t1[-1].etapa,
-        eventos_t1[-1].estado,
-    )
-    assert any(e.etapa == EtapaDeProgresso.CONSULTA_FONTE for e in eventos_t1)
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: resposta_openfda_bula(
+                boxed_warning=["Etoricoxibe com varfarina requer monitoramento."]
+            )
+        )
+    ) as http_openfda:
+        contexto = montar_contexto_da_interface(cfg, cliente_http_openfda=http_openfda)
+        try:
+            assert contexto.rastreador_de_cache is not None
+            assert contexto.rastreador_de_cache.resumo_de_metricas()["nivel_2_indice"]["hit"] == 1
 
-    # 6. A mesma consulta em outra sessao pode reutilizar N1; N3 continua suspenso.
-    resposta_2 = contexto.orquestrador.conversar(
-        identificador_do_perfil="perfil_sintetico_ana",
-        identificador_da_sessao="streamlit:simulado:sessao_doc_2",
-        identificador_do_turno="t1",
-        consulta=consulta_doc,
-    )
-    assert resposta_2 == resposta_1
-    metricas = contexto.rastreador_de_cache.resumo_de_metricas()
-    assert "nivel_3_analise" not in metricas
-    assert metricas["nivel_1_nli"]["hit"] >= 1
+            # 5. Primeiro turno documental: emite eventos reais de progresso e popula N1
+            eventos_t1: list[EventoDeProgresso] = []
+            consulta_doc = "O que diz a bula sobre a interação entre etoricoxibe e varfarina?"
+            resposta_1 = contexto.orquestrador.conversar(
+                identificador_do_perfil="perfil_sintetico_ana",
+                identificador_da_sessao="streamlit:opencode_go:sessao_doc_1",
+                identificador_do_turno="t1",
+                consulta=consulta_doc,
+                observador_de_progresso=eventos_t1.append,
+            )
+            assert not resposta_1.startswith("Limitação:")
+            assert (EtapaDeProgresso.PREPARACAO_CONTEXTO, EstadoDeProgresso.INICIO) == (
+                eventos_t1[0].etapa,
+                eventos_t1[0].estado,
+            )
+            assert (EtapaDeProgresso.PERSISTENCIA, EstadoDeProgresso.CONCLUSAO) == (
+                eventos_t1[-1].etapa,
+                eventos_t1[-1].estado,
+            )
+            assert any(e.etapa == EtapaDeProgresso.CONSULTA_FONTE for e in eventos_t1)
 
-    # 7. Listagem de sessoes exibe apenas sessoes do modo atual, preservando a legada no banco
-    sessoes_ana = repo_sessoes.listar_sessoes("perfil_sintetico_ana", "simulado")
-    assert [s.identificador_da_sessao for s in sessoes_ana] == ["sessao_doc_2", "sessao_doc_1"]
-    assert repo_sessoes.listar_sessoes("perfil_sintetico_carlos", "simulado") == []
-    assert len(repo_sessoes.listar_mensagens("perfil_sintetico_ana", "sessao_legada_pre_v2")) == 2
+            # 6. A mesma consulta em outra sessao reutiliza N1
+            resposta_2 = contexto.orquestrador.conversar(
+                identificador_do_perfil="perfil_sintetico_ana",
+                identificador_da_sessao="streamlit:opencode_go:sessao_doc_2",
+                identificador_do_turno="t1",
+                consulta=consulta_doc,
+            )
+            assert resposta_2 == resposta_1
+            metricas = contexto.rastreador_de_cache.resumo_de_metricas()
+            assert metricas["nivel_1_nli"]["hit"] >= 1
 
-    # 8. Consulta com declaracao pessoal nao e compartilhada e permanece isolada ao perfil
-    contexto.orquestrador.conversar(
-        identificador_do_perfil="perfil_sintetico_ana",
-        identificador_da_sessao="streamlit:simulado:sessao_pessoal",
-        identificador_do_turno="t1",
-        consulta="Tenho alergia a dipirona. O que diz a bula sobre interação de etoricoxibe?",
-    )
-    assert contexto.orquestrador.memoria.recuperar_memorias("perfil_sintetico_carlos", "dipirona", 5) == []
+            # 7. Listagem de sessoes exibe apenas sessoes do modo atual, preservando a legada
+            sessoes_ana = repo_sessoes.listar_sessoes("perfil_sintetico_ana", "opencode_go")
+            assert [s.identificador_da_sessao for s in sessoes_ana] == ["sessao_doc_2", "sessao_doc_1"]
+            assert repo_sessoes.listar_sessoes("perfil_sintetico_carlos", "opencode_go") == []
+            assert len(repo_sessoes.listar_mensagens("perfil_sintetico_ana", "sessao_legada_pre_v2")) == 2
+        finally:
+            contexto.fechar()

@@ -57,27 +57,6 @@ SECOES_PRIORITARIAS_OPENFDA: tuple[str, ...] = (
     "adverse_reactions",
 )
 
-DADOS_SIMULADOS_OPENFDA: dict[str, tuple[str, str, str, str]] = {
-    "warfarin": (
-        "simulado-openfda-warfarin-01",
-        "2026-01-15",
-        "boxed_warning",
-        "WARNING: BLEEDING RISK. Warfarin sodium can cause major or fatal bleeding; concomitant NSAIDs increase gastrointestinal bleeding risk.",
-    ),
-    "ibuprofen": (
-        "simulado-openfda-ibuprofen-01",
-        "2026-01-10",
-        "warnings",
-        "NSAIDs may cause an increased risk of serious gastrointestinal bleeding and may interact with anticoagulants such as warfarin.",
-    ),
-    "omeprazole": (
-        "simulado-openfda-omeprazole-01",
-        "2026-01-08",
-        "drug_interactions",
-        "Avoid concomitant use of omeprazole with clopidogrel due to reduction in active metabolite formation via CYP2C19.",
-    ),
-}
-
 
 def traduzir_medicamento_para_openfda(nome_do_medicamento: str) -> str:
     """Converte nome normalizado em portugues para termo em ingles/INN aceito pela openFDA."""
@@ -116,43 +95,13 @@ class ClienteOpenFdaDrugLabel:
 
     def __init__(
         self,
-        modo_de_execucao: Literal["simulado", "real"] = "simulado",
         endereco_base: str = URL_PADRAO_OPENFDA_DRUG_LABEL,
         tempo_limite_em_segundos: float = 15.0,
         cliente_http: httpx.Client | None = None,
     ) -> None:
-        self._modo_de_execucao = modo_de_execucao
         self._endereco_base = endereco_base
         self._tempo_limite_em_segundos = tempo_limite_em_segundos
         self._cliente_http = cliente_http
-
-    def _consultar_simulado(self, termo_em_ingles: str) -> ResultadoDeConsultaDeFonte:
-        registro = DADOS_SIMULADOS_OPENFDA.get(termo_em_ingles)
-        if registro is None:
-            return ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
-                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-                evidencias=[],
-                mensagem_de_diagnostico=(
-                    f"Nenhum rotulo simulado da openFDA encontrado para '{termo_em_ingles}'."
-                ),
-            )
-        identificador, data_da_bula, secao, texto = registro
-        return ResultadoDeConsultaDeFonte(
-            estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
-            origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-            evidencias=[
-                EvidenciaDocumental(
-                    identificador=identificador,
-                    referencia=(
-                        f"openFDA Drug Label (simulado) | termo={termo_em_ingles} | "
-                        f"id={identificador} | data={data_da_bula} | secao={secao}"
-                    ),
-                    trecho_ou_dado=texto,
-                    origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-                )
-            ],
-        )
 
     def _interpretar_resposta_http(
         self, resposta: httpx.Response, termo_em_ingles: str, outro_termo: str | None = None,
@@ -277,17 +226,6 @@ class ClienteOpenFdaDrugLabel:
                 origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
                 mensagem_de_diagnostico="Nome do medicamento nao informado.",
             )
-        if self._modo_de_execucao == "simulado":
-            resultado = self._consultar_simulado(termo)
-            if not outro_termo or any(
-                re.search(r"(?<!\w)" + re.escape(outro_termo) + r"(?!\w)", item.trecho_ou_dado, re.I)
-                for item in resultado.evidencias
-            ):
-                return resultado
-            return ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.AUSENCIA_DE_DADOS, origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-                codigo_de_diagnostico=DiagnosticoDaConsulta.SEM_TRECHO_DO_PAR,
-            )
 
         parametros = {
             "search": f'openfda.generic_name:"{termo}"+openfda.substance_name:"{termo}"',
@@ -326,13 +264,11 @@ def criar_cliente_openfda_real(
     fabrica = construtor or ClienteOpenFdaDrugLabel
     if cliente_http is not None:
         return fabrica(
-            modo_de_execucao="real",
             endereco_base=endereco_base,
             tempo_limite_em_segundos=tempo_limite_em_segundos,
             cliente_http=cliente_http,
         )
     return fabrica(
-        modo_de_execucao="real",
         endereco_base=endereco_base,
         tempo_limite_em_segundos=tempo_limite_em_segundos,
     )

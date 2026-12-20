@@ -1,7 +1,7 @@
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
-from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
 from fonte.agente.construtor_do_agente import construir_agente_react
 from fonte.configuracao.contratos_de_dominio import (
     DiagnosticoDaConsulta, EstadoDaConsulta, EvidenciaDocumental, OrigemDaEvidencia,

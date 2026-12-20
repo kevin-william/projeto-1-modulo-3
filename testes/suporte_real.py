@@ -239,8 +239,6 @@ class ClienteOpenFdaControlado:
 
 def criar_cliente_openfda_controlado(
     manipulador: ManipuladorHttp,
-    *,
-    modo_de_execucao: Literal["real", "simulado"] = "real",
 ) -> ClienteOpenFdaControlado:
     """Instancia ``ClienteOpenFdaDrugLabel`` com ``httpx.MockTransport``."""
     requisicoes: list[httpx.Request] = []
@@ -250,10 +248,7 @@ def criar_cliente_openfda_controlado(
         return manipulador(requisicao)
 
     cliente_http = httpx.Client(transport=httpx.MockTransport(registrar_e_responder))
-    cliente = ClienteOpenFdaDrugLabel(
-        modo_de_execucao=modo_de_execucao,
-        cliente_http=cliente_http,
-    )
+    cliente = ClienteOpenFdaDrugLabel(cliente_http=cliente_http)
     return ClienteOpenFdaControlado(
         cliente=cliente,
         cliente_http=cliente_http,
@@ -325,6 +320,7 @@ def criar_buscador_pgvector_controlado(
         acervo,
         modo_do_indice=modo_do_indice,
         cliente=cliente_http,
+        exigir_procedencia=False,
     )
     return BuscadorPgVectorControlado(
         buscador=buscador,

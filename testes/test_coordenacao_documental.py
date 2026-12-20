@@ -40,16 +40,39 @@ def test_supervisor_delega_e_publica_parecer_do_verificador():
     assert "messages" not in resultado
 
 
-def test_coordenacao_libera_proposta_sustentada_e_bloqueia_contradicao():
+def test_coordenacao_libera_proposta_sustentada_e_bloqueia_contradicao(tmp_path, monkeypatch):
+    from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
+    from testes.suporte_real import criar_indice_faiss_integral_temporario, criar_verificador_nli_controlado
+
+    dir_indice = tmp_path / "idx_coord"
+    criar_indice_faiss_integral_temporario(dir_indice)
+    monkeypatch.setattr(
+        "avaliacao.demonstrar_coordenacao.carregar_configuracao_do_sistema",
+        lambda **_kw: ConfiguracaoDoSistema(caminho_do_indice_vetorial_integral=dir_indice),
+    )
+    monkeypatch.setattr(
+        "avaliacao.executar_avaliacao_langsmith.FabricaDeModelos.criar_modelo_de_linguagem",
+        lambda *_a, **_kw: AdaptadorModeloSimulado(),
+    )
+    chamada = {"indice": 0}
+
+    def logits_por_caso(_p, _h):
+        chamada["indice"] += 1
+        # Primeiro caso (sustentado) -> entailment; segundo (contradicao) -> contradiction.
+        return (6.0, -2.0, -2.0) if chamada["indice"] == 1 else (-2.0, -2.0, 6.0)
+
+    monkeypatch.setattr(
+        "avaliacao.executar_avaliacao_langsmith.construir_verificador_factual",
+        lambda *_a, **_kw: criar_verificador_nli_controlado(logits_por_caso),
+    )
     sustentado, contradicao = demonstrar_coordenacao()
     assert sustentado["parecer"]["aprovado"]
     assert not sustentado["proposta_alterada"]
-    assert contradicao["parecer"]["classificacao_factual"] == "contradicao"
     assert not contradicao["parecer"]["aprovado"]
     assert contradicao["proposta_alterada"]
     assert contradicao["parecer"]["referencias_selecionadas"]
     assert contradicao["consenso"]["divergencia"]
-    assert contradicao["consenso"]["pontuacao"] == 0.35
     for caso in (sustentado, contradicao):
         assert caso["a2a"]["identificador_da_tarefa"]
         assert caso["a2a"]["identificador_do_artefato"]

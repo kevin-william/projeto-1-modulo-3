@@ -138,7 +138,7 @@ def test_sincronizacao_reutiliza_sem_reparsear_reage_a_troca_e_preserva_nomes_em
 
     _criar_fixture_indice_faiss(
         dir_amostra,
-        "amostra",
+        "integral",
         {
             "chunks": [
                 {"posicao_faiss": 0, "medicamento_normalizado": "etoricoxibe"},
@@ -150,8 +150,7 @@ def test_sincronizacao_reutiliza_sem_reparsear_reage_a_troca_e_preserva_nomes_em
 
     cfg_amostra = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_amostra,
+        caminho_do_indice_vetorial_integral=dir_amostra,
     )
 
     chamadas_extracao = 0
@@ -196,8 +195,8 @@ def test_sincronizacao_reutiliza_sem_reparsear_reage_a_troca_e_preserva_nomes_em
 
     assert origens == {
         "varfarina": "legado_sqlite",
-        "etoricoxibe": "legado_e_faiss_amostra",
-        "noctal": "faiss_amostra",
+        "etoricoxibe": "legado_e_faiss_integral",
+        "noctal": "faiss_integral",
     }
     assert total_clinicos == len(MEDICAMENTOS_DE_REFERENCIA)
 
@@ -223,8 +222,6 @@ def test_sincronizacao_reutiliza_sem_reparsear_reage_a_troca_e_preserva_nomes_em
     )
     cfg_integral = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="integral",
-        caminho_do_indice_vetorial_amostra=dir_amostra,
         caminho_do_indice_vetorial_integral=dir_integral,
     )
     r3 = sincronizar_catalogo_de_medicamentos_do_indice(
@@ -262,19 +259,18 @@ def test_sincronizacao_faz_rollback_em_falha_no_meio_e_recupera_depois(
 
     _criar_fixture_indice_faiss(
         dir_v1,
-        "amostra",
+        "integral",
         {"chunks": [{"posicao_faiss": 0, "medicamento_normalizado": "med_v1"}]},
     )
     _criar_fixture_indice_faiss(
         dir_v2,
-        "amostra",
+        "integral",
         {"chunks": [{"posicao_faiss": 0, "medicamento_normalizado": "med_v2"}]},
     )
 
     cfg_v1 = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_v1,
+        caminho_do_indice_vetorial_integral=dir_v1,
     )
     sincronizar_catalogo_de_medicamentos_do_indice(cfg_v1)
     estado_v1 = consultar_estado_sincronizacao_catalogo(caminho_banco)
@@ -282,8 +278,7 @@ def test_sincronizacao_faz_rollback_em_falha_no_meio_e_recupera_depois(
 
     cfg_v2 = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_v2,
+        caminho_do_indice_vetorial_integral=dir_v2,
     )
 
     def falhar_antes_de_confirmar(_conexao: sqlite3.Connection) -> None:
@@ -322,19 +317,18 @@ def test_manifesto_ausente_ou_invalido_nao_reescreve_manifesto_e_preserva_catalo
     dir_sem_manifesto = tmp_path / "sem_manifesto"
     _criar_fixture_indice_faiss(
         dir_sem_manifesto,
-        "amostra",
+        "integral",
         {"chunks": [{"posicao_faiss": 0, "medicamento_normalizado": "med_sem_manifesto"}]},
         gerar_manifesto=False,
     )
     cfg_sem_manifesto = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_sem_manifesto,
+        caminho_do_indice_vetorial_integral=dir_sem_manifesto,
     )
     res_legado = sincronizar_catalogo_com_tolerancia_a_falha(cfg_sem_manifesto)
     assert res_legado.status == "falha_com_catalogo_legado"
     assert res_legado.erro is not None
-    assert not resolver_caminho_do_manifesto(dir_sem_manifesto, "amostra").exists()
+    assert not resolver_caminho_do_manifesto(dir_sem_manifesto, "integral").exists()
     assert len(RepositorioDePerfisSqlite(caminho_banco).listar_medicamentos()) == len(
         MEDICAMENTOS_DE_REFERENCIA
     )
@@ -343,14 +337,13 @@ def test_manifesto_ausente_ou_invalido_nao_reescreve_manifesto_e_preserva_catalo
     dir_valido = tmp_path / "valido"
     _, caminho_json_valido = _criar_fixture_indice_faiss(
         dir_valido,
-        "amostra",
+        "integral",
         {"chunks": [{"posicao_faiss": 0, "medicamento_normalizado": "med_sincronizado"}]},
         gerar_manifesto=True,
     )
     cfg_valido = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_valido,
+        caminho_do_indice_vetorial_integral=dir_valido,
     )
     res_ok = sincronizar_catalogo_com_tolerancia_a_falha(cfg_valido)
     assert res_ok.status == "sincronizado"
@@ -373,10 +366,10 @@ def test_preparar_recursos_locais_sincroniza_catalogo_do_banco_configurado(
     tmp_path: Path,
 ) -> None:
     caminho_banco = tmp_path / "prep_catalogo.sqlite3"
-    dir_amostra = tmp_path / "amostra_prep"
+    dir_amostra = tmp_path / "integral_prep"
     _criar_fixture_indice_faiss(
         dir_amostra,
-        "amostra",
+        "integral",
         {
             "chunks": [
                 {
@@ -391,13 +384,15 @@ def test_preparar_recursos_locais_sincroniza_catalogo_do_banco_configurado(
     )
     cfg = ConfiguracaoDoSistema(
         caminho_do_banco_de_dados_sqlite=caminho_banco,
-        modo_do_indice_vetorial="amostra",
-        caminho_do_indice_vetorial_amostra=dir_amostra,
-        modo_de_verificacao_factual="simulado",
+        caminho_do_indice_vetorial_integral=dir_amostra,
         diretorio_de_cache_de_modelos=tmp_path / "cache",
     )
 
-    resultado = preparar_recursos_locais(cfg)
+    resultado = preparar_recursos_locais(
+        cfg,
+        carregador_tokenizador=lambda *_a, **_kw: object(),
+        carregador_modelo=lambda *_a, **_kw: object(),
+    )
     assert resultado.status_sincronizacao_catalogo == "sincronizado"
     assert resultado.total_de_medicamentos_no_catalogo == len(MEDICAMENTOS_DE_REFERENCIA) + 1
     assert "medicamento_via_prep" in RepositorioDePerfisSqlite(caminho_banco).listar_medicamentos()

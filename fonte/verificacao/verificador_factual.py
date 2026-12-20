@@ -144,26 +144,6 @@ class EstrategiaDeInferencia(Protocol):
     def classificar(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]: ...
 
 
-class InferenciaDeterministica:
-    """Duble conservador para frases iguais ou com uma negacao explicita."""
-    nome = "deterministico-simulado"
-    revisao = "2"
-
-    def classificar(self, premissa: str, hipotese: str) -> tuple[ClassificacaoFactual, float]:
-        afirmacao = normalizar_frase(hipotese)
-        base_da_afirmacao = retirar_negacao(afirmacao)
-        partes = [normalizar_frase(parte) for parte in re.split(r"[.!?;\n]+", premissa)]
-        if base_da_afirmacao and any(
-            retirar_negacao(parte) == base_da_afirmacao
-            and bool(NEGACAO_EXPLICITA.search(parte)) != bool(NEGACAO_EXPLICITA.search(afirmacao))
-            for parte in partes
-        ):
-            return ClassificacaoFactual.CONTRADICAO, 1.0
-        if afirmacao and afirmacao in partes:
-            return ClassificacaoFactual.SUSTENTACAO, 1.0
-        return ClassificacaoFactual.NEUTRALIDADE, 1.0
-
-
 class InferenciaPorModelo:
     """Carrega pesos fixados do cache local (sem download automatico na execucao)."""
 
@@ -494,19 +474,15 @@ def construir_verificador_factual(
     repositorio_cache_nli: RepositorioDeCacheNliSqlite | None = None,
     ao_consultar_cache: Callable[[str, str], None] | None = None,
 ):
-    """Seleciona explicitamente a estrategia configurada, sem troca silenciosa."""
-    if configuracao.modo_de_verificacao_factual == "real":
-        estrategia: EstrategiaDeInferencia = construir_estrategia_nli_real(
-            configuracao, permitir_download=False
-        )
-    else:
-        estrategia = InferenciaDeterministica()
-
+    """Constroi o verificador factual com inferencia NLI real (sem download automatico)."""
+    estrategia: EstrategiaDeInferencia = construir_estrategia_nli_real(
+        configuracao, permitir_download=False
+    )
     if repositorio_cache_nli is not None and getattr(configuracao, "cache_habilitado", True):
         estrategia = EstrategiaDeInferenciaComCache(
             estrategia,
             repositorio_cache_nli,
-            modo=configuracao.modo_de_verificacao_factual,
+            modo="real",
             ao_consultar_cache=ao_consultar_cache,
         )
     return VerificadorFactualPorInferencia(estrategia, configuracao.limiar_de_verificacao_factual)

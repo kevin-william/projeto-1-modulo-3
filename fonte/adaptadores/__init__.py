@@ -1,6 +1,5 @@
 """Adaptadores de modelo de linguagem e vetorizacao."""
 
-from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
 from fonte.adaptadores.adaptador_opencode_go import (
     AdaptadorChatOpenCodeGo,
     ErroDoProvedorDeModelo,
@@ -14,7 +13,6 @@ from fonte.adaptadores.vetorizador_compativel import (
 
 __all__ = [
     "AdaptadorChatOpenCodeGo",
-    "AdaptadorModeloSimulado",
     "DIMENSAO_DO_VETOR",
     "ErroDeConfiguracaoDoModelo",
     "ErroDoProvedorDeModelo",

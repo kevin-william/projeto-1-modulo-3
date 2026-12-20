@@ -64,14 +64,13 @@ def cabecalhos_supabase(chave: str) -> dict[str, str]:
 def construir_buscador_pgvector(
     config: ConfiguracaoDoSistema,
     *,
-    exigir_procedencia: bool = False,
+    exigir_procedencia: bool = True,
 ) -> "BuscadorPgVector":
     chave = config.supabase_chave.get_secret_value() if config.supabase_chave else ""
     return BuscadorPgVector(
         config.supabase_url,
         chave,
         config.supabase_acervo,
-        config.modo_do_indice_vetorial,
         exigir_procedencia=exigir_procedencia,
     )
 
@@ -83,7 +82,7 @@ class BuscadorPgVector(BuscaVetorialComEscopo):
         self, endereco: str, chave: str, acervo: str,
         modo_do_indice: Literal["amostra", "integral"] = "integral",
         *, cliente: httpx.Client | None = None,
-        exigir_procedencia: bool = False,
+        exigir_procedencia: bool = True,
     ) -> None:
         if not endereco or not chave or not acervo:
             raise ValueError("Informe SUPABASE_URL, SUPABASE_SECRET_KEY e SUPABASE_ACERVO.")

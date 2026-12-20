@@ -60,14 +60,15 @@ def main() -> None:
             config.supabase_url,
             config.supabase_chave.get_secret_value(),
             config.supabase_acervo,
-            config.modo_do_indice_vetorial,
+            "integral",
             cliente=cliente,
+            exigir_procedencia=True,
         ))
     relatorio.update({
         "executado_em_utc": datetime.now(timezone.utc).isoformat(),
         "host": endereco.hostname,
         "acervo": config.supabase_acervo,
-        "modo": config.modo_do_indice_vetorial,
+        "modo": "integral",
     })
     opcoes.saida.parent.mkdir(parents=True, exist_ok=True)
     opcoes.saida.write_text(json.dumps(relatorio, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

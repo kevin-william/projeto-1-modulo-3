@@ -12,7 +12,8 @@ import faiss
 import numpy as np
 import pytest
 
-from fonte.adaptadores import AdaptadorModeloSimulado, VetorizadorCompativelComBulas
+from fonte.adaptadores import VetorizadorCompativelComBulas
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
 from fonte.configuracao import EstadoDaConsulta, OrigemDaEvidencia, ResultadoDeConsultaDeFonte
 from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
 from fonte.configuracao.protocolos_de_dominio import BuscadorVetorialDeBulas, ConsultorSqlSeguro
@@ -27,7 +28,7 @@ from fonte.ferramentas import (
     transformar_consulta_clinica,
 )
 from fonte.ferramentas.ferramenta_consulta_sql import traduzir_pergunta_para_sql_seguro
-from scripts.gerar_amostra_portatil_faiss import gerar_indice_amostra_portatil
+from testes.suporte_real import criar_indice_faiss_integral_temporario
 from scripts.inicializar_banco_de_dados import inicializar_banco_de_dados
 from testes.dubles.dubles_de_dominio import (
     DubleDeBuscadorVetorialDeBulas,
@@ -133,70 +134,45 @@ def test_consultor_sql_interrompe_consulta_que_excede_orcamento(tmp_path: Path) 
 
 
 @pytest.mark.integracao_local
-def test_buscador_faiss_amostra_portatil_identifica_origem_e_funciona_em_copia_limpa(
+def test_buscador_faiss_integral_identifica_origem_e_exige_manifesto(
     tmp_path: Path,
 ) -> None:
-    trechos_origem = Path("dados/indice_vetorial_amostra/amostra_bulas_chunks.json")
-    copia_trechos = tmp_path / "trechos_amostra.json"
-    copia_trechos.write_text(trechos_origem.read_text(encoding="utf-8"), encoding="utf-8")
-
-    diretorio_indice = gerar_indice_amostra_portatil(
-        caminho_trechos_json=copia_trechos,
-        diretorio_destino=tmp_path / "indice_limpo",
-        caminho_chunks_integral=None,
+    diretorio_indice = tmp_path / "indice_integral"
+    criar_indice_faiss_integral_temporario(
+        diretorio_indice,
+        [
+            {
+                "span_id": "etori-1",
+                "id_bula": "bula-etori",
+                "nome_arquivo": "etoricoxibe.pdf",
+                "medicamento_normalizado": "etoricoxibe",
+                "texto": "Etoricoxibe e varfarina exigem monitoramento.",
+            },
+            {
+                "span_id": "omep-1",
+                "id_bula": "bula-omep",
+                "nome_arquivo": "omeprazol.pdf",
+                "medicamento_normalizado": "omeprazol",
+                "texto": "Omeprazol reduz o efeito de clopidogrel.",
+            },
+        ],
     )
-    assert (diretorio_indice / "amostra_bulas_manifesto.json").is_file()
+    assert (diretorio_indice / "piloto_jev_manifesto.json").is_file()
 
     buscador = BuscadorVetorialFaiss(
         diretorio_do_indice=diretorio_indice,
-        modo_do_indice="amostra",
+        modo_do_indice="integral",
         vetorizador=VetorizadorCompativelComBulas(),
         exigir_manifesto=True,
     )
     assert isinstance(buscador, BuscadorVetorialDeBulas)
-    assert buscador.total_de_vetores >= 10
+    assert buscador.total_de_vetores == 2
 
-    resultado = buscador.buscar_trechos("omeprazol etoricoxibe", 3)
+    resultado = buscador.buscar_trechos("omeprazol etoricoxibe", 2)
     assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
-    assert resultado.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL
-    assert all(ev.origem == OrigemDaEvidencia.AMOSTRA_PORTATIL for ev in resultado.evidencias)
-    assert all("amostra portatil" in ev.referencia for ev in resultado.evidencias)
-
-
-@pytest.mark.integracao_local
-def test_geracao_amostra_preserva_bytes_quando_entrada_e_destino_coincidem(tmp_path: Path) -> None:
-    origem = Path("dados/indice_vetorial_amostra/amostra_bulas_chunks.json")
-    dados = json.loads(origem.read_text(encoding="utf-8"))
-    caminho = tmp_path / "amostra_bulas_chunks.json"
-    conteudo = json.dumps(dados, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    caminho.write_bytes(conteudo)
-
-    gerar_indice_amostra_portatil(caminho, tmp_path)
-
-    assert caminho.read_bytes() == conteudo
-    manifesto = json.loads((tmp_path / "amostra_bulas_manifesto.json").read_text(encoding="utf-8"))
-    assert manifesto["sha256_metadados"] == hashlib.sha256(conteudo).hexdigest()
-    indice = faiss.read_index(str(tmp_path / "amostra_bulas.faiss"))
-    assert indice.ntotal == len(dados["chunks"]) == manifesto["quantidade_de_vetores"]
-    assert indice.d == manifesto["dimensao"]
-    buscador = BuscadorVetorialFaiss(diretorio_do_indice=tmp_path, modo_do_indice="amostra", exigir_manifesto=True)
-    assert buscador.buscar_trechos("omeprazol etoricoxibe", 3).estado == EstadoDaConsulta.DADOS_ENCONTRADOS
-
-
-@pytest.mark.integracao_local
-def test_geracao_amostra_extrai_acervo_quando_entrada_ausente(tmp_path: Path) -> None:
-    from scripts.gerar_amostra_portatil_faiss import POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL
-
-    trecho = {"nome_arquivo": "bula.txt", "medicamento_normalizado": "teste", "texto": "teste medicamento"}
-    integral = tmp_path / "integral.json"
-    integral.write_text(json.dumps({"chunks": [trecho] * (max(POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL) + 1)}), encoding="utf-8")
-    entrada = tmp_path / "entrada.json"
-    destino = tmp_path / "indice"
-    gerar_indice_amostra_portatil(entrada, destino, integral)
-    extraidos = json.loads(entrada.read_text(encoding="utf-8"))["chunks"]
-    assert len(extraidos) == len(POSICOES_SELECIONADAS_DO_ACERVO_INTEGRAL)
-    assert json.loads((destino / "amostra_bulas_chunks.json").read_text(encoding="utf-8"))["chunks"] == extraidos
-    assert faiss.read_index(str(destino / "amostra_bulas.faiss")).ntotal == len(extraidos)
+    assert resultado.origem == OrigemDaEvidencia.ACERVO_INTEGRAL
+    assert all(ev.origem == OrigemDaEvidencia.ACERVO_INTEGRAL for ev in resultado.evidencias)
+    assert all("acervo integral" in ev.referencia for ev in resultado.evidencias)
 
 
 @pytest.mark.integracao_local
@@ -227,21 +203,21 @@ def test_buscador_faiss_falha_sem_fallback_silencioso_e_rejeita_indice_incompati
 def test_buscador_faiss_rejeita_metadados_invalidos_depois_do_primeiro_registro(
     tmp_path: Path, alteracao: dict | None
 ) -> None:
-    amostra = Path("dados/indice_vetorial_amostra")
-    for arquivo in ("amostra_bulas.faiss", "amostra_bulas_chunks.json"):
-        (tmp_path / arquivo).write_bytes((amostra / arquivo).read_bytes())
-    metadados = tmp_path / "amostra_bulas_chunks.json"
+    from testes.suporte_real import criar_indice_faiss_integral_sem_manifesto_temporario
+
+    criar_indice_faiss_integral_sem_manifesto_temporario(tmp_path)
+    metadados = tmp_path / "piloto_jev_chunks.json"
     dados = json.loads(metadados.read_text(encoding="utf-8"))
     trechos = dados["chunks"] if isinstance(dados, dict) else dados
     trechos[1] = None if alteracao is None else {**trechos[1], **alteracao}
     metadados.write_text(json.dumps(dados), encoding="utf-8")
 
     with pytest.raises(ErroDeIndiceVetorial, match="posicao 1"):
-        BuscadorVetorialFaiss(tmp_path)
+        BuscadorVetorialFaiss(tmp_path, modo_do_indice="integral")
 
 
 @pytest.mark.integracao_local
-def test_transformacao_de_consulta_preserva_original_e_melhora_recuperacao() -> None:
+def test_transformacao_de_consulta_preserva_original_e_melhora_recuperacao(tmp_path: Path) -> None:
     consulta_leiga = "remedio para afinar o sangue e dor no joelho"
     transformacao = transformar_consulta_clinica(consulta_leiga)
 
@@ -251,9 +227,36 @@ def test_transformacao_de_consulta_preserva_original_e_melhora_recuperacao() -> 
     assert len(transformacao.consultas_multi_query) >= 2
     assert all(consulta_leiga in consulta for consulta in transformacao.consultas_multi_query)
 
+    dir_indice = tmp_path / "idx_integral"
+    criar_indice_faiss_integral_temporario(
+        dir_indice,
+        [
+            {
+                "span_id": "varf-1",
+                "id_bula": "bula-varf",
+                "nome_arquivo": "varfarina.pdf",
+                "medicamento_normalizado": "varfarina",
+                "texto": "Varfarina anticoagulante aumenta o risco de hemorragia.",
+            },
+            {
+                "span_id": "etori-1",
+                "id_bula": "bula-etori",
+                "nome_arquivo": "etoricoxibe.pdf",
+                "medicamento_normalizado": "etoricoxibe",
+                "texto": "Etoricoxibe indicado para alivio de dor articular.",
+            },
+            {
+                "span_id": "outro-1",
+                "id_bula": "bula-outro",
+                "nome_arquivo": "outro.pdf",
+                "medicamento_normalizado": "desloratadina",
+                "texto": "Desloratadina indicada para rinite alergica.",
+            },
+        ],
+    )
     buscador = BuscadorVetorialFaiss(
-        diretorio_do_indice=Path("dados/indice_vetorial_amostra"),
-        modo_do_indice="amostra",
+        diretorio_do_indice=dir_indice,
+        modo_do_indice="integral",
         vetorizador=VetorizadorCompativelComBulas(),
     )
     antes = buscador.buscar_trechos(consulta_leiga, 5)

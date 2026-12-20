@@ -18,11 +18,6 @@ import streamlit as st
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
 from fonte.adaptadores import ErroDoProvedorDeModelo
-from fonte.adaptadores.adaptador_modelo_simulado import (
-    AdaptadorModeloSimulado,
-    identificar_medicamentos_no_texto,
-    normalizar_para_comparacao,
-)
 from fonte.adaptadores.fabrica_de_modelos import FabricaDeModelos
 from fonte.agente.construtor_do_agente import (
     construir_agente_react,
@@ -538,35 +533,6 @@ class ValidadorDeCoerenciaObservavel:
         return resultado
 
 
-class ClienteOpenFdaSimuladoLocal:
-    """Cliente offline determinístico para demonstração da interface em modo simulado."""
-
-    def consultar_bula(self, nome_do_medicamento: str) -> ResultadoDeConsultaDeFonte:
-        nome_limpo = normalizar_para_comparacao(nome_do_medicamento).strip()
-        if "varfarina" in nome_limpo or "warfarin" in nome_limpo:
-            return ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
-                origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-                evidencias=[
-                    EvidenciaDocumental(
-                        identificador="openfda-simulado-varfarina",
-                        referencia="openFDA Drug Label (modo simulado offline) - Warfarin",
-                        trecho_ou_dado=(
-                            "A varfarina apresenta advertência de risco aumentado de sangramento "
-                            "quando associada a anti-inflamatórios não esteroidais."
-                        ),
-                        origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-                    )
-                ],
-                mensagem_de_diagnostico="Resposta simulada offline da API openFDA.",
-            )
-        return ResultadoDeConsultaDeFonte(
-            estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
-            origem=OrigemDaEvidencia.API_EXTERNA_OPENFDA,
-            mensagem_de_diagnostico="Nenhum registro simulado encontrado para o medicamento informado.",
-        )
-
-
 class _DonoDoServidorDeProtocoloLocal:
     """Dono unico por processo para o servidor HTTP de protocolo interno em loopback."""
 
@@ -612,46 +578,6 @@ def obter_endereco_do_protocolo_interno(porta: int = 0) -> str:
 def encerrar_servidor_de_protocolo_compartilhado() -> None:
     """Encerra o servidor HTTP compartilhado do processo (util em encerramento e testes)."""
     _DONO_SERVIDOR_PROTOCOLO.encerrar()
-
-
-class ModeloSimuladoParaInterface(AdaptadorModeloSimulado):
-    """Modelo simulado que ancora a resposta final diretamente na evidência retornada."""
-
-    def _responder_com_chamada_de_ferramenta(
-        self, ferramentas: list[dict[str, Any]], pergunta: str
-    ) -> AIMessage:
-        pergunta_normalizada = normalizar_para_comparacao(pergunta)
-        if "sem evidencia" in pergunta_normalizada or "medicamento inexistente" in pergunta_normalizada:
-            return AIMessage(
-                content="Não encontrei evidência documental para o medicamento inexistente informado."
-            )
-        return super()._responder_com_chamada_de_ferramenta(ferramentas, pergunta)
-
-    def _responder_apos_ferramenta(self, mensagens: Sequence[BaseMessage]) -> AIMessage:
-        ultima = mensagens[-1]
-        conteudo = ultima.content if isinstance(ultima.content, str) else str(ultima.content)
-        try:
-            consulta = ResultadoDeConsultaDeFonte.model_validate_json(conteudo)
-        except (ValueError, TypeError):
-            return super()._responder_apos_ferramenta(mensagens)
-
-        if consulta.estado == EstadoDaConsulta.DADOS_ENCONTRADOS and consulta.evidencias:
-            trecho = consulta.evidencias[0].trecho_ou_dado
-            if consulta.origem in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
-                # O simulador devolve uma afirmação do trecho, com a mesma
-                # delimitação usada pelo verificador factual determinístico.
-                frase = next(
-                    (parte.strip() for parte in re.split(r"[.!?;\n]+", trecho) if parte.strip()),
-                    "",
-                )
-                if frase:
-                    return AIMessage(content=f"{frase}.")
-            return AIMessage(content=trecho)
-        medicamentos = identificar_medicamentos_no_texto(conteudo)
-        referencia = ", ".join(medicamentos) if medicamentos else "a consulta solicitada"
-        return AIMessage(
-            content=f"Não foram encontradas evidências suficientes para {referencia}."
-        )
 
 
 @dataclass
@@ -730,43 +656,33 @@ def montar_contexto_da_interface(
             else None
         )
         ao_consultar_cache = (
-            (lambda nivel, status: rastreador_de_cache.registrar(nivel, status, modo=configuracao_efetiva.modo_de_execucao_do_modelo))
+            (lambda nivel, status: rastreador_de_cache.registrar(nivel, status, modo="opencode_go"))
             if rastreador_de_cache is not None
             else None
         )
 
-        if configuracao_efetiva.modo_de_execucao_do_modelo == "simulado":
-            modelo_de_linguagem = ModeloSimuladoParaInterface()
-            verificador_base = construir_verificador_factual(
-                configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"}),
-                repositorio_cache_nli=repositorio_cache_nli,
-                ao_consultar_cache=ao_consultar_cache,
+        if cliente_http_opencode_go is not None:
+            modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(
+                configuracao_efetiva, cliente_http=cliente_http_opencode_go
             )
         else:
-            if cliente_http_opencode_go is not None:
-                modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(
-                    configuracao_efetiva, cliente_http=cliente_http_opencode_go
-                )
-            else:
-                modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(
-                    configuracao_efetiva
-                )
-            verificador_base = construir_verificador_factual(
-                configuracao_efetiva,
-                repositorio_cache_nli=repositorio_cache_nli,
-                ao_consultar_cache=ao_consultar_cache,
+            modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(
+                configuracao_efetiva
             )
+        verificador_base = construir_verificador_factual(
+            configuracao_efetiva,
+            repositorio_cache_nli=repositorio_cache_nli,
+            ao_consultar_cache=ao_consultar_cache,
+        )
 
         if cliente_openfda is not None:
             cliente_openfda_resolvido: ClienteApiExternaDeBulas = cliente_openfda
-        elif configuracao_efetiva.modo_da_api_externa == "real":
+        else:
             cliente_openfda_resolvido = criar_cliente_openfda_real(
                 endereco_base=configuracao_efetiva.endereco_base_openfda,
                 cliente_http=cliente_http_openfda,
                 construtor=ClienteOpenFdaDrugLabel,
             )
-        else:
-            cliente_openfda_resolvido = ClienteOpenFdaSimuladoLocal()
 
         if cliente_protocolo_interno is not None:
             cliente_protocolo = cliente_protocolo_interno
@@ -776,27 +692,22 @@ def montar_contexto_da_interface(
             )
             cliente_protocolo = ClienteHttpProtocoloInterno(endereco_base=endereco_protocolo)
 
-        modo_do_indice = configuracao_efetiva.modo_do_indice_vetorial
         usar_pgvector = configuracao_efetiva.backend_do_indice_vetorial == "pgvector"
-        if modo_do_indice == "integral":
-            if not usar_pgvector and configuracao_efetiva.caminho_do_indice_vetorial_integral is None:
-                raise ValueError(
-                    "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar definido quando "
-                    "MODO_DO_INDICE_VETORIAL=integral."
-                )
-            diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_integral
-            origem_do_indice = OrigemDaEvidencia.ACERVO_INTEGRAL.value
-        else:
-            diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_amostra
-            origem_do_indice = OrigemDaEvidencia.AMOSTRA_PORTATIL.value
+        if not usar_pgvector and configuracao_efetiva.caminho_do_indice_vetorial_integral is None:
+            raise ValueError(
+                "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar definido para o backend FAISS."
+            )
+        origem_do_indice = OrigemDaEvidencia.ACERVO_INTEGRAL.value
 
         if usar_pgvector:
-            buscador_vetorial = construir_buscador_pgvector(configuracao_efetiva)
+            buscador_vetorial = construir_buscador_pgvector(
+                configuracao_efetiva, exigir_procedencia=True
+            )
             pilha.callback(buscador_vetorial.fechar)
         else:
             buscador_vetorial = BuscadorVetorialFaiss(
-                diretorio_do_indice=diretorio_do_indice,
-                modo_do_indice=modo_do_indice,
+                diretorio_do_indice=configuracao_efetiva.caminho_do_indice_vetorial_integral,
+                modo_do_indice="integral",
                 exigir_manifesto=True,
                 ao_consultar_cache=ao_consultar_cache,
             )
@@ -827,9 +738,6 @@ def montar_contexto_da_interface(
         observador = ObservadorDeTurnoDaInterface(
             segredos_a_ocultar=extrair_segredos_da_configuracao(configuracao_efetiva)
         )
-        modo_cache: str = (
-            "real" if configuracao_efetiva.modo_de_execucao_do_modelo != "simulado" else "simulado"
-        )
         orquestrador = OrquestradorDeConversa(
             repositorio_de_sessoes=repositorio_de_sessoes,
             repositorio_de_memoria=repositorio_de_memoria,
@@ -840,7 +748,7 @@ def montar_contexto_da_interface(
                 ValidadorDeCoerenciaLogica(), observador
             ),
             rastreador_de_cache=rastreador_de_cache,
-            modo_de_execucao=modo_cache,  # type: ignore[arg-type]
+            modo_de_execucao="real",
             repositorio_de_perfis=repositorio_de_perfis,
             usar_a2a=True,
             checkpointer_da_coordenacao=checkpointer_local,
@@ -851,7 +759,7 @@ def montar_contexto_da_interface(
             orquestrador=orquestrador,
             observador=observador,
             nomes_das_ferramentas=[ferramenta.name for ferramenta in ferramentas],
-            modo_ativo=configuracao_efetiva.modo_de_execucao_do_modelo,
+            modo_ativo="opencode_go",
             origem_do_indice_vetorial=origem_do_indice,
             rastreador_de_cache=rastreador_de_cache,
             _pilha_de_recursos=pilha,
@@ -862,8 +770,8 @@ def montar_contexto_da_interface(
 
 
 def obter_ou_criar_contexto_da_interface(configuracao: ConfiguracaoDoSistema) -> ContextoDaInterface:
-    """Obtém o contexto em cache por modo, respeitando fábrica injetada em testes."""
-    modo_selecionado = configuracao.modo_de_execucao_do_modelo
+    """Obtém o contexto em cache, respeitando fábrica injetada em testes."""
+    modo_selecionado = "opencode_go"
     cache_de_contextos: dict[str, ContextoDaInterface] = st.session_state.setdefault(
         "contextos_por_modo", {}
     )
@@ -1356,7 +1264,7 @@ def executar_aplicacao_streamlit() -> None:
         if "configuracao_da_interface" not in st.session_state:
             st.session_state["configuracao_da_interface"] = carregar_configuracao_do_sistema()
         configuracao = st.session_state["configuracao_da_interface"]
-        modo_selecionado = configuracao.modo_de_execucao_do_modelo
+        modo_selecionado = "opencode_go"
     except Exception:
         st.error("Não foi possível carregar a configuração do sistema.")
         return

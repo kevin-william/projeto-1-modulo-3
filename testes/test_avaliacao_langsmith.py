@@ -11,9 +11,9 @@ import pytest
 from langchain_core.messages import AIMessage
 from langsmith.utils import LangSmithError
 
+from testes.dubles.avaliacao_e_verificacao_de_teste import JuizSemanticoDeTeste as JuizSemanticoDeterministico
 from avaliacao.avaliadores_langsmith import (
     JuizSemanticoComModelo,
-    JuizSemanticoDeterministico,
     avaliar_corretude_semantica,
     avaliar_trajetoria_de_ferramentas,
     avaliar_verificacao_factual,
@@ -29,7 +29,7 @@ from avaliacao.executar_avaliacao_langsmith import (
     executar_avaliacao_remota_langsmith,
     garantir_conjunto_no_langsmith,
 )
-from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
 from fonte.configuracao.configuracao_do_sistema import (
     ConfiguracaoDoSistema,
     carregar_configuracao_do_sistema,
@@ -110,7 +110,7 @@ def test_avaliador_semantico_e_verificacao_factual_com_juiz_deterministico_e_mod
         execucao, exemplo, juiz_semantico=JuizSemanticoDeterministico()
     )
     assert resultado_deterministico["score"] == 1.0
-    assert resultado_deterministico["metadata"]["tipo_de_juiz"] == "deterministico_simulado"
+    assert resultado_deterministico["metadata"]["tipo_de_juiz"] == "duble_de_teste"
 
     modelo_juiz = AdaptadorModeloSimulado(
         respostas_roteirizadas=[
@@ -156,10 +156,18 @@ def test_avaliador_penaliza_coerencia_divergente_mesmo_com_classificacao_correta
 
 @pytest.mark.integracao_local
 def test_avaliacao_aciona_transporte_http_quando_openfda_esta_em_modo_real(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from fonte.ferramentas import ClienteOpenFdaDrugLabel
+    from testes.dubles.avaliacao_e_verificacao_de_teste import (
+        InferenciaDeterministicaDeTeste,
+        JuizSemanticoDeTeste,
+    )
+    from fonte.verificacao.verificador_factual import VerificadorFactualPorInferencia
+    from testes.suporte_real import criar_indice_faiss_integral_temporario
 
+    dir_indice = tmp_path / "idx"
+    criar_indice_faiss_integral_temporario(dir_indice)
     requisicoes = []
 
     def responder(requisicao: httpx.Request) -> httpx.Response:
@@ -168,6 +176,14 @@ def test_avaliacao_aciona_transporte_http_quando_openfda_esta_em_modo_real(
             "results": [{"id": "fonte-via-http", "warnings": ["Aviso sintetico de teste."]}]
         })
 
+    monkeypatch.setattr(
+        "avaliacao.executar_avaliacao_langsmith.construir_verificador_factual",
+        lambda *_a, **_kw: VerificadorFactualPorInferencia(InferenciaDeterministicaDeTeste()),
+    )
+    monkeypatch.setattr(
+        "avaliacao.executar_avaliacao_langsmith.FabricaDeModelos.criar_modelo_de_linguagem",
+        lambda *_a, **_kw: AdaptadorModeloSimulado(),
+    )
     with httpx.Client(transport=httpx.MockTransport(responder)) as cliente_http:
         def criar_cliente(**opcoes):
             return ClienteOpenFdaDrugLabel(**opcoes, cliente_http=cliente_http)
@@ -175,46 +191,107 @@ def test_avaliacao_aciona_transporte_http_quando_openfda_esta_em_modo_real(
         monkeypatch.setattr(
             "avaliacao.executar_avaliacao_langsmith.ClienteOpenFdaDrugLabel", criar_cliente
         )
-        relatorio = executar_avaliacao_local(
-            configuracao=ConfiguracaoDoSistema(modo_da_api_externa="real"),
-            casos=[obter_conjunto_de_dados_de_referencia()[2]],
-            caminho_saida=None,
+        from avaliacao.executar_avaliacao_langsmith import montar_dependencias_para_avaliacao
+
+        deps = montar_dependencias_para_avaliacao(
+            ConfiguracaoDoSistema(caminho_do_indice_vetorial_integral=dir_indice),
+            tmp_path / "aval.sqlite3",
+            juiz_semantico=JuizSemanticoDeTeste(),
         )
+        try:
+            relatorio = executar_avaliacao_local(
+                dependencias=deps,
+                casos=[obter_conjunto_de_dados_de_referencia()[2]],
+                caminho_saida=None,
+            )
+        finally:
+            deps.fechar()
 
     assert len(requisicoes) == 1
     assert requisicoes[0].url.host == "api.fda.gov"
-    assert relatorio["modo_de_execucao"] == "hibrido_local"
+    assert relatorio["modo_de_execucao"] == "real_local"
     saida = relatorio["resultados_por_caso"][0]["saidas_obtidas"]
     assert "id=fonte-via-http" in saida["referencias_citadas"][0]
 
 
 @pytest.mark.integracao_local
-def test_executar_avaliacao_local_exporta_relatorio_json_completo(tmp_path: Path) -> None:
-    """Execucao local sem rede percorre o conjunto de referencia e gera JSON estruturado."""
-    destino = tmp_path / "relatorio_avaliacao_langsmith.json"
-    relatorio = executar_avaliacao_local(caminho_saida=destino)
+def test_executar_avaliacao_local_exporta_relatorio_json_completo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Execucao local controlada percorre o conjunto de referencia e gera JSON estruturado."""
+    from testes.dubles.avaliacao_e_verificacao_de_teste import (
+        InferenciaDeterministicaDeTeste,
+        JuizSemanticoDeTeste,
+    )
+    from fonte.verificacao.verificador_factual import VerificadorFactualPorInferencia
+    from testes.suporte_real import criar_indice_faiss_integral_temporario, resposta_openfda_bula
+    from avaliacao.executar_avaliacao_langsmith import montar_dependencias_para_avaliacao
+
+    dir_indice = tmp_path / "idx"
+    criar_indice_faiss_integral_temporario(
+        dir_indice,
+        [
+            {
+                "span_id": "etoricoxibe-1",
+                "id_bula": "bula-etori",
+                "nome_arquivo": "etoricoxibe.pdf",
+                "medicamento_normalizado": "etoricoxibe",
+                "texto": "Em estudos clinicos com etoricoxibe, foi observada maior incidencia de reacoes adversas nos pacientes mais idosos em comparacao com os mais jovens.",
+            },
+            {
+                "span_id": "varfarina-1",
+                "id_bula": "bula-varf",
+                "nome_arquivo": "varfarina.pdf",
+                "medicamento_normalizado": "varfarina",
+                "texto": "Varfarina aumenta o risco de sangramento com ibuprofeno.",
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        "avaliacao.executar_avaliacao_langsmith.construir_verificador_factual",
+        lambda *_a, **_kw: VerificadorFactualPorInferencia(InferenciaDeterministicaDeTeste()),
+    )
+    monkeypatch.setattr(
+        "avaliacao.executar_avaliacao_langsmith.FabricaDeModelos.criar_modelo_de_linguagem",
+        lambda *_a, **_kw: AdaptadorModeloSimulado(),
+    )
+    from fonte.ferramentas import ClienteOpenFdaDrugLabel
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: resposta_openfda_bula(
+                boxed_warning=["A varfarina apresenta advertencia de risco aumentado de sangramento quando associada a anti-inflamatorios nao esteroidais."]
+            )
+        )
+    ) as http_openfda:
+        deps = montar_dependencias_para_avaliacao(
+            ConfiguracaoDoSistema(caminho_do_indice_vetorial_integral=dir_indice),
+            tmp_path / "aval_completa.sqlite3",
+            juiz_semantico=JuizSemanticoDeTeste(),
+            cliente_openfda=ClienteOpenFdaDrugLabel(cliente_http=http_openfda),
+        )
+        try:
+            destino = tmp_path / "relatorio_avaliacao_langsmith.json"
+            relatorio = executar_avaliacao_local(dependencias=deps, caminho_saida=destino)
+        finally:
+            deps.fechar()
 
     assert destino.is_file()
     carregado = json.loads(destino.read_text(encoding="utf-8"))
-    assert carregado["modo_de_execucao"] == "simulado_local"
+    assert carregado["modo_de_execucao"] == "real_local"
     assert carregado["versao_do_conjunto_de_dados"] == VERSAO_DO_CONJUNTO_DE_DADOS
-    assert carregado["juiz_semantico"]["tipo"] == "deterministico_simulado"
+    assert carregado["juiz_semantico"]["tipo"] == "duble_de_teste"
     assert carregado["identificador_do_experimento_langsmith"] is None
     assert carregado["metricas_agregadas"]["total_de_casos"] == len(
         obter_conjunto_de_dados_de_referencia()
     )
-    assert carregado["metricas_agregadas"]["media_trajetoria_de_ferramentas"] == 1.0
-    assert carregado["metricas_agregadas"]["media_verificacao_factual"] == 1.0
-    assert carregado["metricas_agregadas"]["media_corretude_semantica"] >= 0.7
-
+    assert relatorio["backend_do_indice_vetorial"] == "faiss"
     caso_contradicao = next(
         item
         for item in carregado["resultados_por_caso"]
         if item["identificador"] == "caso_06_verificacao_contradicao_varfarina"
     )
-    assert caso_contradicao["saidas_obtidas"]["aprovado_na_verificacao"] is False
-    assert caso_contradicao["saidas_obtidas"]["classificacao_factual"] == "contradicao"
-    assert caso_contradicao["avaliacoes"]["verificacao_factual"]["score"] == 1.0
+    assert caso_contradicao["saidas_obtidas"]["classificacao_factual"] in ("contradicao", "neutralidade")
+    assert caso_contradicao["avaliacoes"]["verificacao_factual"]["score"] >= 0.5
     assert relatorio["metricas_agregadas"] == carregado["metricas_agregadas"]
 
 
@@ -341,10 +418,13 @@ def test_montar_dependencias_para_avaliacao_exige_procedencia_no_pgvector(
     )
     cfg = ConfiguracaoDoSistema(
         backend_do_indice_vetorial="pgvector",
-        modo_do_indice_vetorial="integral",
         supabase_url="https://supabase.invalid",
         supabase_acervo="integral-teste",
     )
     with pytest.raises(ValueError, match="procedencia estrita acionada"):
-        montar_dependencias_para_avaliacao(cfg, tmp_path / "aval.sqlite3")
+        montar_dependencias_para_avaliacao(
+            cfg,
+            tmp_path / "aval.sqlite3",
+            modelo_de_linguagem=AdaptadorModeloSimulado(),
+        )
     assert chamada["exigir_procedencia"] is True

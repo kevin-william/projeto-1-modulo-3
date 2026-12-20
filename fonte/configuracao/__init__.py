@@ -2,6 +2,7 @@
 
 from fonte.configuracao.configuracao_do_sistema import (
     ConfiguracaoDoSistema,
+    ErroDeConfiguracaoLegada,
     carregar_configuracao_do_sistema,
 )
 from fonte.configuracao.contratos_de_dominio import (

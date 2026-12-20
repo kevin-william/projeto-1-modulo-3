@@ -33,13 +33,16 @@ def test_montar_variaveis_de_deploy_valida_credenciais_e_configura_modo_real() -
     )
     variaveis = montar_variaveis_de_deploy(cfg_valida)
     assert variaveis["BACKEND_DO_INDICE_VETORIAL"] == "pgvector"
-    assert variaveis["MODO_DO_INDICE_VETORIAL"] == "integral"
-    assert variaveis["MODO_DE_EXECUCAO_DO_MODELO"] == "opencode_go"
-    assert variaveis["MODO_DA_API_EXTERNA"] == "real"
-    assert variaveis["MODO_DE_VERIFICACAO_FACTUAL"] == "real"
     assert variaveis["PERMITIR_DOWNLOAD_MODELO_NLI"] == "true"
     assert variaveis["LANGSMITH_HIDE_INPUTS"] == "true"
     assert variaveis["LANGSMITH_HIDE_OUTPUTS"] == "true"
+    for legada in (
+        "MODO_DO_INDICE_VETORIAL",
+        "MODO_DE_EXECUCAO_DO_MODELO",
+        "MODO_DA_API_EXTERNA",
+        "MODO_DE_VERIFICACAO_FACTUAL",
+    ):
+        assert legada not in variaveis
 
 
 @pytest.mark.unitario

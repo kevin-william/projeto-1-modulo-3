@@ -40,7 +40,6 @@ def montar_variaveis_de_deploy(config) -> dict[str, str]:
         raise ValueError("Configure SUPABASE_ACERVO após publicar o índice integral.")
     return {
         "BACKEND_DO_INDICE_VETORIAL": "pgvector",
-        "MODO_DO_INDICE_VETORIAL": "integral",
         "SUPABASE_URL": config.supabase_url,
         "SUPABASE_SECRET_KEY": config.supabase_chave.get_secret_value(),
         "SUPABASE_ACERVO": config.supabase_acervo,
@@ -48,9 +47,6 @@ def montar_variaveis_de_deploy(config) -> dict[str, str]:
         "OPENCODE_GO_MODEL": config.nome_do_modelo_opencode_go,
         "OPENCODE_GO_PROTOCOL": config.protocolo_opencode_go,
         "OPENCODE_GO_BASE_URL": config.endereco_base_opencode_go,
-        "MODO_DE_EXECUCAO_DO_MODELO": "opencode_go",
-        "MODO_DA_API_EXTERNA": "real",
-        "MODO_DE_VERIFICACAO_FACTUAL": "real",
         "MODELO_DE_INFERENCIA_NATURAL": config.nome_do_modelo_de_inferencia_natural,
         "REVISAO_DO_MODELO_DE_INFERENCIA_NATURAL": config.revisao_do_modelo_de_inferencia_natural,
         "PERMITIR_DOWNLOAD_MODELO_NLI": "true",

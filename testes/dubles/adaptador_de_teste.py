@@ -1,4 +1,4 @@
-"""Modelo de chat simulado, deterministico e explicito, para execucao offline.
+﻿"""Modelo de chat simulado, deterministico e explicito, para execucao offline.
 
 O modelo nunca e escolhido por troca silenciosa: so e criado quando a configuracao pede
 `modo_de_execucao_do_modelo="simulado"`. Ele responde de tres formas, sempre iguais para
@@ -205,3 +205,49 @@ class AdaptadorModeloSimulado(BaseChatModel):
         for posicao, palavra in enumerate(palavras):
             sufixo = "" if posicao == len(palavras) - 1 else " "
             yield ChatGenerationChunk(message=AIMessageChunk(content=palavra + sufixo))
+
+import re
+
+from fonte.configuracao.contratos_de_dominio import (
+    EstadoDaConsulta,
+    OrigemDaEvidencia,
+    ResultadoDeConsultaDeFonte,
+)
+
+
+class ModeloSimuladoParaInterface(AdaptadorModeloSimulado):
+    """Duble de modelo exclusivo para testes locais da interface Streamlit."""
+
+    def _responder_com_chamada_de_ferramenta(
+        self, ferramentas: list[dict[str, Any]], pergunta: str
+    ) -> AIMessage:
+        pergunta_normalizada = normalizar_para_comparacao(pergunta)
+        if "sem evidencia" in pergunta_normalizada or "medicamento inexistente" in pergunta_normalizada:
+            return AIMessage(
+                content="Não encontrei evidência documental para o medicamento inexistente informado."
+            )
+        return super()._responder_com_chamada_de_ferramenta(ferramentas, pergunta)
+
+    def _responder_apos_ferramenta(self, mensagens: Sequence[BaseMessage]) -> AIMessage:
+        ultima = mensagens[-1]
+        conteudo = ultima.content if isinstance(ultima.content, str) else str(ultima.content)
+        try:
+            consulta = ResultadoDeConsultaDeFonte.model_validate_json(conteudo)
+        except (ValueError, TypeError):
+            return super()._responder_apos_ferramenta(mensagens)
+
+        if consulta.estado == EstadoDaConsulta.DADOS_ENCONTRADOS and consulta.evidencias:
+            trecho = consulta.evidencias[0].trecho_ou_dado
+            if consulta.origem in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
+                frase = next(
+                    (parte.strip() for parte in re.split(r"[.!?;\n]+", trecho) if parte.strip()),
+                    "",
+                )
+                if frase:
+                    return AIMessage(content=f"{frase}.")
+            return AIMessage(content=trecho)
+        medicamentos = identificar_medicamentos_no_texto(conteudo)
+        referencia = ", ".join(medicamentos) if medicamentos else "a consulta solicitada"
+        return AIMessage(
+            content=f"Não foram encontradas evidências suficientes para {referencia}."
+        )

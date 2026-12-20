@@ -2,7 +2,6 @@
 
 from avaliacao.avaliadores_langsmith import (
     JuizSemanticoComModelo,
-    JuizSemanticoDeterministico,
     ResultadoDeAvaliacaoSemantica,
     avaliar_corretude_semantica,
     avaliar_trajetoria_de_ferramentas,
@@ -18,7 +17,6 @@ from avaliacao.conjunto_de_dados_referencia import (
 __all__ = [
     "CasoDeAvaliacaoDeReferencia",
     "JuizSemanticoComModelo",
-    "JuizSemanticoDeterministico",
     "NOME_BASE_DO_CONJUNTO_LANGSMITH",
     "ResultadoDeAvaliacaoSemantica",
     "VERSAO_DO_CONJUNTO_DE_DADOS",

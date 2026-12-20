@@ -180,7 +180,7 @@ def test_intencao_e_resumo():
 
 def test_checkpoint_real_reconstruido_por_sessao():
     from fonte.agente.construtor_do_agente import construir_agente_react
-    from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
+    from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
     agente = construir_agente_react(AdaptadorModeloSimulado(), [])
     conversa = OrquestradorDeConversa(DubleDeRepositorioDeSessoes(), DubleDeRepositorioDeMemoriaDeLongoPrazo(), DubleDeGerenciadorDeJanelaDeContexto(20), agente)
     assert conversa.conversar("ana", "sessao", "1", "Tomo varfarina")
@@ -195,7 +195,7 @@ def test_checkpoint_sqlite_retomado_em_outro_processo(tmp_path):
         from pathlib import Path
 
         from langchain_core.messages import HumanMessage
-        from fonte.adaptadores.adaptador_modelo_simulado import AdaptadorModeloSimulado
+        from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
         from fonte.agente.construtor_do_agente import construir_agente_react
         from fonte.memoria.checkpoints_do_grafo import criar_checkpointer_local
 

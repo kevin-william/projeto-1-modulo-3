@@ -26,7 +26,10 @@ def test_pgvector_preserva_escopo_proveniencia_e_ausencia():
         }])
 
     with httpx.Client(transport=httpx.MockTransport(responder)) as cliente:
-        buscador = BuscadorPgVector("https://supabase.invalid", "sintetica", "acervo-sintetico", cliente=cliente)
+        buscador = BuscadorPgVector(
+            "https://supabase.invalid", "sintetica", "acervo-sintetico",
+            cliente=cliente, exigir_procedencia=False,
+        )
         resultado = buscador.buscar_trechos("Consulte a bula sobre interação de varfarina com ibuprofeno.")
         assert chamadas[0]["p_nomes"] == ["varfarina"]
         assert "ibuprofeno" in chamadas[0]["p_termo"]
@@ -59,7 +62,7 @@ def test_verificacao_hospedada_registra_proveniencia_e_usa_chave_secret():
     with httpx.Client(transport=httpx.MockTransport(responder)) as cliente:
         buscador = BuscadorPgVector(
             "https://supabase.invalid", config.supabase_chave.get_secret_value(),
-            "acervo-sintetico", "amostra", cliente=cliente,
+            "acervo-sintetico", "amostra", cliente=cliente, exigir_procedencia=False,
         )
         relatorio = validar(buscador)
     assert relatorio["consulta_com_correspondencia"]["evidencias"][0]["id"] == "trecho-1"

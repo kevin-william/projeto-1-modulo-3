@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from fonte.adaptadores import AdaptadorModeloSimulado
+from testes.dubles.adaptador_de_teste import AdaptadorModeloSimulado
 from fonte.configuracao import (
     EntidadesExtraidasDaConsulta,
     EstadoDaConsulta,
@@ -106,18 +106,9 @@ def test_classificacao_invalida_nao_deduz_gravidade_por_palavra(relato: str) -> 
 
 
 @pytest.mark.unitario
-def test_cliente_openfda_no_modo_simulado_ignora_transporte_http_injetado() -> None:
-    def rejeitar_rede(_: httpx.Request) -> httpx.Response:
-        pytest.fail("O modo simulado nao deve executar uma requisicao HTTP.")
-
-    with httpx.Client(transport=httpx.MockTransport(rejeitar_rede)) as cliente_http:
-        cliente = ClienteOpenFdaDrugLabel(modo_de_execucao="simulado", cliente_http=cliente_http)
-        resultado = cliente.consultar_bula("varfarina")
-        ausente = cliente.consultar_bula("medicamento de teste desconhecido")
-
-    assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
-    assert "(simulado)" in resultado.evidencias[0].referencia
-    assert ausente.estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+def test_cliente_openfda_nao_aceita_modo_simulado_legado() -> None:
+    with pytest.raises(TypeError):
+        ClienteOpenFdaDrugLabel(modo_de_execucao="simulado")  # type: ignore[call-arg]
 
 
 @pytest.mark.unitario
@@ -136,7 +127,7 @@ def test_cliente_openfda_preserva_fonte_via_mock_transport() -> None:
             lambda requisicao: httpx.Response(200, json=payload_valido)
         )
     )
-    cliente = ClienteOpenFdaDrugLabel(modo_de_execucao="real", cliente_http=cliente_http)
+    cliente = ClienteOpenFdaDrugLabel(cliente_http=cliente_http)
     assert isinstance(cliente, ClienteApiExternaDeBulas)
 
     resultado = cliente.consultar_bula("varfarina")
@@ -157,7 +148,7 @@ def test_openfda_busca_secao_do_par_sem_trocar_a_secao_de_advertencias():
         }]})
 
     with httpx.Client(transport=httpx.MockTransport(responder)) as http:
-        cliente = ClienteOpenFdaDrugLabel("real", cliente_http=http)
+        cliente = ClienteOpenFdaDrugLabel(cliente_http=http)
         ferramenta = construir_ferramenta_openfda(cliente)
         do_par = ResultadoDeConsultaDeFonte.model_validate_json(ferramenta.invoke({
             "nome_do_medicamento": "hemifumarato de quetiapina",
@@ -199,7 +190,7 @@ def test_cliente_openfda_distingue_ausencia_e_indisponibilidade(
         return resposta_ou_erro
 
     cliente_http = httpx.Client(transport=httpx.MockTransport(manipulador))
-    cliente = ClienteOpenFdaDrugLabel(modo_de_execucao="real", cliente_http=cliente_http)
+    cliente = ClienteOpenFdaDrugLabel(cliente_http=cliente_http)
 
     resultado = cliente.consultar_bula("varfarina")
     assert resultado.estado == estado_esperado
@@ -279,7 +270,7 @@ def test_servidor_protocolo_interno_responde_em_loopback_e_encerra_limpo() -> No
 @pytest.mark.integracao_real
 @pytest.mark.openfda
 def test_consulta_real_ao_endpoint_openfda_drug_label() -> None:
-    cliente = ClienteOpenFdaDrugLabel(modo_de_execucao="real")
+    cliente = ClienteOpenFdaDrugLabel()
     resultado = cliente.consultar_bula("varfarina")
 
     assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
@@ -368,13 +359,27 @@ def test_cliente_protocolo_interno_reporta_indisponibilidade_apos_fechamento() -
 
 
 @pytest.mark.integracao_local
-def test_contextos_streamlit_compartilham_servidor_e_fecham_checkpointer(tmp_path: Path) -> None:
+def test_contextos_streamlit_compartilham_servidor_e_fecham_checkpointer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import SecretStr
     from aplicacao_streamlit import (
         encerrar_servidor_de_protocolo_compartilhado,
         montar_contexto_da_interface,
         obter_endereco_do_protocolo_interno,
     )
     from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+    from testes.suporte_real import (
+        criar_indice_faiss_integral_temporario,
+        criar_verificador_nli_controlado,
+    )
+
+    dir_indice = tmp_path / "idx_integral"
+    criar_indice_faiss_integral_temporario(dir_indice)
+    monkeypatch.setattr(
+        "aplicacao_streamlit.construir_verificador_factual",
+        lambda *_args, **_kwargs: criar_verificador_nli_controlado("entailment"),
+    )
 
     encerrar_servidor_de_protocolo_compartilhado()
     try:
@@ -384,8 +389,16 @@ def test_contextos_streamlit_compartilham_servidor_e_fecham_checkpointer(tmp_pat
 
         dir_a = tmp_path / "sessao_a"
         dir_b = tmp_path / "sessao_b"
-        cfg_a = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=dir_a / "a.sqlite3")
-        cfg_b = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=dir_b / "b.sqlite3")
+        cfg_a = ConfiguracaoDoSistema(
+            caminho_do_banco_de_dados_sqlite=dir_a / "a.sqlite3",
+            chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
+            caminho_do_indice_vetorial_integral=dir_indice,
+        )
+        cfg_b = ConfiguracaoDoSistema(
+            caminho_do_banco_de_dados_sqlite=dir_b / "b.sqlite3",
+            chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
+            caminho_do_indice_vetorial_integral=dir_indice,
+        )
         ctx_a = montar_contexto_da_interface(cfg_a, persistencia_local_do_grafo=True)
         ctx_b = montar_contexto_da_interface(cfg_b, persistencia_local_do_grafo=True)
         try:
@@ -402,27 +415,56 @@ def test_contextos_streamlit_compartilham_servidor_e_fecham_checkpointer(tmp_pat
 
 @pytest.mark.integracao_local
 def test_montar_contexto_fecha_recursos_em_falha_parcial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic import SecretStr
     import aplicacao_streamlit as app
     from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+    from testes.suporte_real import (
+        criar_indice_faiss_integral_temporario,
+        criar_verificador_nli_controlado,
+    )
+
+    dir_indice = tmp_path / "idx_integral"
+    criar_indice_faiss_integral_temporario(dir_indice)
+    monkeypatch.setattr(
+        app,
+        "construir_verificador_factual",
+        lambda *_args, **_kwargs: criar_verificador_nli_controlado("entailment"),
+    )
 
     def falhar_construcao(*_args, **_kwargs):
         raise RuntimeError("falha simulada na montagem")
 
     monkeypatch.setattr(app, "construir_agente_react", falhar_construcao)
-    cfg = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=tmp_path / "falha.sqlite3")
+    cfg = ConfiguracaoDoSistema(
+        caminho_do_banco_de_dados_sqlite=tmp_path / "falha.sqlite3",
+        chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
+        caminho_do_indice_vetorial_integral=dir_indice,
+    )
     with pytest.raises(RuntimeError, match="falha simulada na montagem"):
         app.montar_contexto_da_interface(cfg, persistencia_local_do_grafo=True)
 
 
 @pytest.mark.integracao_local
-def test_openfda_real_chega_ao_transporte_mesmo_com_modelo_legado(tmp_path: Path) -> None:
+def test_openfda_real_chega_ao_transporte_no_fluxo_real(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import SecretStr
     from aplicacao_streamlit import montar_contexto_da_interface
     from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
-    from testes.suporte_real import resposta_openfda_bula
+    from testes.suporte_real import (
+        criar_indice_faiss_integral_temporario,
+        criar_manipulador_sequencial,
+        criar_verificador_nli_controlado,
+        resposta_anthropic_texto,
+        resposta_anthropic_tool_use,
+        resposta_openfda_bula,
+    )
 
+    dir_indice = tmp_path / "idx_integral"
+    criar_indice_faiss_integral_temporario(dir_indice)
     requisicoes: list[httpx.Request] = []
 
-    def responder(req: httpx.Request) -> httpx.Response:
+    def responder_openfda(req: httpx.Request) -> httpx.Response:
         requisicoes.append(req)
         return resposta_openfda_bula(
             identificador="fda-real-offline-1",
@@ -430,18 +472,34 @@ def test_openfda_real_chega_ao_transporte_mesmo_com_modelo_legado(tmp_path: Path
             drug_interactions=["Avoid concomitant use with ibuprofen due to bleeding risk."],
         )
 
-    with httpx.Client(transport=httpx.MockTransport(responder)) as http:
+    monkeypatch.setattr(
+        "aplicacao_streamlit.construir_verificador_factual",
+        lambda *_args, **_kwargs: criar_verificador_nli_controlado("entailment"),
+    )
+    manipulador_llm = criar_manipulador_sequencial(
+        [
+            resposta_anthropic_tool_use(
+                "consultar_bula_openfda", {"nome_do_medicamento": "varfarina"}
+            ),
+            resposta_anthropic_texto("Risk of bleeding."),
+        ],
+        repetir_ultima=True,
+        rotulo="opencode_go",
+    )
+    with (
+        httpx.Client(transport=httpx.MockTransport(responder_openfda)) as http_openfda,
+        httpx.Client(transport=httpx.MockTransport(manipulador_llm)) as http_llm,
+    ):
         cfg = ConfiguracaoDoSistema(
             caminho_do_banco_de_dados_sqlite=tmp_path / "openfda_real.sqlite3",
-            modo_de_execucao_do_modelo="simulado",
-            modo_da_api_externa="real",
-            modo_de_verificacao_factual="simulado",
-            modo_do_indice_vetorial="amostra",
+            chave_de_api_opencode_go=SecretStr("chave-teste-offline"),
+            caminho_do_indice_vetorial_integral=dir_indice,
         )
         ctx = montar_contexto_da_interface(
             cfg,
             persistencia_local_do_grafo=False,
-            cliente_http_openfda=http,
+            cliente_http_openfda=http_openfda,
+            cliente_http_opencode_go=http_llm,
         )
         try:
             resposta = ctx.orquestrador.conversar_estruturado(
@@ -454,7 +512,7 @@ def test_openfda_real_chega_ao_transporte_mesmo_com_modelo_legado(tmp_path: Path
             ctx.fechar()
 
     assert len(requisicoes) == 1
-    assert 'warfarin' in requisicoes[0].url.params["search"]
+    assert "warfarin" in requisicoes[0].url.params["search"]
     assert resposta.texto
 
 
