@@ -12,6 +12,10 @@ from fonte.cache.manifesto_indice_faiss import (
 )
 from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
 from fonte.configuracao.cache_de_modelos import localizar_snapshot_local
+from fonte.ferramentas.buscador_pgvector import (
+    ErroDeProcedenciaPgVector,
+    construir_buscador_pgvector,
+)
 from fonte.ferramentas.ferramenta_busca_vetorial import (
     BuscadorVetorialFaiss,
     ErroDeIndiceVetorial,
@@ -20,6 +24,7 @@ from fonte.ferramentas.ferramenta_busca_vetorial import (
 from fonte.memoria.catalogo_medicamentos_faiss import (
     ErroDeSincronizacaoDeCatalogo,
     sincronizar_catalogo_de_medicamentos_do_indice,
+    sincronizar_catalogo_de_medicamentos_pgvector,
 )
 from fonte.memoria.conciliador_medicamentos_snapshot import (
     ErroDeSnapshotDeMedicamentos,
@@ -38,7 +43,7 @@ class ResultadoDaPreparacaoDeRecursosLocais:
 
     caminho_banco: Path
     modo_do_indice_vetorial: str
-    diretorio_do_indice_vetorial: Path
+    diretorio_do_indice_vetorial: Path | None
     total_de_vetores_faiss: int
     modo_de_verificacao_factual: str
     modelo_nli_preparado: bool
@@ -46,6 +51,7 @@ class ResultadoDaPreparacaoDeRecursosLocais:
     mensagens: list[str] = field(default_factory=list)
     total_de_medicamentos_no_catalogo: int = 0
     status_sincronizacao_catalogo: str = ""
+    backend_do_indice_vetorial: str = "faiss"
 
 
 def validar_indice_vetorial_configurado(
@@ -192,31 +198,89 @@ def preparar_recursos_locais(
     caminho_snapshot_anvisa: Path | None = None,
     sha256_snapshot_anvisa: str | None = None,
     versao_snapshot_anvisa: str | None = None,
+    exigir_procedencia_pgvector: bool = True,
 ) -> ResultadoDaPreparacaoDeRecursosLocais:
-    """Prepara banco SQLite, valida FAISS e prepara/valida modelo NLI conforme configuracao."""
+    """Prepara banco SQLite, valida FAISS ou PGVector e prepara/valida modelo NLI."""
     mensagens: list[str] = []
+    backend = configuracao.backend_do_indice_vetorial
 
-    caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
-    mensagens.append(f"Banco SQLite validado e preservado em '{caminho_banco}'.")
+    if apenas_validar:
+        caminho_banco = Path(configuracao.caminho_do_banco_de_dados_sqlite)
+    else:
+        caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
+        mensagens.append(f"Banco SQLite validado e preservado em '{caminho_banco}'.")
 
-    diretorio_indice, total_vetores = validar_indice_vetorial_configurado(
-        configuracao, atualizar_manifesto=not apenas_validar
-    )
-    mensagens.append(
-        f"Indice FAISS ({configuracao.modo_do_indice_vetorial}) validado em "
-        f"'{diretorio_indice}' ({total_vetores} vetores)."
-    )
+    if backend == "pgvector":
+        if configuracao.modo_do_indice_vetorial != "integral":
+            raise ErroDePreparacaoDeRecursoLocal(
+                "Combinacao invalida: backend PGVector exige MODO_DO_INDICE_VETORIAL=integral."
+            )
+        try:
+            with construir_buscador_pgvector(
+                configuracao, exigir_procedencia=exigir_procedencia_pgvector
+            ) as buscador_pg:
+                meta = buscador_pg.metadados_validados
+                total_vetores = meta.quantidade if meta is not None else 0
+                nomes_remotos = buscador_pg.nomes_do_catalogo
+        except (ErroDeProcedenciaPgVector, ValueError) as erro:
+            raise ErroDePreparacaoDeRecursoLocal(
+                f"Falha ao validar acervo PGVector '{configuracao.supabase_acervo}': {erro}"
+            ) from erro
 
-    try:
-        resultado_catalogo = sincronizar_catalogo_de_medicamentos_do_indice(
-            configuracao,
-            caminho_banco=caminho_banco,
+        diretorio_indice: Path | None = None
+        mensagens.append(
+            f"Acervo integral PGVector '{configuracao.supabase_acervo}' validado ({total_vetores} vetores)."
         )
-    except ErroDeSincronizacaoDeCatalogo as erro:
-        raise ErroDePreparacaoDeRecursoLocal(
-            f"Falha ao sincronizar catalogo de medicamentos a partir do indice FAISS: {erro}"
-        ) from erro
-    mensagens.append(resultado_catalogo.mensagem)
+        if apenas_validar:
+            total_catalogo = len(nomes_remotos)
+            status_catalogo = "apenas_validado"
+            mensagens.append(
+                f"Catalogo PGVector acessivel ({total_catalogo} nomes); banco SQLite nao foi alterado (--apenas-validar)."
+            )
+        else:
+            if meta is None or not meta.sha256_faiss or not meta.sha256_metadados:
+                raise ErroDePreparacaoDeRecursoLocal(
+                    "Sincronizacao de catalogo PGVector exige metadados de procedencia verificados."
+                )
+            try:
+                resultado_catalogo = sincronizar_catalogo_de_medicamentos_pgvector(
+                    caminho_banco=caminho_banco,
+                    acervo=meta.versao,
+                    nomes_do_catalogo=nomes_remotos,
+                    sha256_faiss=meta.sha256_faiss,
+                    sha256_metadados=meta.sha256_metadados,
+                    arquivo_metadados=meta.arquivo_metadados or "piloto_jev_chunks.json",
+                )
+            except ErroDeSincronizacaoDeCatalogo as erro:
+                raise ErroDePreparacaoDeRecursoLocal(
+                    f"Falha ao sincronizar catalogo de medicamentos a partir do PGVector: {erro}"
+                ) from erro
+            total_catalogo = resultado_catalogo.quantidade_total_catalogo
+            status_catalogo = resultado_catalogo.status
+            mensagens.append(resultado_catalogo.mensagem)
+    else:
+        if apenas_validar:
+            caminho_banco = inicializar_banco_de_dados(configuracao.caminho_do_banco_de_dados_sqlite)
+            mensagens.append(f"Banco SQLite validado e preservado em '{caminho_banco}'.")
+        diretorio_indice, total_vetores = validar_indice_vetorial_configurado(
+            configuracao, atualizar_manifesto=not apenas_validar
+        )
+        mensagens.append(
+            f"Indice FAISS ({configuracao.modo_do_indice_vetorial}) validado em "
+            f"'{diretorio_indice}' ({total_vetores} vetores)."
+        )
+        try:
+            resultado_catalogo = sincronizar_catalogo_de_medicamentos_do_indice(
+                configuracao,
+                caminho_banco=caminho_banco,
+            )
+        except ErroDeSincronizacaoDeCatalogo as erro:
+            raise ErroDePreparacaoDeRecursoLocal(
+                f"Falha ao sincronizar catalogo de medicamentos a partir do indice FAISS: {erro}"
+            ) from erro
+        total_catalogo = resultado_catalogo.quantidade_total_catalogo
+        status_catalogo = resultado_catalogo.status
+        mensagens.append(resultado_catalogo.mensagem)
 
     if caminho_snapshot_anvisa is not None:
         try:
@@ -270,6 +334,7 @@ def preparar_recursos_locais(
         modelo_nli_preparado=modelo_preparado,
         diretorio_de_cache_de_modelos=diretorio_cache,
         mensagens=mensagens,
-        total_de_medicamentos_no_catalogo=resultado_catalogo.quantidade_total_catalogo,
-        status_sincronizacao_catalogo=resultado_catalogo.status,
+        total_de_medicamentos_no_catalogo=total_catalogo,
+        status_sincronizacao_catalogo=status_catalogo,
+        backend_do_indice_vetorial=backend,
     )

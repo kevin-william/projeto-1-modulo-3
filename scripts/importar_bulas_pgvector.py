@@ -66,7 +66,12 @@ def _identificadores_gravados(cliente: httpx.Client, acervo: str) -> set[str]:
 
 
 def publicar(
-    cliente: httpx.Client, acervo: str, registros: list[dict], *, tamanho_lote: int = 25,
+    cliente: httpx.Client,
+    acervo: str,
+    registros: list[dict],
+    *,
+    tamanho_lote: int = 25,
+    metadados_de_procedencia: dict[str, str] | None = None,
 ) -> None:
     if tamanho_lote < 1:
         raise ValueError("O tamanho do lote deve ser maior que zero.")
@@ -101,10 +106,23 @@ def publicar(
         enviados += len(lote)
         if enviados == len(pendentes) or enviados // 500 != (enviados - len(lote)) // 500:
             print(f"{ja_gravados + enviados}/{total} trechos gravados.", flush=True)
-    cliente.post(
-        "/rest/v1/rpc/publicar_acervo_de_bulas",
-        json={"p_acervo": acervo, "p_quantidade": total},
-    ).raise_for_status()
+    if metadados_de_procedencia is not None:
+        cliente.post(
+            "/rest/v1/rpc/publicar_acervo_de_bulas_com_procedencia",
+            json={
+                "p_acervo": acervo,
+                "p_quantidade": total,
+                "p_tipo_de_acervo": metadados_de_procedencia["tipo_de_acervo"],
+                "p_sha256_faiss": metadados_de_procedencia["sha256_faiss"],
+                "p_sha256_metadados": metadados_de_procedencia["sha256_metadados"],
+                "p_arquivo_metadados": metadados_de_procedencia.get("arquivo_metadados", "piloto_jev_chunks.json"),
+            },
+        ).raise_for_status()
+    else:
+        cliente.post(
+            "/rest/v1/rpc/publicar_acervo_de_bulas",
+            json={"p_acervo": acervo, "p_quantidade": total},
+        ).raise_for_status()
 
 
 def main() -> None:
@@ -127,7 +145,20 @@ def main() -> None:
             timeout=30,
         ) as cliente:
             try:
-                publicar(cliente, acervo, registros, tamanho_lote=opcoes.tamanho_lote)
+                manifesto = buscador.manifesto_validado
+                assert manifesto is not None
+                publicar(
+                    cliente,
+                    acervo,
+                    registros,
+                    tamanho_lote=opcoes.tamanho_lote,
+                    metadados_de_procedencia={
+                        "tipo_de_acervo": buscador.modo_do_indice,
+                        "sha256_faiss": manifesto.sha256_faiss,
+                        "sha256_metadados": manifesto.sha256_metadados,
+                        "arquivo_metadados": manifesto.arquivo_metadados,
+                    },
+                )
             except httpx.HTTPStatusError as erro:
                 dados = _erro_da_api(erro.response)
                 mensagem = sanitizar_texto_de_evento(

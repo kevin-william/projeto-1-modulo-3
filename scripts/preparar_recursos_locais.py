@@ -34,6 +34,12 @@ def construir_parser() -> argparse.ArgumentParser:
         help="Sobrescreve MODO_DE_VERIFICACAO_FACTUAL apenas para esta execucao.",
     )
     parser.add_argument(
+        "--backend-indice",
+        choices=("faiss", "pgvector"),
+        default=None,
+        help="Sobrescreve BACKEND_DO_INDICE_VETORIAL apenas para esta execucao.",
+    )
+    parser.add_argument(
         "--modo-indice",
         choices=("amostra", "integral"),
         default=None,
@@ -69,7 +75,15 @@ def construir_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = construir_parser().parse_args(argv)
     configuracao = carregar_configuracao_do_sistema(carregar_arquivo_env=True)
+    if args.backend_indice == "pgvector" and args.modo_indice == "amostra":
+        print(
+            "Erro na preparacao de recursos locais: --backend-indice pgvector nao aceita --modo-indice amostra.",
+            file=sys.stderr,
+        )
+        return 1
     atualizacoes = {}
+    if args.backend_indice is not None:
+        atualizacoes["backend_do_indice_vetorial"] = args.backend_indice
     if args.modo_verificacao is not None:
         atualizacoes["modo_de_verificacao_factual"] = args.modo_verificacao
     if args.modo_indice is not None:

@@ -1,5 +1,7 @@
 """Busca de bulas pela API REST do Supabase e funções PGVector."""
 
+import hashlib
+import re
 from typing import Any, Literal
 
 import httpx
@@ -12,9 +14,35 @@ from fonte.ferramentas.ferramenta_busca_vetorial import (
     BuscaVetorialComEscopo, _extrair_advertencia_do_par, _padrao_de_mencao,
 )
 
+_PADRAO_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
 
 class ErroDeConsultaPgVector(RuntimeError):
     pass
+
+
+class ErroDeProcedenciaPgVector(ValueError):
+    """Erro acionavel quando o acervo PGVector nao comprova procedencia integral."""
+
+
+class MetadadosDoAcervoPgVector(BaseModel):
+    versao: str
+    quantidade: int
+    tipo_de_acervo: str | None = None
+    sha256_faiss: str | None = None
+    sha256_metadados: str | None = None
+    arquivo_metadados: str | None = None
+    publicado_em_utc: str | None = None
+
+
+def calcular_identidade_do_acervo(
+    tipo_de_acervo: Literal["amostra", "integral"],
+    sha256_faiss: str,
+    sha256_metadados: str,
+) -> str:
+    """Deriva a identidade versionada do acervo a partir dos hashes do manifesto."""
+    digest = hashlib.sha256(f"{sha256_faiss}:{sha256_metadados}".encode("utf-8")).hexdigest()
+    return f"{tipo_de_acervo}-{digest}"
 
 
 class TrechoRecuperado(BaseModel):
@@ -33,9 +61,19 @@ def cabecalhos_supabase(chave: str) -> dict[str, str]:
     return cabecalhos
 
 
-def construir_buscador_pgvector(config: ConfiguracaoDoSistema) -> "BuscadorPgVector":
+def construir_buscador_pgvector(
+    config: ConfiguracaoDoSistema,
+    *,
+    exigir_procedencia: bool = False,
+) -> "BuscadorPgVector":
     chave = config.supabase_chave.get_secret_value() if config.supabase_chave else ""
-    return BuscadorPgVector(config.supabase_url, chave, config.supabase_acervo, config.modo_do_indice_vetorial)
+    return BuscadorPgVector(
+        config.supabase_url,
+        chave,
+        config.supabase_acervo,
+        config.modo_do_indice_vetorial,
+        exigir_procedencia=exigir_procedencia,
+    )
 
 
 class BuscadorPgVector(BuscaVetorialComEscopo):
@@ -45,6 +83,7 @@ class BuscadorPgVector(BuscaVetorialComEscopo):
         self, endereco: str, chave: str, acervo: str,
         modo_do_indice: Literal["amostra", "integral"] = "integral",
         *, cliente: httpx.Client | None = None,
+        exigir_procedencia: bool = False,
     ) -> None:
         if not endereco or not chave or not acervo:
             raise ValueError("Informe SUPABASE_URL, SUPABASE_SECRET_KEY e SUPABASE_ACERVO.")
@@ -54,19 +93,86 @@ class BuscadorPgVector(BuscaVetorialComEscopo):
         self._cliente = cliente or httpx.Client(timeout=15)
         self._acervo = acervo
         self._modo_do_indice = modo_do_indice
+        self._exigir_procedencia = exigir_procedencia
+        self.metadados_validados: MetadadosDoAcervoPgVector | None = None
         self._origem = (
             OrigemDaEvidencia.ACERVO_INTEGRAL if modo_do_indice == "integral"
             else OrigemDaEvidencia.AMOSTRA_PORTATIL
         )
         self._vetorizador = VetorizadorCompativelComBulas()
         try:
+            if exigir_procedencia:
+                self.metadados_validados = self._validar_procedencia_estrita()
             nomes = TypeAdapter(list[str]).validate_python(self._rpc("catalogo_do_acervo_de_bulas", {}))
             if not nomes:
                 raise ValueError("O acervo PGVector configurado ainda não foi publicado.")
         except BaseException:
             self.fechar()
             raise
+        self.nomes_do_catalogo: tuple[str, ...] = tuple(sorted(set(nomes)))
         self._indexar_nomes(nomes)
+
+    def _validar_procedencia_estrita(self) -> MetadadosDoAcervoPgVector:
+        try:
+            bruto = self._rpc("metadados_do_acervo_de_bulas", {})
+        except httpx.HTTPStatusError as erro:
+            if erro.response.status_code == 404:
+                raise ErroDeProcedenciaPgVector(
+                    "O host Supabase ainda nao possui a RPC 'metadados_do_acervo_de_bulas'. "
+                    "Aplique a migracao aditiva '202612200001_procedencia_acervo_bulas.sql' "
+                    "e registre os metadados da versao publicada antes de exigir procedencia estrita."
+                ) from erro
+            raise ErroDeProcedenciaPgVector(
+                f"Falha ao consultar metadados de procedencia no PGVector (HTTP {erro.response.status_code})."
+            ) from erro
+        except (httpx.HTTPError, ValueError) as erro:
+            raise ErroDeProcedenciaPgVector(
+                "Falha ao consultar metadados de procedencia no PGVector."
+            ) from erro
+
+        if not isinstance(bruto, dict):
+            raise ErroDeProcedenciaPgVector(
+                "Acervo PGVector configurado nao possui metadados de procedencia publicados. "
+                "Confirme a versao com o importador e registre a procedencia antes de prosseguir."
+            )
+        try:
+            meta = MetadadosDoAcervoPgVector.model_validate(bruto)
+        except ValidationError as erro:
+            raise ErroDeProcedenciaPgVector(
+                "Metadados de procedencia do acervo PGVector estao fora do esquema esperado."
+            ) from erro
+
+        if meta.versao != self._acervo:
+            raise ErroDeProcedenciaPgVector(
+                f"Versao de metadados PGVector diverge da configurada ({meta.versao} != {self._acervo})."
+            )
+        if meta.quantidade <= 0:
+            raise ErroDeProcedenciaPgVector(
+                "Metadados de procedencia PGVector informam contagem invalida."
+            )
+        if meta.tipo_de_acervo != "integral":
+            raise ErroDeProcedenciaPgVector(
+                f"Acervo PGVector '{self._acervo}' nao esta comprovado como 'integral' "
+                f"(tipo registrado: {meta.tipo_de_acervo!r}). Prefixo ou nome isolados nao bastam."
+            )
+        if (
+            not meta.sha256_faiss
+            or not meta.sha256_metadados
+            or not _PADRAO_SHA256.fullmatch(meta.sha256_faiss)
+            or not _PADRAO_SHA256.fullmatch(meta.sha256_metadados)
+        ):
+            raise ErroDeProcedenciaPgVector(
+                "Hashes SHA-256 de procedencia ausentes ou invalidos no PGVector."
+            )
+        identidade_esperada = calcular_identidade_do_acervo(
+            "integral", meta.sha256_faiss, meta.sha256_metadados
+        )
+        if meta.versao != identidade_esperada:
+            raise ErroDeProcedenciaPgVector(
+                f"Identidade do acervo PGVector diverge dos hashes registrados "
+                f"({meta.versao} != {identidade_esperada})."
+            )
+        return meta
 
     def fechar(self) -> None:
         """Fecha o cliente HTTP somente quando criado por esta instancia."""

@@ -534,3 +534,71 @@ def sincronizar_catalogo_com_tolerancia_a_falha(
             ),
             erro=str(erro),
         )
+
+
+def sincronizar_catalogo_de_medicamentos_pgvector(
+    *,
+    caminho_banco: Path,
+    acervo: str,
+    nomes_do_catalogo: tuple[str, ...],
+    sha256_faiss: str,
+    sha256_metadados: str,
+    arquivo_metadados: str = "piloto_jev_chunks.json",
+) -> ResultadoDaSincronizacaoDoCatalogo:
+    """Sincroniza o catalogo SQLite a partir do catalogo remoto verificado do PGVector.
+
+    Nao depende de arquivos FAISS locais e preserva nomes vinculados a perfis e historicos.
+    """
+    if not nomes_do_catalogo:
+        raise ErroDeSincronizacaoDeCatalogo("Catalogo PGVector vazio nao pode sincronizar perfis.")
+    alvo_banco = Path(caminho_banco)
+    inicializar_banco_de_dados(alvo_banco, reutilizar_se_inicializado=True)
+    nomes_unicos = tuple(sorted({nome.strip() for nome in nomes_do_catalogo if nome and nome.strip()}))
+    if not nomes_unicos:
+        raise ErroDeSincronizacaoDeCatalogo("Catalogo PGVector sem nomes validos para perfis.")
+
+    origem_remota = f"pgvector:{acervo}"
+    estado_atual = consultar_estado_sincronizacao_catalogo(alvo_banco)
+    total_atual = _contar_itens_catalogo(alvo_banco)
+    if (
+        estado_atual is not None
+        and total_atual > 0
+        and estado_atual.modo_do_indice == "integral"
+        and estado_atual.caminho_diretorio_indice == origem_remota
+        and estado_atual.sha256_metadados == sha256_metadados
+        and estado_atual.sha256_faiss == sha256_faiss
+    ):
+        return ResultadoDaSincronizacaoDoCatalogo(
+            status="reutilizado",
+            modo_do_indice="integral",
+            diretorio_do_indice=None,
+            identidade_dos_metadados=sha256_metadados,
+            quantidade_nomes_indice=estado_atual.quantidade_nomes_indice,
+            quantidade_total_catalogo=total_atual,
+            mensagem=(
+                f"Catalogo de medicamentos reutilizado ({total_atual} nomes; "
+                f"acervo PGVector {acervo[:24]}... inalterado)."
+            ),
+        )
+
+    total_catalogo = _atualizar_catalogo_atomicamente(
+        alvo_banco,
+        modo_do_indice="integral",
+        diretorio_resolvido=origem_remota,
+        arquivo_metadados=arquivo_metadados,
+        sha256_metadados=sha256_metadados,
+        sha256_faiss=sha256_faiss,
+        nomes_do_indice=nomes_unicos,
+    )
+    return ResultadoDaSincronizacaoDoCatalogo(
+        status="sincronizado",
+        modo_do_indice="integral",
+        diretorio_do_indice=None,
+        identidade_dos_metadados=sha256_metadados,
+        quantidade_nomes_indice=len(nomes_unicos),
+        quantidade_total_catalogo=total_catalogo,
+        mensagem=(
+            f"Catalogo de medicamentos sincronizado com PGVector ({acervo[:24]}...): "
+            f"{len(nomes_unicos)} nomes remotos, {total_catalogo} nomes disponiveis no catalogo."
+        ),
+    )
