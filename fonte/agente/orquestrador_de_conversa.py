@@ -87,7 +87,6 @@ from fonte.ferramentas.escopo_de_evidencias import (
     _corresponde_ao_pedido_openfda,
     _menciona_algum_nome,
     _termos_para_interacao,
-    evidencia_corresponde_a_bula,
     evidencia_corresponde_a_interacao,
 )
 from fonte.observabilidade.registrador_de_execucao import (
