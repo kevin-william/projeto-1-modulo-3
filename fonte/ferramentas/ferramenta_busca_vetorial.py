@@ -18,7 +18,6 @@ from fonte.adaptadores.vetorizador_compativel import (
 )
 from fonte.cache.manifesto_indice_faiss import (
     ManifestoDeIndiceFaiss,
-    resolver_caminho_do_manifesto,
     validar_manifesto_faiss,
 )
 from fonte.configuracao.contratos_de_dominio import (
@@ -381,17 +380,6 @@ class BuscadorVetorialFaiss(BuscaVetorialComEscopo):
         """Exporta vetores e metadados na ordem validada do índice."""
         for posicao, trecho in enumerate(self._trechos):
             yield trecho, self._indice.reconstruct(posicao).tolist()
-
-    def manifesto_ainda_vigente(self) -> bool:
-        """Confere se o manifesto em disco ainda descreve o índice carregado."""
-        if self.manifesto_validado is None:
-            return False
-        caminho = resolver_caminho_do_manifesto(self._diretorio_do_indice, self._modo_do_indice)
-        try:
-            atual = ManifestoDeIndiceFaiss.model_validate_json(caminho.read_bytes())
-        except (OSError, ValueError):
-            return False
-        return atual == self.manifesto_validado
 
     @property
     def total_de_vetores(self) -> int:
