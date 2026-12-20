@@ -34,7 +34,7 @@ Este guia prepara o computador **uma única vez**. Depois disso, você poderá r
 - **Python:** versão `3.12` (validado em `3.12.6`)
 - **Git:** para clonar o repositório
 - **Espaço em disco:** cerca de **1,5 GB livres** (~600 MB extras quando você baixar o modelo NLI local `mDeBERTa`)
-- **Bibliotecas principais já fixadas:** `langchain==1.6.0`, `langchain-core==1.9.4`, `langchain-community==0.4.2`, `langgraph==1.3.3`, `langsmith==0.16.12`, `faiss-cpu==1.16.1`, `pydantic==2.14.4`, `httpx==0.29.0`, `streamlit==1.68.0`, `pytest==9.2.0`
+- **Bibliotecas principais já fixadas:** `langchain==1.6.0`, `langchain-core==1.9.4`, `langgraph==1.3.3`, `langsmith==0.16.12`, `faiss-cpu==1.16.1`, `pydantic==2.14.4`, `httpx==0.29.0`, `streamlit==1.68.0`, `pytest==9.2.0`
 
 No PowerShell, confirme a versão do Python:
 
