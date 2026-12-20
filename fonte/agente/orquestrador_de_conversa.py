@@ -417,6 +417,38 @@ class OrquestradorDeConversa:
         pausa, = snapshot.interrupts
         return RevisaoPendente(identificador=pausa.id, **pausa.value)
 
+    def _retomar_turno_confirmado(
+        self, chave_do_turno: tuple[str, str, str], consulta: str,
+        anterior: list[MensagemDaConversa], emitir: Callable[..., None],
+    ) -> RespostaDaConsulta:
+        if len(anterior) != 2 or anterior[0].conteudo != consulta:
+            raise ValueError("Identificador de turno ja utilizado com outro conteudo.")
+        emitir(
+            EtapaDeProgresso.PREPARACAO_CONTEXTO,
+            EstadoDeProgresso.CONCLUSAO,
+            mensagem_curta="Turno já confirmado localizado",
+        )
+        emitir(
+            EtapaDeProgresso.PERSISTENCIA,
+            EstadoDeProgresso.INICIO,
+            mensagem_curta="Sincronizando memórias pendentes do turno",
+        )
+        try:
+            self._promover_memorias_pendentes(*chave_do_turno)
+        except Exception:
+            emitir(
+                EtapaDeProgresso.PERSISTENCIA,
+                EstadoDeProgresso.FALHA,
+                mensagem_curta="Falha ao sincronizar memórias do turno",
+            )
+            raise
+        emitir(
+            EtapaDeProgresso.PERSISTENCIA,
+            EstadoDeProgresso.CONCLUSAO,
+            mensagem_curta="Turno sincronizado",
+        )
+        return RespostaDaConsulta(texto=anterior[1].conteudo)
+
     def _executar_turno(
         self,
         identificador_do_perfil: str,
@@ -460,33 +492,7 @@ class OrquestradorDeConversa:
         try:
             anterior = self.sessoes.buscar_turno(*chave_do_turno)
             if anterior:
-                if len(anterior) != 2 or anterior[0].conteudo != consulta:
-                    raise ValueError("Identificador de turno ja utilizado com outro conteudo.")
-                emitir(
-                    EtapaDeProgresso.PREPARACAO_CONTEXTO,
-                    EstadoDeProgresso.CONCLUSAO,
-                    mensagem_curta="Turno já confirmado localizado",
-                )
-                emitir(
-                    EtapaDeProgresso.PERSISTENCIA,
-                    EstadoDeProgresso.INICIO,
-                    mensagem_curta="Sincronizando memórias pendentes do turno",
-                )
-                try:
-                    self._promover_memorias_pendentes(*chave_do_turno)
-                except Exception:
-                    emitir(
-                        EtapaDeProgresso.PERSISTENCIA,
-                        EstadoDeProgresso.FALHA,
-                        mensagem_curta="Falha ao sincronizar memórias do turno",
-                    )
-                    raise
-                emitir(
-                    EtapaDeProgresso.PERSISTENCIA,
-                    EstadoDeProgresso.CONCLUSAO,
-                    mensagem_curta="Turno sincronizado",
-                )
-                return RespostaDaConsulta(texto=anterior[1].conteudo)
+                return self._retomar_turno_confirmado(chave_do_turno, consulta, anterior, emitir)
 
             mensagem_contexto_perfil: str | None = None
             consulta_ao_agente = consulta

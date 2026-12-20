@@ -50,6 +50,27 @@ def test_fluxo_isolado_e_retentativa():
     assert "dipirona" not in str(agente.chamadas[-1][0])
 
 
+def test_reenvio_com_conteudo_diferente_preserva_turno():
+    sessoes = DubleDeRepositorioDeSessoes()
+    agente = AgenteDuble()
+    fluxo = OrquestradorDeConversa(
+        sessoes, DubleDeRepositorioDeMemoriaDeLongoPrazo(),
+        DubleDeGerenciadorDeJanelaDeContexto(20), agente,
+    )
+    chave = ("ana", "sessao", "1")
+    fluxo.conversar(*chave, "Qual a bula?")
+    original = sessoes.buscar_turno(*chave)
+    chamadas = len(agente.chamadas)
+
+    with pytest.raises(ValueError, match="Identificador de turno ja utilizado com outro conteudo"):
+        fluxo.conversar(*chave, "Outra consulta")
+
+    assert len(original) == 2
+    assert sessoes.buscar_turno(*chave) == original
+    assert len(sessoes.listar_mensagens("ana", "sessao")) == 2
+    assert len(agente.chamadas) == chamadas
+
+
 def test_retomada_e_isolamento_sqlite(tmp_path):
     caminho = inicializar_banco_de_dados(tmp_path / "teste.sqlite3")
     sessoes = RepositorioDeSessoesSqlite(caminho)
