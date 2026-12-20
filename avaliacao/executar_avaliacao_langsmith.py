@@ -67,7 +67,10 @@ from fonte.configuracao.contratos_de_dominio import (
     ResultadoDeConsultaDeFonte,
 )
 from fonte.configuracao.protocolos_de_dominio import ClienteApiExternaDeBulas
-from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
+from fonte.ferramentas.ferramenta_api_externa import (
+    ClienteOpenFdaDrugLabel,
+    criar_cliente_openfda_real,
+)
 from fonte.ferramentas.buscador_pgvector import construir_buscador_pgvector
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
@@ -243,8 +246,9 @@ def montar_dependencias_para_avaliacao(
             modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao)
 
         if cliente_openfda is None and configuracao.modo_da_api_externa == "real":
-            cliente_openfda = ClienteOpenFdaDrugLabel(
-                modo_de_execucao="real", endereco_base=configuracao.endereco_base_openfda
+            cliente_openfda = criar_cliente_openfda_real(
+                endereco_base=configuracao.endereco_base_openfda,
+                construtor=ClienteOpenFdaDrugLabel,
             )
         elif cliente_openfda is None:
             cliente_openfda = ClienteOpenFdaSimuladoLocal()

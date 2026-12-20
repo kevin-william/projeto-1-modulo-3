@@ -315,6 +315,29 @@ class ClienteOpenFdaDrugLabel:
         return self._interpretar_resposta_http(resposta, termo, outro_termo)
 
 
+def criar_cliente_openfda_real(
+    *,
+    endereco_base: str = URL_PADRAO_OPENFDA_DRUG_LABEL,
+    tempo_limite_em_segundos: float = 15.0,
+    cliente_http: httpx.Client | None = None,
+    construtor: Any | None = None,
+) -> ClienteOpenFdaDrugLabel:
+    """Centraliza a criacao do cliente HTTP real da openFDA com suporte a injecao."""
+    fabrica = construtor or ClienteOpenFdaDrugLabel
+    if cliente_http is not None:
+        return fabrica(
+            modo_de_execucao="real",
+            endereco_base=endereco_base,
+            tempo_limite_em_segundos=tempo_limite_em_segundos,
+            cliente_http=cliente_http,
+        )
+    return fabrica(
+        modo_de_execucao="real",
+        endereco_base=endereco_base,
+        tempo_limite_em_segundos=tempo_limite_em_segundos,
+    )
+
+
 def construir_ferramenta_openfda(cliente: ClienteApiExternaDeBulas) -> BaseTool:
     """Constroi a ferramenta `@tool` ligada ao cliente de API externa recebido por parametro."""
 

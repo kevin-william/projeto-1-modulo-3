@@ -54,8 +54,14 @@ from fonte.configuracao.contratos_de_dominio import (
     ResumoDeSessao,
     StatusDeIdentificacaoDeMedicamento,
 )
-from fonte.configuracao.protocolos_de_dominio import ClienteProtocoloInterno
-from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
+from fonte.configuracao.protocolos_de_dominio import (
+    ClienteApiExternaDeBulas,
+    ClienteProtocoloInterno,
+)
+from fonte.ferramentas.ferramenta_api_externa import (
+    ClienteOpenFdaDrugLabel,
+    criar_cliente_openfda_real,
+)
 from fonte.ferramentas.buscador_pgvector import construir_buscador_pgvector
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
@@ -691,6 +697,8 @@ def montar_contexto_da_interface(
     *,
     persistencia_local_do_grafo: bool = True,
     cliente_protocolo_interno: ClienteProtocoloInterno | None = None,
+    cliente_openfda: ClienteApiExternaDeBulas | None = None,
+    cliente_http_openfda: Any | None = None,
 ) -> ContextoDaInterface:
     """Monta explicitamente todas as dependências do `OrquestradorDeConversa`.
 
@@ -728,7 +736,6 @@ def montar_contexto_da_interface(
 
         if configuracao_efetiva.modo_de_execucao_do_modelo == "simulado":
             modelo_de_linguagem = ModeloSimuladoParaInterface()
-            cliente_openfda = ClienteOpenFdaSimuladoLocal()
             verificador_base = construir_verificador_factual(
                 configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"}),
                 repositorio_cache_nli=repositorio_cache_nli,
@@ -736,18 +743,22 @@ def montar_contexto_da_interface(
             )
         else:
             modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao_efetiva)
-            cliente_openfda = (
-                ClienteOpenFdaDrugLabel(
-                    modo_de_execucao="real", endereco_base=configuracao_efetiva.endereco_base_openfda
-                )
-                if configuracao_efetiva.modo_da_api_externa == "real"
-                else ClienteOpenFdaSimuladoLocal()
-            )
             verificador_base = construir_verificador_factual(
                 configuracao_efetiva,
                 repositorio_cache_nli=repositorio_cache_nli,
                 ao_consultar_cache=ao_consultar_cache,
             )
+
+        if cliente_openfda is not None:
+            cliente_openfda_resolvido: ClienteApiExternaDeBulas = cliente_openfda
+        elif configuracao_efetiva.modo_da_api_externa == "real":
+            cliente_openfda_resolvido = criar_cliente_openfda_real(
+                endereco_base=configuracao_efetiva.endereco_base_openfda,
+                cliente_http=cliente_http_openfda,
+                construtor=ClienteOpenFdaDrugLabel,
+            )
+        else:
+            cliente_openfda_resolvido = ClienteOpenFdaSimuladoLocal()
 
         if cliente_protocolo_interno is not None:
             cliente_protocolo = cliente_protocolo_interno
@@ -789,7 +800,7 @@ def montar_contexto_da_interface(
 
         ferramentas = construir_conjunto_de_ferramentas_do_agente(
             modelo_de_linguagem=modelo_de_linguagem,
-            cliente_api_externa=cliente_openfda,
+            cliente_api_externa=cliente_openfda_resolvido,
             cliente_protocolo_interno=cliente_protocolo,
             buscador_vetorial=buscador_vetorial,
             consultor_sql=consultor_sql,

@@ -412,3 +412,70 @@ def test_montar_contexto_fecha_recursos_em_falha_parcial(tmp_path: Path, monkeyp
     cfg = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=tmp_path / "falha.sqlite3")
     with pytest.raises(RuntimeError, match="falha simulada na montagem"):
         app.montar_contexto_da_interface(cfg, persistencia_local_do_grafo=True)
+
+
+@pytest.mark.integracao_local
+def test_openfda_real_chega_ao_transporte_mesmo_com_modelo_legado(tmp_path: Path) -> None:
+    from aplicacao_streamlit import montar_contexto_da_interface
+    from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+    from testes.suporte_real import resposta_openfda_bula
+
+    requisicoes: list[httpx.Request] = []
+
+    def responder(req: httpx.Request) -> httpx.Response:
+        requisicoes.append(req)
+        return resposta_openfda_bula(
+            identificador="fda-real-offline-1",
+            boxed_warning=["Risk of bleeding."],
+            drug_interactions=["Avoid concomitant use with ibuprofen due to bleeding risk."],
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(responder)) as http:
+        cfg = ConfiguracaoDoSistema(
+            caminho_do_banco_de_dados_sqlite=tmp_path / "openfda_real.sqlite3",
+            modo_de_execucao_do_modelo="simulado",
+            modo_da_api_externa="real",
+            modo_de_verificacao_factual="simulado",
+            modo_do_indice_vetorial="amostra",
+        )
+        ctx = montar_contexto_da_interface(
+            cfg,
+            persistencia_local_do_grafo=False,
+            cliente_http_openfda=http,
+        )
+        try:
+            resposta = ctx.orquestrador.conversar_estruturado(
+                "perfil_sintetico_ana",
+                "sessao-openfda-real",
+                "turno-1",
+                "Consulte na openFDA a bula de varfarina.",
+            )
+        finally:
+            ctx.fechar()
+
+    assert len(requisicoes) == 1
+    assert 'warfarin' in requisicoes[0].url.params["search"]
+    assert resposta.texto
+
+
+@pytest.mark.unitario
+def test_criar_cliente_openfda_real_usa_transporte_injetado_e_preserva_diagnosticos() -> None:
+    from fonte.ferramentas.ferramenta_api_externa import criar_cliente_openfda_real
+    from testes.suporte_real import resposta_openfda_bula
+
+    def responder(_req: httpx.Request) -> httpx.Response:
+        return resposta_openfda_bula(
+            identificador="fda-par-1",
+            drug_interactions=["Ibuprofen increases bleeding risk."],
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(responder)) as http:
+        cliente = criar_cliente_openfda_real(cliente_http=http)
+        com_par = cliente.consultar_interacao("varfarina", "ibuprofeno")
+        sem_par = cliente.consultar_interacao("varfarina", "omeprazol")
+
+    assert com_par.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+    assert "fda-par-1" in com_par.evidencias[0].referencia
+    assert "(simulado)" not in com_par.evidencias[0].referencia
+    assert sem_par.estado == EstadoDaConsulta.AUSENCIA_DE_DADOS
+    assert sem_par.codigo_de_diagnostico == "sem_trecho_do_par"
