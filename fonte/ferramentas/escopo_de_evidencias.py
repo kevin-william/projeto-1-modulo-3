@@ -29,19 +29,6 @@ def _termos_para_interacao(nome: str) -> set[str]:
     return {nome, base} if base else {nome}
 
 
-def evidencia_corresponde_a_bula(
-    evidencia: EvidenciaDocumental, medicamento: str, termo_mencionado: str,
-) -> bool:
-    if evidencia.origem not in (OrigemDaEvidencia.AMOSTRA_PORTATIL, OrigemDaEvidencia.ACERVO_INTEGRAL):
-        return False
-    marcador = re.search(r"(?:^| \| )medicamento=([^|]+)", evidencia.referencia)
-    nome = _normalizar_nome_exato(marcador.group(1)) if marcador else ""
-    return bool(
-        _termos_para_interacao(nome) & _termos_para_interacao(medicamento)
-        and _menciona_algum_nome(evidencia.trecho_ou_dado, _termos_para_interacao(termo_mencionado))
-    )
-
-
 def evidencia_corresponde_a_interacao(
     evidencia: EvidenciaDocumental, pares: list[tuple[str, str]]
 ) -> bool:
