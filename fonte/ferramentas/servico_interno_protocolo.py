@@ -98,12 +98,20 @@ class ServidorDeProtocoloClinicoInterno:
         self._porta_solicitada = porta
         self._servidor: HTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._trava = threading.Lock()
+
+    def __enter__(self) -> str:
+        return self.iniciar()
+
+    def __exit__(self, *_: object) -> None:
+        self.encerrar()
 
     @property
     def porta_ativa(self) -> int:
-        if self._servidor is None:
-            raise RuntimeError("Servidor de protocolo interno nao esta em execucao.")
-        return int(self._servidor.server_port)
+        with self._trava:
+            if self._servidor is None:
+                raise RuntimeError("Servidor de protocolo interno nao esta em execucao.")
+            return int(self._servidor.server_port)
 
     @property
     def endereco_base(self) -> str:
@@ -111,31 +119,55 @@ class ServidorDeProtocoloClinicoInterno:
 
     @property
     def em_execucao(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        with self._trava:
+            return self._thread is not None and self._thread.is_alive()
 
     def iniciar(self) -> str:
         """Inicia o servidor HTTP em background thread e retorna sua URL base."""
-        if self._servidor is not None:
-            return self.endereco_base
-        self._servidor = HTTPServer(("127.0.0.1", self._porta_solicitada), criar_manipulador_de_protocolo())
-        self._thread = threading.Thread(
-            target=self._servidor.serve_forever,
-            name="servidor-protocolo-interno",
-            daemon=True,
-        )
-        self._thread.start()
-        return self.endereco_base
+        with self._trava:
+            if self._servidor is not None and self._thread is not None and self._thread.is_alive():
+                return f"http://127.0.0.1:{int(self._servidor.server_port)}"
+            if self._servidor is not None or self._thread is not None:
+                self._encerrar_sem_trava()
+
+            servidor: HTTPServer | None = None
+            thread: threading.Thread | None = None
+            try:
+                servidor = HTTPServer(
+                    ("127.0.0.1", self._porta_solicitada),
+                    criar_manipulador_de_protocolo(),
+                )
+                thread = threading.Thread(
+                    target=servidor.serve_forever,
+                    name="servidor-protocolo-interno",
+                    daemon=True,
+                )
+                self._servidor = servidor
+                self._thread = thread
+                thread.start()
+                return f"http://127.0.0.1:{int(servidor.server_port)}"
+            except BaseException:
+                self._encerrar_sem_trava()
+                raise
+
+    def _encerrar_sem_trava(self) -> None:
+        servidor = self._servidor
+        thread = self._thread
+        self._servidor = None
+        self._thread = None
+        if servidor is not None:
+            try:
+                if thread is not None and thread.is_alive():
+                    servidor.shutdown()
+            finally:
+                servidor.server_close()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
 
     def encerrar(self) -> None:
         """Encerra de forma limpa o servidor HTTP e aguarda o termino da thread."""
-        if self._servidor is None:
-            return
-        self._servidor.shutdown()
-        self._servidor.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-        self._servidor = None
-        self._thread = None
+        with self._trava:
+            self._encerrar_sem_trava()
 
 
 class ClienteHttpProtocoloInterno:

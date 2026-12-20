@@ -74,19 +74,22 @@ def executar_caso(entradas: dict) -> dict:
             usar_a2a=True,
             checkpointer_da_coordenacao=MemorySaver(serde=serializador_documental()) if revisao else None,
         )
-        orquestrador = dependencias.orquestrador
-        resposta = orquestrador.conversar_estruturado(
-            "perfil_sintetico_ana", caso, "avaliacao", entradas["consulta"],
-            observador_de_coordenacao=estados.append,
-            solicitar_revisao=revisao,
-        )
-        houve_interrupcao = resposta.estado_da_revisao == EstadoDaRevisao.AGUARDANDO
-        if resposta.revisao_pendente is not None:
-            resposta = orquestrador.revisar_turno(
-                "perfil_sintetico_ana", caso, resposta.revisao_pendente.identificador,
-                DecisaoDeRevisao(acao="aprovar", revisor="avaliador-sintetico", justificativa="Caso do dataset."),
+        try:
+            orquestrador = dependencias.orquestrador
+            resposta = orquestrador.conversar_estruturado(
+                "perfil_sintetico_ana", caso, "avaliacao", entradas["consulta"],
+                observador_de_coordenacao=estados.append,
+                solicitar_revisao=revisao,
             )
-        inspecao = dependencias.observador.consolidar_inspecao(resposta.texto)
+            houve_interrupcao = resposta.estado_da_revisao == EstadoDaRevisao.AGUARDANDO
+            if resposta.revisao_pendente is not None:
+                resposta = orquestrador.revisar_turno(
+                    "perfil_sintetico_ana", caso, resposta.revisao_pendente.identificador,
+                    DecisaoDeRevisao(acao="aprovar", revisor="avaliador-sintetico", justificativa="Caso do dataset."),
+                )
+            inspecao = dependencias.observador.consolidar_inspecao(resposta.texto)
+        finally:
+            dependencias.fechar()
     estado, = estados
     return {
         "resposta": resposta.model_dump(mode="json"),

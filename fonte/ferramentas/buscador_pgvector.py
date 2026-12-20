@@ -50,6 +50,7 @@ class BuscadorPgVector(BuscaVetorialComEscopo):
             raise ValueError("Informe SUPABASE_URL, SUPABASE_SECRET_KEY e SUPABASE_ACERVO.")
         self._endereco = endereco.rstrip("/") + "/rest/v1/rpc"
         self._cabecalhos = cabecalhos_supabase(chave)
+        self._cliente_proprio = cliente is None
         self._cliente = cliente or httpx.Client(timeout=15)
         self._acervo = acervo
         self._modo_do_indice = modo_do_indice
@@ -58,10 +59,25 @@ class BuscadorPgVector(BuscaVetorialComEscopo):
             else OrigemDaEvidencia.AMOSTRA_PORTATIL
         )
         self._vetorizador = VetorizadorCompativelComBulas()
-        nomes = TypeAdapter(list[str]).validate_python(self._rpc("catalogo_do_acervo_de_bulas", {}))
-        if not nomes:
-            raise ValueError("O acervo PGVector configurado ainda não foi publicado.")
+        try:
+            nomes = TypeAdapter(list[str]).validate_python(self._rpc("catalogo_do_acervo_de_bulas", {}))
+            if not nomes:
+                raise ValueError("O acervo PGVector configurado ainda não foi publicado.")
+        except BaseException:
+            self.fechar()
+            raise
         self._indexar_nomes(nomes)
+
+    def fechar(self) -> None:
+        """Fecha o cliente HTTP somente quando criado por esta instancia."""
+        if self._cliente_proprio:
+            self._cliente.close()
+
+    def __enter__(self) -> "BuscadorPgVector":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.fechar()
 
     def _rpc(self, nome: str, parametros: dict) -> Any:
         resposta = self._cliente.post(

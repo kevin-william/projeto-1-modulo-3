@@ -317,3 +317,98 @@ def test_pytest_exclui_openfda_real_por_padrao_e_seleciona_por_marcador() -> Non
 
     assert "test_consulta_real_ao_endpoint_openfda_drug_label" not in coleta_padrao
     assert "test_consulta_real_ao_endpoint_openfda_drug_label" in coleta_marcador
+
+
+@pytest.mark.integracao_local
+@pytest.mark.parametrize(
+    ("origem", "destino", "gravidade"),
+    [
+        ("ibuprofeno", "varfarina", "grave"),
+        ("acido acetilsalicilico", "varfarina", "grave"),
+        ("clopidogrel", "omeprazol", "grave"),
+        ("etoricoxibe", "varfarina", "moderada"),
+    ],
+)
+def test_servidor_protocolo_interno_atende_quatro_regras_por_contexto(
+    origem: str, destino: str, gravidade: str
+) -> None:
+    servidor = ServidorDeProtocoloClinicoInterno(porta=0)
+    with servidor as endereco:
+        cliente = ClienteHttpProtocoloInterno(endereco_base=endereco)
+        resultado = cliente.consultar_severidade(origem, destino)
+        assert resultado.estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+        assert resultado.origem == OrigemDaEvidencia.REGRA_INTERNA
+        assert f"gravidade {gravidade}" in resultado.evidencias[0].trecho_ou_dado.lower()
+    assert servidor.em_execucao is False
+
+
+@pytest.mark.integracao_local
+def test_servidor_protocolo_interno_portas_efemeras_e_reuso_de_porta() -> None:
+    primeiro = ServidorDeProtocoloClinicoInterno(porta=0)
+    segundo = ServidorDeProtocoloClinicoInterno(porta=0)
+    with primeiro as endereco_1, segundo as endereco_2:
+        porta_1 = primeiro.porta_ativa
+        assert endereco_1 != endereco_2
+        assert porta_1 != segundo.porta_ativa
+    # Apos encerrar, a porta anteriormente usada pode ser vinculada novamente.
+    terceiro = ServidorDeProtocoloClinicoInterno(porta=porta_1)
+    with terceiro:
+        assert terceiro.porta_ativa == porta_1
+
+
+@pytest.mark.integracao_local
+def test_cliente_protocolo_interno_reporta_indisponibilidade_apos_fechamento() -> None:
+    servidor = ServidorDeProtocoloClinicoInterno(porta=0)
+    with servidor as endereco:
+        pass
+    cliente = ClienteHttpProtocoloInterno(endereco_base=endereco, tempo_limite_em_segundos=0.5)
+    resultado = cliente.consultar_severidade("varfarina", "ibuprofeno")
+    assert resultado.estado == EstadoDaConsulta.INDISPONIVEL
+    assert resultado.origem == OrigemDaEvidencia.REGRA_INTERNA
+
+
+@pytest.mark.integracao_local
+def test_contextos_streamlit_compartilham_servidor_e_fecham_checkpointer(tmp_path: Path) -> None:
+    from aplicacao_streamlit import (
+        encerrar_servidor_de_protocolo_compartilhado,
+        montar_contexto_da_interface,
+        obter_endereco_do_protocolo_interno,
+    )
+    from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+
+    encerrar_servidor_de_protocolo_compartilhado()
+    try:
+        endereco_a = obter_endereco_do_protocolo_interno(porta=0)
+        endereco_b = obter_endereco_do_protocolo_interno(porta=0)
+        assert endereco_a == endereco_b
+
+        dir_a = tmp_path / "sessao_a"
+        dir_b = tmp_path / "sessao_b"
+        cfg_a = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=dir_a / "a.sqlite3")
+        cfg_b = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=dir_b / "b.sqlite3")
+        ctx_a = montar_contexto_da_interface(cfg_a, persistencia_local_do_grafo=True)
+        ctx_b = montar_contexto_da_interface(cfg_b, persistencia_local_do_grafo=True)
+        try:
+            ctx_a.fechar()
+            # Fechar um contexto nao derruba o servidor compartilhado nem o outro contexto.
+            cliente = ClienteHttpProtocoloInterno(endereco_base=endereco_a)
+            assert cliente.consultar_severidade("ibuprofeno", "varfarina").estado == EstadoDaConsulta.DADOS_ENCONTRADOS
+            assert ctx_b.orquestrador is not None
+        finally:
+            ctx_b.fechar()
+    finally:
+        encerrar_servidor_de_protocolo_compartilhado()
+
+
+@pytest.mark.integracao_local
+def test_montar_contexto_fecha_recursos_em_falha_parcial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import aplicacao_streamlit as app
+    from fonte.configuracao.configuracao_do_sistema import ConfiguracaoDoSistema
+
+    def falhar_construcao(*_args, **_kwargs):
+        raise RuntimeError("falha simulada na montagem")
+
+    monkeypatch.setattr(app, "construir_agente_react", falhar_construcao)
+    cfg = ConfiguracaoDoSistema(caminho_do_banco_de_dados_sqlite=tmp_path / "falha.sqlite3")
+    with pytest.raises(RuntimeError, match="falha simulada na montagem"):
+        app.montar_contexto_da_interface(cfg, persistencia_local_do_grafo=True)

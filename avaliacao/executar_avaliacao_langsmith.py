@@ -8,7 +8,8 @@ import re
 import tempfile
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,11 +21,15 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from aplicacao_streamlit import (
     AgenteObservavel,
     ClienteOpenFdaSimuladoLocal,
-    ClienteProtocoloInternoSimuladoLocal,
     ObservadorDeTurnoDaInterface,
     ValidadorDeCoerenciaObservavel,
     VerificadorFactualObservavel,
     extrair_segredos_da_configuracao,
+)
+from fonte.configuracao.protocolos_de_dominio import ClienteProtocoloInterno
+from fonte.ferramentas.servico_interno_protocolo import (
+    ClienteHttpProtocoloInterno,
+    ServidorDeProtocoloClinicoInterno,
 )
 from avaliacao.avaliadores_langsmith import (
     ESCALA_DO_JUIZ,
@@ -199,6 +204,20 @@ class DependenciasDeAvaliacao:
     modo_da_api_externa: str
     modo_de_verificacao_factual: str
     segredos_a_ocultar: tuple[str, ...] = ()
+    _pilha_de_recursos: ExitStack | None = field(default=None, repr=False, compare=False)
+
+    def fechar(self) -> None:
+        """Encerra recursos criados para esta avaliacao (sem fechar injetados)."""
+        pilha = self._pilha_de_recursos
+        self._pilha_de_recursos = None
+        if pilha is not None:
+            pilha.close()
+
+    def __enter__(self) -> DependenciasDeAvaliacao:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.fechar()
 
 
 def montar_dependencias_para_avaliacao(
@@ -208,95 +227,108 @@ def montar_dependencias_para_avaliacao(
     *,
     modelo_de_linguagem: BaseChatModel | None = None,
     cliente_openfda: ClienteApiExternaDeBulas | None = None,
+    cliente_protocolo_interno: ClienteProtocoloInterno | None = None,
     usar_a2a: bool = False,
     checkpointer_da_coordenacao: BaseCheckpointSaver | None = None,
 ) -> DependenciasDeAvaliacao:
     """Monta explicitamente o agente integrador e o juiz conforme a configuracao."""
     banco_inicializado = inicializar_banco_de_dados(caminho_do_banco)
-
-    if modelo_de_linguagem is None and configuracao.modo_de_execucao_do_modelo == "simulado":
-        modelo_de_linguagem = ModeloSimuladoParaAvaliacao(
-            usar_frase_natural_para_json=(configuracao.modo_de_verificacao_factual == "real")
-        )
-    elif modelo_de_linguagem is None:
-        modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao)
-
-    if cliente_openfda is None and configuracao.modo_da_api_externa == "real":
-        cliente_openfda = ClienteOpenFdaDrugLabel(
-            modo_de_execucao="real", endereco_base=configuracao.endereco_base_openfda
-        )
-    elif cliente_openfda is None:
-        cliente_openfda = ClienteOpenFdaSimuladoLocal()
-
-    cliente_protocolo = ClienteProtocoloInternoSimuladoLocal()
-    diretorio_indice = (
-        configuracao.caminho_do_indice_vetorial_integral
-        if configuracao.modo_do_indice_vetorial == "integral"
-        and configuracao.caminho_do_indice_vetorial_integral is not None
-        else configuracao.caminho_do_indice_vetorial_amostra
-    )
-    buscador_vetorial = (
-        construir_buscador_pgvector(configuracao)
-        if configuracao.backend_do_indice_vetorial == "pgvector"
-        else BuscadorVetorialFaiss(
-            diretorio_do_indice=diretorio_indice,
-            modo_do_indice=configuracao.modo_do_indice_vetorial,
-        )
-    )
-    consultor_sql = ConsultorSqlSeguroEmSqlite(banco_inicializado)
-    gerenciador_de_janela = GerenciadorDeJanelaComPoda(limite_de_tokens=8000)
-    repositorio_de_sessoes = RepositorioDeSessoesSqlite(banco_inicializado)
-    repositorio_de_memoria = MemoriaDeLongoPrazoSqlite(banco_inicializado)
-
-    ferramentas = construir_conjunto_de_ferramentas_do_agente(
-        modelo_de_linguagem=modelo_de_linguagem,
-        cliente_api_externa=cliente_openfda,
-        cliente_protocolo_interno=cliente_protocolo,
-        buscador_vetorial=buscador_vetorial,
-        consultor_sql=consultor_sql,
-    )
-    agente_react = construir_agente_react(
-        modelo_de_linguagem=modelo_de_linguagem,
-        ferramentas=ferramentas,
-        gerenciador_de_janela=gerenciador_de_janela,
-    )
-
-    segredos = extrair_segredos_da_configuracao(configuracao)
-    observador = ObservadorDeTurnoDaInterface(segredos_a_ocultar=segredos)
-    verificador_base = construir_verificador_factual(configuracao)
-    orquestrador = OrquestradorDeConversa(
-        repositorio_de_sessoes=repositorio_de_sessoes,
-        repositorio_de_memoria=repositorio_de_memoria,
-        gerenciador_de_janela=gerenciador_de_janela,
-        agente=AgenteObservavel(agente_react, observador),
-        verificador_factual=VerificadorFactualObservavel(verificador_base, observador),
-        validador_de_coerencia=ValidadorDeCoerenciaObservavel(
-            ValidadorDeCoerenciaLogica(), observador
-        ),
-        usar_a2a=usar_a2a,
-        checkpointer_da_coordenacao=checkpointer_da_coordenacao,
-    )
-
-    if juiz_semantico is None:
-        if configuracao.modo_de_execucao_do_modelo == "opencode_go":
-            juiz_resolvido: JuizSemantico = JuizSemanticoComModelo(
-                modelo_de_linguagem=modelo_de_linguagem,
-                identificador_do_juiz=configuracao.nome_do_modelo_opencode_go,
+    pilha = ExitStack()
+    try:
+        if modelo_de_linguagem is None and configuracao.modo_de_execucao_do_modelo == "simulado":
+            modelo_de_linguagem = ModeloSimuladoParaAvaliacao(
+                usar_frase_natural_para_json=(configuracao.modo_de_verificacao_factual == "real")
             )
-        else:
-            juiz_resolvido = JuizSemanticoDeterministico()
-    else:
-        juiz_resolvido = juiz_semantico
+        elif modelo_de_linguagem is None:
+            modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao)
 
-    return DependenciasDeAvaliacao(
-        orquestrador=orquestrador,
-        observador=observador,
-        juiz_semantico=juiz_resolvido,
-        modo_do_modelo=configuracao.modo_de_execucao_do_modelo,
-        modo_da_api_externa=configuracao.modo_da_api_externa,
-        modo_de_verificacao_factual=configuracao.modo_de_verificacao_factual,
-        segredos_a_ocultar=segredos,
-    )
+        if cliente_openfda is None and configuracao.modo_da_api_externa == "real":
+            cliente_openfda = ClienteOpenFdaDrugLabel(
+                modo_de_execucao="real", endereco_base=configuracao.endereco_base_openfda
+            )
+        elif cliente_openfda is None:
+            cliente_openfda = ClienteOpenFdaSimuladoLocal()
+
+        if cliente_protocolo_interno is not None:
+            cliente_protocolo = cliente_protocolo_interno
+        else:
+            servidor_protocolo = ServidorDeProtocoloClinicoInterno(porta=0)
+            endereco_protocolo = servidor_protocolo.iniciar()
+            pilha.callback(servidor_protocolo.encerrar)
+            cliente_protocolo = ClienteHttpProtocoloInterno(endereco_base=endereco_protocolo)
+
+        diretorio_indice = (
+            configuracao.caminho_do_indice_vetorial_integral
+            if configuracao.modo_do_indice_vetorial == "integral"
+            and configuracao.caminho_do_indice_vetorial_integral is not None
+            else configuracao.caminho_do_indice_vetorial_amostra
+        )
+        if configuracao.backend_do_indice_vetorial == "pgvector":
+            buscador_vetorial = construir_buscador_pgvector(configuracao)
+            pilha.callback(buscador_vetorial.fechar)
+        else:
+            buscador_vetorial = BuscadorVetorialFaiss(
+                diretorio_do_indice=diretorio_indice,
+                modo_do_indice=configuracao.modo_do_indice_vetorial,
+            )
+        consultor_sql = ConsultorSqlSeguroEmSqlite(banco_inicializado)
+        gerenciador_de_janela = GerenciadorDeJanelaComPoda(limite_de_tokens=8000)
+        repositorio_de_sessoes = RepositorioDeSessoesSqlite(banco_inicializado)
+        repositorio_de_memoria = MemoriaDeLongoPrazoSqlite(banco_inicializado)
+
+        ferramentas = construir_conjunto_de_ferramentas_do_agente(
+            modelo_de_linguagem=modelo_de_linguagem,
+            cliente_api_externa=cliente_openfda,
+            cliente_protocolo_interno=cliente_protocolo,
+            buscador_vetorial=buscador_vetorial,
+            consultor_sql=consultor_sql,
+        )
+        agente_react = construir_agente_react(
+            modelo_de_linguagem=modelo_de_linguagem,
+            ferramentas=ferramentas,
+            gerenciador_de_janela=gerenciador_de_janela,
+        )
+
+        segredos = extrair_segredos_da_configuracao(configuracao)
+        observador = ObservadorDeTurnoDaInterface(segredos_a_ocultar=segredos)
+        verificador_base = construir_verificador_factual(configuracao)
+        orquestrador = OrquestradorDeConversa(
+            repositorio_de_sessoes=repositorio_de_sessoes,
+            repositorio_de_memoria=repositorio_de_memoria,
+            gerenciador_de_janela=gerenciador_de_janela,
+            agente=AgenteObservavel(agente_react, observador),
+            verificador_factual=VerificadorFactualObservavel(verificador_base, observador),
+            validador_de_coerencia=ValidadorDeCoerenciaObservavel(
+                ValidadorDeCoerenciaLogica(), observador
+            ),
+            usar_a2a=usar_a2a,
+            checkpointer_da_coordenacao=checkpointer_da_coordenacao,
+        )
+
+        if juiz_semantico is None:
+            if configuracao.modo_de_execucao_do_modelo == "opencode_go":
+                juiz_resolvido: JuizSemantico = JuizSemanticoComModelo(
+                    modelo_de_linguagem=modelo_de_linguagem,
+                    identificador_do_juiz=configuracao.nome_do_modelo_opencode_go,
+                )
+            else:
+                juiz_resolvido = JuizSemanticoDeterministico()
+        else:
+            juiz_resolvido = juiz_semantico
+
+        return DependenciasDeAvaliacao(
+            orquestrador=orquestrador,
+            observador=observador,
+            juiz_semantico=juiz_resolvido,
+            modo_do_modelo=configuracao.modo_de_execucao_do_modelo,
+            modo_da_api_externa=configuracao.modo_da_api_externa,
+            modo_de_verificacao_factual=configuracao.modo_de_verificacao_factual,
+            segredos_a_ocultar=segredos,
+            _pilha_de_recursos=pilha,
+        )
+    except BaseException:
+        pilha.close()
+        raise
 
 
 def criar_funcao_alvo_do_agente(
@@ -402,6 +434,7 @@ def executar_avaliacao_local(
     casos_ativos = list(casos) if casos is not None else obter_conjunto_de_dados_de_referencia()
 
     with tempfile.TemporaryDirectory(prefix="avaliacao_local_") as diretorio_temporario:
+        dependencias_proprias = dependencias is None
         if dependencias is None:
             configuracao_base = configuracao or ConfiguracaoDoSistema(
                 modo_de_execucao_do_modelo="simulado",
@@ -416,39 +449,43 @@ def executar_avaliacao_local(
         else:
             dependencias_ativas = dependencias
 
-        alvo = criar_funcao_alvo_do_agente(dependencias_ativas)
-        resultados_por_caso: list[dict[str, Any]] = []
+        try:
+            alvo = criar_funcao_alvo_do_agente(dependencias_ativas)
+            resultados_por_caso: list[dict[str, Any]] = []
 
-        for caso in casos_ativos:
-            entradas, referencias = caso.converter_para_exemplo_langsmith()
-            saidas_obtidas = alvo(entradas)
-            run_simulado = {"outputs": saidas_obtidas}
-            exemplo_simulado = {"inputs": entradas, "outputs": referencias}
+            for caso in casos_ativos:
+                entradas, referencias = caso.converter_para_exemplo_langsmith()
+                saidas_obtidas = alvo(entradas)
+                run_simulado = {"outputs": saidas_obtidas}
+                exemplo_simulado = {"inputs": entradas, "outputs": referencias}
 
-            avaliacao_trajetoria = avaliar_trajetoria_de_ferramentas(
-                run_simulado, exemplo_simulado
-            )
-            avaliacao_semantica = avaliar_corretude_semantica(
-                run_simulado,
-                exemplo_simulado,
-                juiz_semantico=dependencias_ativas.juiz_semantico,
-            )
-            avaliacao_verificacao = avaliar_verificacao_factual(
-                run_simulado, exemplo_simulado
-            )
-            resultados_por_caso.append(
-                {
-                    "identificador": caso.identificador,
-                    "categoria": caso.categoria,
-                    "entradas": entradas,
-                    "saidas_obtidas": saidas_obtidas,
-                    "avaliacoes": {
-                        "intermediate_step_correctness": avaliacao_trajetoria,
-                        "corretude_semantica": avaliacao_semantica,
-                        "verificacao_factual": avaliacao_verificacao,
-                    },
-                }
-            )
+                avaliacao_trajetoria = avaliar_trajetoria_de_ferramentas(
+                    run_simulado, exemplo_simulado
+                )
+                avaliacao_semantica = avaliar_corretude_semantica(
+                    run_simulado,
+                    exemplo_simulado,
+                    juiz_semantico=dependencias_ativas.juiz_semantico,
+                )
+                avaliacao_verificacao = avaliar_verificacao_factual(
+                    run_simulado, exemplo_simulado
+                )
+                resultados_por_caso.append(
+                    {
+                        "identificador": caso.identificador,
+                        "categoria": caso.categoria,
+                        "entradas": entradas,
+                        "saidas_obtidas": saidas_obtidas,
+                        "avaliacoes": {
+                            "intermediate_step_correctness": avaliacao_trajetoria,
+                            "corretude_semantica": avaliacao_semantica,
+                            "verificacao_factual": avaliacao_verificacao,
+                        },
+                    }
+                )
+        finally:
+            if dependencias_proprias:
+                dependencias_ativas.fechar()
 
     simulacao_integral = (
         dependencias_ativas.modo_do_modelo == "simulado"
@@ -561,56 +598,59 @@ def executar_avaliacao_remota_langsmith(
             configuracao=configuracao,
             caminho_do_banco=Path(diretorio_temporario) / "avaliacao_remota.sqlite3",
         )
-        alvo = criar_funcao_alvo_do_agente(dependencias)
-        avaliadores = list(construir_lista_de_avaliadores(dependencias.juiz_semantico))
+        try:
+            alvo = criar_funcao_alvo_do_agente(dependencias)
+            avaliadores = list(construir_lista_de_avaliadores(dependencias.juiz_semantico))
 
-        resultado_experimento = evaluate(
-            alvo,
-            data=nome_do_conjunto,
-            evaluators=avaliadores,
-            experiment_prefix=prefixo_do_experimento,
-            metadata={
-                "versao_do_conjunto_de_dados": VERSAO_DO_CONJUNTO_DE_DADOS,
-                "versao_do_sistema": VERSAO_DO_SISTEMA,
-                "modo_do_modelo": dependencias.modo_do_modelo,
-                "modo_da_api_externa": dependencias.modo_da_api_externa,
-                "modo_de_verificacao_factual": dependencias.modo_de_verificacao_factual,
-                "tipo_de_juiz_semantico": dependencias.juiz_semantico.tipo_de_juiz,
-            },
-            client=cliente,
-            max_concurrency=1,
-        )
-
-        resultados_por_caso: list[dict[str, Any]] = []
-        for linha in resultado_experimento:
-            execucao = linha.get("run")
-            exemplo = linha.get("example")
-            avaliacao_bruta = linha.get("evaluation_results", {})
-            itens_avaliacao = (
-                avaliacao_bruta.get("results", [])
-                if isinstance(avaliacao_bruta, dict)
-                else []
+            resultado_experimento = evaluate(
+                alvo,
+                data=nome_do_conjunto,
+                evaluators=avaliadores,
+                experiment_prefix=prefixo_do_experimento,
+                metadata={
+                    "versao_do_conjunto_de_dados": VERSAO_DO_CONJUNTO_DE_DADOS,
+                    "versao_do_sistema": VERSAO_DO_SISTEMA,
+                    "modo_do_modelo": dependencias.modo_do_modelo,
+                    "modo_da_api_externa": dependencias.modo_da_api_externa,
+                    "modo_de_verificacao_factual": dependencias.modo_de_verificacao_factual,
+                    "tipo_de_juiz_semantico": dependencias.juiz_semantico.tipo_de_juiz,
+                },
+                client=cliente,
+                max_concurrency=1,
             )
-            mapa_avaliacoes: dict[str, dict[str, Any]] = {}
-            for item in itens_avaliacao:
-                chave = str(getattr(item, "key", "") or "")
-                if chave:
-                    mapa_avaliacoes[chave] = {
-                        "key": chave,
-                        "score": float(getattr(item, "score", 0.0) or 0.0),
-                        "comment": str(getattr(item, "comment", "") or ""),
+
+            resultados_por_caso: list[dict[str, Any]] = []
+            for linha in resultado_experimento:
+                execucao = linha.get("run")
+                exemplo = linha.get("example")
+                avaliacao_bruta = linha.get("evaluation_results", {})
+                itens_avaliacao = (
+                    avaliacao_bruta.get("results", [])
+                    if isinstance(avaliacao_bruta, dict)
+                    else []
+                )
+                mapa_avaliacoes: dict[str, dict[str, Any]] = {}
+                for item in itens_avaliacao:
+                    chave = str(getattr(item, "key", "") or "")
+                    if chave:
+                        mapa_avaliacoes[chave] = {
+                            "key": chave,
+                            "score": float(getattr(item, "score", 0.0) or 0.0),
+                            "comment": str(getattr(item, "comment", "") or ""),
+                        }
+                entradas = dict(getattr(exemplo, "inputs", {}) or {})
+                saidas = dict(getattr(execucao, "outputs", {}) or {})
+                resultados_por_caso.append(
+                    {
+                        "identificador": str(entradas.get("identificador") or ""),
+                        "categoria": str(entradas.get("categoria") or ""),
+                        "entradas": entradas,
+                        "saidas_obtidas": saidas,
+                        "avaliacoes": mapa_avaliacoes,
                     }
-            entradas = dict(getattr(exemplo, "inputs", {}) or {})
-            saidas = dict(getattr(execucao, "outputs", {}) or {})
-            resultados_por_caso.append(
-                {
-                    "identificador": str(entradas.get("identificador") or ""),
-                    "categoria": str(entradas.get("categoria") or ""),
-                    "entradas": entradas,
-                    "saidas_obtidas": saidas,
-                    "avaliacoes": mapa_avaliacoes,
-                }
-            )
+                )
+        finally:
+            dependencias.fechar()
 
     nome_experimento = str(getattr(resultado_experimento, "experiment_name", ""))
     relatorio = {

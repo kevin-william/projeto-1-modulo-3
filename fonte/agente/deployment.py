@@ -10,10 +10,14 @@ from langgraph.types import interrupt
 from langsmith import traceable
 from pydantic import BaseModel, Field
 
-from aplicacao_streamlit import montar_contexto_da_interface
+from aplicacao_streamlit import (
+    montar_contexto_da_interface,
+    obter_endereco_do_protocolo_interno,
+)
 from fonte.agente.coordenacao_documental import EstadoDaCoordenacao
 from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
 from fonte.configuracao.contratos_de_dominio import EstadoDaRevisao, RespostaDaConsulta
+from fonte.ferramentas.servico_interno_protocolo import ClienteHttpProtocoloInterno
 
 
 class EntradaDaConsulta(BaseModel):
@@ -41,15 +45,22 @@ class EstadoDaConsultaServidor(TypedDict, total=False):
 def _consultar(entrada: EntradaDaConsulta, turno: str) -> tuple[RespostaDaConsulta, EstadoDaCoordenacao]:
     estados: list[EstadoDaCoordenacao] = []
     config = carregar_configuracao_do_sistema()
+    # O worker do Agent Server reutiliza um unico servidor de protocolo em porta efemera.
+    endereco_protocolo = obter_endereco_do_protocolo_interno(porta=0)
+    cliente_protocolo = ClienteHttpProtocoloInterno(endereco_base=endereco_protocolo)
     with TemporaryDirectory(prefix="langgraph_documental_") as temporario:
         contexto = montar_contexto_da_interface(
             config.model_copy(update={"caminho_do_banco_de_dados_sqlite": Path(temporario) / "turno.sqlite3"}),
             persistencia_local_do_grafo=False,
+            cliente_protocolo_interno=cliente_protocolo,
         )
-        resposta = contexto.orquestrador.conversar_estruturado(
-            "perfil_sintetico_ana", "agent-server", turno, entrada.consulta.strip(),
-            observador_de_coordenacao=estados.append,
-        )
+        try:
+            resposta = contexto.orquestrador.conversar_estruturado(
+                "perfil_sintetico_ana", "agent-server", turno, entrada.consulta.strip(),
+                observador_de_coordenacao=estados.append,
+            )
+        finally:
+            contexto.fechar()
     return resposta, estados[0] if estados else {}
 
 

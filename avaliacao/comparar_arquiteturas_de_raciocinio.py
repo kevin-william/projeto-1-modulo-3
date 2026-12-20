@@ -70,46 +70,49 @@ def comparar() -> dict:
             modelo_de_linguagem=modelo,
             cliente_openfda=OpenFdaIndisponivel() if caso["id"] == "fonte_indisponivel" else None,
         )
-        executar_turno = criar_funcao_alvo_do_agente(dependencias)
+        try:
+            executar_turno = criar_funcao_alvo_do_agente(dependencias)
 
-        def executar(tarefa: SubtarefaDocumental, tentativa: int) -> ResultadoDaSubtarefa:
-            saida = executar_turno({"consulta_do_usuario": tarefa.consulta})
-            inspecao = dependencias.observador.consolidar_inspecao(saida["resposta"])
-            return ResultadoDaSubtarefa(
-                tarefa=tarefa,
-                tentativa=tentativa,
-                resposta=saida["resposta"],
-                aprovado=saida["aprovado_na_verificacao"],
-                fonte_indisponivel=any(
-                    chamada.estado_da_consulta == EstadoDaConsulta.INDISPONIVEL.value
-                    for chamada in inspecao.chamadas_de_ferramentas
+            def executar(tarefa: SubtarefaDocumental, tentativa: int) -> ResultadoDaSubtarefa:
+                saida = executar_turno({"consulta_do_usuario": tarefa.consulta})
+                inspecao = dependencias.observador.consolidar_inspecao(saida["resposta"])
+                return ResultadoDaSubtarefa(
+                    tarefa=tarefa,
+                    tentativa=tentativa,
+                    resposta=saida["resposta"],
+                    aprovado=saida["aprovado_na_verificacao"],
+                    fonte_indisponivel=any(
+                        chamada.estado_da_consulta == EstadoDaConsulta.INDISPONIVEL.value
+                        for chamada in inspecao.chamadas_de_ferramentas
+                    ),
+                    ferramentas=saida["ferramentas_acionadas"],
+                    referencias=saida["referencias_citadas"],
+                )
+
+            consulta = caso["consulta"]
+            inicio = perf_counter()
+            if arquitetura == "plan_and_execute":
+                estado = construir_plan_and_execute(executar).invoke({"consulta": consulta})
+                resultados = estado["resultados"]
+                resposta = estado["resposta"]
+            else:
+                resultados = [executar(SubtarefaDocumental(identificador=1, consulta=consulta), 1)]
+                resposta = resultados[0].resposta
+            finais = {resultado.tarefa.identificador: resultado for resultado in resultados}
+            partes_esperadas = set(decompor_consulta(consulta))
+            return {
+                "resposta": resposta,
+                "consultas_esperadas": len(partes_esperadas),
+                "consultas_com_resposta_verificada": sum(
+                    r.aprovado and r.tarefa.consulta in partes_esperadas for r in finais.values()
                 ),
-                ferramentas=saida["ferramentas_acionadas"],
-                referencias=saida["referencias_citadas"],
-            )
-
-        consulta = caso["consulta"]
-        inicio = perf_counter()
-        if arquitetura == "plan_and_execute":
-            estado = construir_plan_and_execute(executar).invoke({"consulta": consulta})
-            resultados = estado["resultados"]
-            resposta = estado["resposta"]
-        else:
-            resultados = [executar(SubtarefaDocumental(identificador=1, consulta=consulta), 1)]
-            resposta = resultados[0].resposta
-        finais = {resultado.tarefa.identificador: resultado for resultado in resultados}
-        partes_esperadas = set(decompor_consulta(consulta))
-        return {
-            "resposta": resposta,
-            "consultas_esperadas": len(partes_esperadas),
-            "consultas_com_resposta_verificada": sum(
-                r.aprovado and r.tarefa.consulta in partes_esperadas for r in finais.values()
-            ),
-            "chamadas_ao_modelo": modelo._chamadas,
-            "chamadas_de_ferramenta": sum(len(r.ferramentas) for r in resultados),
-            "latencia_ms": round((perf_counter() - inicio) * 1000, 1),
-            "etapas": [r.model_dump() for r in resultados],
-        }
+                "chamadas_ao_modelo": modelo._chamadas,
+                "chamadas_de_ferramenta": sum(len(r.ferramentas) for r in resultados),
+                "latencia_ms": round((perf_counter() - inicio) * 1000, 1),
+                "etapas": [r.model_dump() for r in resultados],
+            }
+        finally:
+            dependencias.fechar()
 
     with tempfile.TemporaryDirectory(prefix="comparacao_raciocinio_") as temporario:
         diretorio = Path(temporario)

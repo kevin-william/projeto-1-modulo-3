@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import queue
@@ -9,6 +10,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,10 +54,15 @@ from fonte.configuracao.contratos_de_dominio import (
     ResumoDeSessao,
     StatusDeIdentificacaoDeMedicamento,
 )
+from fonte.configuracao.protocolos_de_dominio import ClienteProtocoloInterno
 from fonte.ferramentas.ferramenta_api_externa import ClienteOpenFdaDrugLabel
 from fonte.ferramentas.buscador_pgvector import construir_buscador_pgvector
 from fonte.ferramentas.ferramenta_busca_vetorial import BuscadorVetorialFaiss
 from fonte.ferramentas.ferramenta_consulta_sql import ConsultorSqlSeguroEmSqlite
+from fonte.ferramentas.servico_interno_protocolo import (
+    ClienteHttpProtocoloInterno,
+    ServidorDeProtocoloClinicoInterno,
+)
 from fonte.memoria.catalogo_medicamentos_faiss import (
     ResultadoDaSincronizacaoDoCatalogo,
     sincronizar_catalogo_com_tolerancia_a_falha,
@@ -554,38 +561,51 @@ class ClienteOpenFdaSimuladoLocal:
         )
 
 
-class ClienteProtocoloInternoSimuladoLocal:
-    """Cliente offline determinístico de severidade clínica para o modo simulado."""
+class _DonoDoServidorDeProtocoloLocal:
+    """Dono unico por processo para o servidor HTTP de protocolo interno em loopback."""
 
-    def consultar_severidade(
-        self, medicamento_origem: str, medicamento_destino: str
-    ) -> ResultadoDeConsultaDeFonte:
-        par = {
-            normalizar_para_comparacao(medicamento_origem).strip(),
-            normalizar_para_comparacao(medicamento_destino).strip(),
-        }
-        if {"varfarina", "ibuprofeno"} <= par:
-            return ResultadoDeConsultaDeFonte(
-                estado=EstadoDaConsulta.DADOS_ENCONTRADOS,
-                origem=OrigemDaEvidencia.REGRA_INTERNA,
-                evidencias=[
-                    EvidenciaDocumental(
-                        identificador="protocolo-interno-varfarina-ibuprofeno",
-                        referencia="Protocolo clínico interno - Interação grave",
-                        trecho_ou_dado=(
-                            "A associação entre varfarina e ibuprofeno possui severidade grave "
-                            "devido ao risco de sangramento gastrointestinal."
-                        ),
-                        origem=OrigemDaEvidencia.REGRA_INTERNA,
-                    )
-                ],
-                mensagem_de_diagnostico="Regra interna aplicada em modo simulado.",
-            )
-        return ResultadoDeConsultaDeFonte(
-            estado=EstadoDaConsulta.AUSENCIA_DE_DADOS,
-            origem=OrigemDaEvidencia.REGRA_INTERNA,
-            mensagem_de_diagnostico="Par sem regra interna específica cadastrada.",
-        )
+    def __init__(self) -> None:
+        self._trava = threading.Lock()
+        self._servidor: ServidorDeProtocoloClinicoInterno | None = None
+        self._endereco_base: str | None = None
+        self._porta_ativa: int | None = None
+        self._atexit_registrado = False
+
+    def obter_endereco(self, porta: int = 0) -> str:
+        with self._trava:
+            if self._servidor is not None and self._servidor.em_execucao and self._endereco_base:
+                return self._endereco_base
+            servidor = ServidorDeProtocoloClinicoInterno(porta=porta)
+            endereco = servidor.iniciar()
+            self._servidor = servidor
+            self._endereco_base = endereco
+            self._porta_ativa = servidor.porta_ativa
+            if not self._atexit_registrado:
+                atexit.register(self.encerrar)
+                self._atexit_registrado = True
+            return endereco
+
+    def encerrar(self) -> None:
+        with self._trava:
+            servidor = self._servidor
+            self._servidor = None
+            self._endereco_base = None
+            self._porta_ativa = None
+        if servidor is not None:
+            servidor.encerrar()
+
+
+_DONO_SERVIDOR_PROTOCOLO = _DonoDoServidorDeProtocoloLocal()
+
+
+def obter_endereco_do_protocolo_interno(porta: int = 0) -> str:
+    """Garante e retorna o endereco loopback do servidor compartilhado do processo."""
+    return _DONO_SERVIDOR_PROTOCOLO.obter_endereco(porta=porta)
+
+
+def encerrar_servidor_de_protocolo_compartilhado() -> None:
+    """Encerra o servidor HTTP compartilhado do processo (util em encerramento e testes)."""
+    _DONO_SERVIDOR_PROTOCOLO.encerrar()
 
 
 class ModeloSimuladoParaInterface(AdaptadorModeloSimulado):
@@ -638,6 +658,20 @@ class ContextoDaInterface:
     modo_ativo: str
     origem_do_indice_vetorial: str
     rastreador_de_cache: RastreadorDeCache | None = None
+    _pilha_de_recursos: ExitStack | None = field(default=None, repr=False, compare=False)
+
+    def fechar(self) -> None:
+        """Fecha recursos pertencentes a este contexto (sem fechar recursos compartilhados)."""
+        pilha = self._pilha_de_recursos
+        self._pilha_de_recursos = None
+        if pilha is not None:
+            pilha.close()
+
+    def __enter__(self) -> ContextoDaInterface:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.fechar()
 
 
 def extrair_segredos_da_configuracao(configuracao: ConfiguracaoDoSistema) -> tuple[str, ...]:
@@ -656,8 +690,14 @@ def montar_contexto_da_interface(
     configuracao: ConfiguracaoDoSistema,
     *,
     persistencia_local_do_grafo: bool = True,
+    cliente_protocolo_interno: ClienteProtocoloInterno | None = None,
 ) -> ContextoDaInterface:
-    """Monta explicitamente todas as dependências do `OrquestradorDeConversa`."""
+    """Monta explicitamente todas as dependências do `OrquestradorDeConversa`.
+
+    O servidor HTTP do protocolo interno usa um dono compartilhado por processo
+    (``PORTA_DO_SERVICO_INTERNO`` ou ``0`` para porta efemera) quando nenhum
+    ``cliente_protocolo_interno`` e injetado pelo chamador.
+    """
     caminho_banco = inicializar_banco_de_dados(
         configuracao.caminho_do_banco_de_dados_sqlite, reutilizar_se_inicializado=True,
     )
@@ -667,122 +707,139 @@ def montar_contexto_da_interface(
         }
     )
 
-    rastreador_de_cache = RastreadorDeCache() if configuracao_efetiva.cache_habilitado else None
-    limite_bytes_cache = int(configuracao_efetiva.cache_limite_mb * 1024 * 1024)
-    repositorio_cache_nli = (
-        RepositorioDeCacheNliSqlite(
-            caminho_banco,
-            retencao_horas=configuracao_efetiva.cache_retencao_nli_horas,
-            limite_bytes=limite_bytes_cache,
-        )
-        if configuracao_efetiva.cache_habilitado
-        else None
-    )
-    ao_consultar_cache = (
-        (lambda nivel, status: rastreador_de_cache.registrar(nivel, status, modo=configuracao_efetiva.modo_de_execucao_do_modelo))
-        if rastreador_de_cache is not None
-        else None
-    )
-
-    if configuracao_efetiva.modo_de_execucao_do_modelo == "simulado":
-        modelo_de_linguagem = ModeloSimuladoParaInterface()
-        cliente_openfda = ClienteOpenFdaSimuladoLocal()
-        verificador_base = construir_verificador_factual(
-            configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"}),
-            repositorio_cache_nli=repositorio_cache_nli,
-            ao_consultar_cache=ao_consultar_cache,
-        )
-    else:
-        modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao_efetiva)
-        cliente_openfda = (
-            ClienteOpenFdaDrugLabel(
-                modo_de_execucao="real", endereco_base=configuracao_efetiva.endereco_base_openfda
+    pilha = ExitStack()
+    try:
+        rastreador_de_cache = RastreadorDeCache() if configuracao_efetiva.cache_habilitado else None
+        limite_bytes_cache = int(configuracao_efetiva.cache_limite_mb * 1024 * 1024)
+        repositorio_cache_nli = (
+            RepositorioDeCacheNliSqlite(
+                caminho_banco,
+                retencao_horas=configuracao_efetiva.cache_retencao_nli_horas,
+                limite_bytes=limite_bytes_cache,
             )
-            if configuracao_efetiva.modo_da_api_externa == "real"
-            else ClienteOpenFdaSimuladoLocal()
+            if configuracao_efetiva.cache_habilitado
+            else None
         )
-        verificador_base = construir_verificador_factual(
-            configuracao_efetiva,
-            repositorio_cache_nli=repositorio_cache_nli,
-            ao_consultar_cache=ao_consultar_cache,
+        ao_consultar_cache = (
+            (lambda nivel, status: rastreador_de_cache.registrar(nivel, status, modo=configuracao_efetiva.modo_de_execucao_do_modelo))
+            if rastreador_de_cache is not None
+            else None
         )
 
-    cliente_protocolo = ClienteProtocoloInternoSimuladoLocal()
-    modo_do_indice = configuracao_efetiva.modo_do_indice_vetorial
-    usar_pgvector = configuracao_efetiva.backend_do_indice_vetorial == "pgvector"
-    if modo_do_indice == "integral":
-        if not usar_pgvector and configuracao_efetiva.caminho_do_indice_vetorial_integral is None:
-            raise ValueError(
-                "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar definido quando "
-                "MODO_DO_INDICE_VETORIAL=integral."
+        if configuracao_efetiva.modo_de_execucao_do_modelo == "simulado":
+            modelo_de_linguagem = ModeloSimuladoParaInterface()
+            cliente_openfda = ClienteOpenFdaSimuladoLocal()
+            verificador_base = construir_verificador_factual(
+                configuracao_efetiva.model_copy(update={"modo_de_verificacao_factual": "simulado"}),
+                repositorio_cache_nli=repositorio_cache_nli,
+                ao_consultar_cache=ao_consultar_cache,
             )
-        diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_integral
-        origem_do_indice = OrigemDaEvidencia.ACERVO_INTEGRAL.value
-    else:
-        diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_amostra
-        origem_do_indice = OrigemDaEvidencia.AMOSTRA_PORTATIL.value
+        else:
+            modelo_de_linguagem = FabricaDeModelos().criar_modelo_de_linguagem(configuracao_efetiva)
+            cliente_openfda = (
+                ClienteOpenFdaDrugLabel(
+                    modo_de_execucao="real", endereco_base=configuracao_efetiva.endereco_base_openfda
+                )
+                if configuracao_efetiva.modo_da_api_externa == "real"
+                else ClienteOpenFdaSimuladoLocal()
+            )
+            verificador_base = construir_verificador_factual(
+                configuracao_efetiva,
+                repositorio_cache_nli=repositorio_cache_nli,
+                ao_consultar_cache=ao_consultar_cache,
+            )
 
-    if usar_pgvector:
-        buscador_vetorial = construir_buscador_pgvector(configuracao_efetiva)
-    else:
-        buscador_vetorial = BuscadorVetorialFaiss(
-            diretorio_do_indice=diretorio_do_indice,
-            modo_do_indice=modo_do_indice,
-            exigir_manifesto=True,
-            ao_consultar_cache=ao_consultar_cache,
+        if cliente_protocolo_interno is not None:
+            cliente_protocolo = cliente_protocolo_interno
+        else:
+            endereco_protocolo = obter_endereco_do_protocolo_interno(
+                porta=configuracao_efetiva.porta_do_servico_interno
+            )
+            cliente_protocolo = ClienteHttpProtocoloInterno(endereco_base=endereco_protocolo)
+
+        modo_do_indice = configuracao_efetiva.modo_do_indice_vetorial
+        usar_pgvector = configuracao_efetiva.backend_do_indice_vetorial == "pgvector"
+        if modo_do_indice == "integral":
+            if not usar_pgvector and configuracao_efetiva.caminho_do_indice_vetorial_integral is None:
+                raise ValueError(
+                    "CAMINHO_DO_INDICE_FAISS_INTEGRAL deve estar definido quando "
+                    "MODO_DO_INDICE_VETORIAL=integral."
+                )
+            diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_integral
+            origem_do_indice = OrigemDaEvidencia.ACERVO_INTEGRAL.value
+        else:
+            diretorio_do_indice = configuracao_efetiva.caminho_do_indice_vetorial_amostra
+            origem_do_indice = OrigemDaEvidencia.AMOSTRA_PORTATIL.value
+
+        if usar_pgvector:
+            buscador_vetorial = construir_buscador_pgvector(configuracao_efetiva)
+            pilha.callback(buscador_vetorial.fechar)
+        else:
+            buscador_vetorial = BuscadorVetorialFaiss(
+                diretorio_do_indice=diretorio_do_indice,
+                modo_do_indice=modo_do_indice,
+                exigir_manifesto=True,
+                ao_consultar_cache=ao_consultar_cache,
+            )
+        consultor_sql = ConsultorSqlSeguroEmSqlite(caminho_banco)
+        gerenciador_de_janela = GerenciadorDeJanelaComPoda()
+        repositorio_de_sessoes = RepositorioDeSessoesSqlite(caminho_banco)
+        repositorio_de_memoria = MemoriaDeLongoPrazoSqlite(caminho_banco)
+        repositorio_de_perfis = RepositorioDePerfisSqlite(caminho_banco)
+
+        ferramentas = construir_conjunto_de_ferramentas_do_agente(
+            modelo_de_linguagem=modelo_de_linguagem,
+            cliente_api_externa=cliente_openfda,
+            cliente_protocolo_interno=cliente_protocolo,
+            buscador_vetorial=buscador_vetorial,
+            consultor_sql=consultor_sql,
         )
-    consultor_sql = ConsultorSqlSeguroEmSqlite(caminho_banco)
-    gerenciador_de_janela = GerenciadorDeJanelaComPoda()
-    repositorio_de_sessoes = RepositorioDeSessoesSqlite(caminho_banco)
-    repositorio_de_memoria = MemoriaDeLongoPrazoSqlite(caminho_banco)
-    repositorio_de_perfis = RepositorioDePerfisSqlite(caminho_banco)
+        checkpointer_local = None
+        if persistencia_local_do_grafo:
+            checkpointer_local = criar_checkpointer_local(caminho_banco)
+            pilha.callback(checkpointer_local.conn.close)
+        agente_react = construir_agente_react(
+            modelo_de_linguagem=modelo_de_linguagem,
+            ferramentas=ferramentas,
+            gerenciador_de_janela=gerenciador_de_janela,
+            checkpointer=checkpointer_local,
+        )
 
-    ferramentas = construir_conjunto_de_ferramentas_do_agente(
-        modelo_de_linguagem=modelo_de_linguagem,
-        cliente_api_externa=cliente_openfda,
-        cliente_protocolo_interno=cliente_protocolo,
-        buscador_vetorial=buscador_vetorial,
-        consultor_sql=consultor_sql,
-    )
-    checkpointer_local = criar_checkpointer_local(caminho_banco) if persistencia_local_do_grafo else None
-    agente_react = construir_agente_react(
-        modelo_de_linguagem=modelo_de_linguagem,
-        ferramentas=ferramentas,
-        gerenciador_de_janela=gerenciador_de_janela,
-        checkpointer=checkpointer_local,
-    )
+        observador = ObservadorDeTurnoDaInterface(
+            segredos_a_ocultar=extrair_segredos_da_configuracao(configuracao_efetiva)
+        )
+        modo_cache: str = (
+            "real" if configuracao_efetiva.modo_de_execucao_do_modelo != "simulado" else "simulado"
+        )
+        orquestrador = OrquestradorDeConversa(
+            repositorio_de_sessoes=repositorio_de_sessoes,
+            repositorio_de_memoria=repositorio_de_memoria,
+            gerenciador_de_janela=gerenciador_de_janela,
+            agente=AgenteObservavel(agente_react, observador),
+            verificador_factual=VerificadorFactualObservavel(verificador_base, observador),
+            validador_de_coerencia=ValidadorDeCoerenciaObservavel(
+                ValidadorDeCoerenciaLogica(), observador
+            ),
+            rastreador_de_cache=rastreador_de_cache,
+            modo_de_execucao=modo_cache,  # type: ignore[arg-type]
+            repositorio_de_perfis=repositorio_de_perfis,
+            usar_a2a=True,
+            checkpointer_da_coordenacao=checkpointer_local,
+            admissao_de_turnos=AdmissaoDeTurnos(caminho_banco) if persistencia_local_do_grafo else None,
+        )
 
-    observador = ObservadorDeTurnoDaInterface(
-        segredos_a_ocultar=extrair_segredos_da_configuracao(configuracao_efetiva)
-    )
-    modo_cache: str = (
-        "real" if configuracao_efetiva.modo_de_execucao_do_modelo != "simulado" else "simulado"
-    )
-    orquestrador = OrquestradorDeConversa(
-        repositorio_de_sessoes=repositorio_de_sessoes,
-        repositorio_de_memoria=repositorio_de_memoria,
-        gerenciador_de_janela=gerenciador_de_janela,
-        agente=AgenteObservavel(agente_react, observador),
-        verificador_factual=VerificadorFactualObservavel(verificador_base, observador),
-        validador_de_coerencia=ValidadorDeCoerenciaObservavel(
-            ValidadorDeCoerenciaLogica(), observador
-        ),
-        rastreador_de_cache=rastreador_de_cache,
-        modo_de_execucao=modo_cache,  # type: ignore[arg-type]
-        repositorio_de_perfis=repositorio_de_perfis,
-        usar_a2a=True,
-        checkpointer_da_coordenacao=checkpointer_local,
-        admissao_de_turnos=AdmissaoDeTurnos(caminho_banco) if persistencia_local_do_grafo else None,
-    )
-
-    return ContextoDaInterface(
-        orquestrador=orquestrador,
-        observador=observador,
-        nomes_das_ferramentas=[ferramenta.name for ferramenta in ferramentas],
-        modo_ativo=configuracao_efetiva.modo_de_execucao_do_modelo,
-        origem_do_indice_vetorial=origem_do_indice,
-        rastreador_de_cache=rastreador_de_cache,
-    )
+        return ContextoDaInterface(
+            orquestrador=orquestrador,
+            observador=observador,
+            nomes_das_ferramentas=[ferramenta.name for ferramenta in ferramentas],
+            modo_ativo=configuracao_efetiva.modo_de_execucao_do_modelo,
+            origem_do_indice_vetorial=origem_do_indice,
+            rastreador_de_cache=rastreador_de_cache,
+            _pilha_de_recursos=pilha,
+        )
+    except BaseException:
+        pilha.close()
+        raise
 
 
 def obter_ou_criar_contexto_da_interface(configuracao: ConfiguracaoDoSistema) -> ContextoDaInterface:
