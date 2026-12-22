@@ -3,6 +3,7 @@
 from fonte.configuracao.configuracao_do_sistema import (
     ConfiguracaoDoSistema,
     ErroDeConfiguracaoLegada,
+    aplicar_configuracao_langsmith,
     carregar_configuracao_do_sistema,
 )
 from fonte.configuracao.contratos_de_dominio import (
@@ -36,5 +37,6 @@ __all__ = [
     "ResultadoDeCoerenciaLogica",
     "ResultadoDeConsultaDeFonte",
     "ResultadoDeVerificacaoFactual",
+    "aplicar_configuracao_langsmith",
     "carregar_configuracao_do_sistema",
 ]

@@ -30,6 +30,7 @@ from fonte.agente.orquestrador_de_conversa import (
 from fonte.cache import RepositorioDeCacheNliSqlite
 from fonte.configuracao.configuracao_do_sistema import (
     ConfiguracaoDoSistema,
+    aplicar_configuracao_langsmith,
     carregar_configuracao_do_sistema,
 )
 from fonte.configuracao.contratos_de_dominio import (
@@ -1264,6 +1265,7 @@ def executar_aplicacao_streamlit() -> None:
         if "configuracao_da_interface" not in st.session_state:
             st.session_state["configuracao_da_interface"] = carregar_configuracao_do_sistema()
         configuracao = st.session_state["configuracao_da_interface"]
+        aplicar_configuracao_langsmith(configuracao)
         modo_selecionado = "opencode_go"
     except Exception:
         st.error("Não foi possível carregar a configuração do sistema.")

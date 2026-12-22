@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from fonte.configuracao.configuracao_do_sistema import carregar_configuracao_do_sistema
+from fonte.configuracao.configuracao_do_sistema import (
+    aplicar_configuracao_langsmith,
+    carregar_configuracao_do_sistema,
+)
 from fonte.configuracao.contratos_de_dominio import (
     AnaliseDeInteracaoEstruturada,
     EstadoDaConsulta,
@@ -58,6 +61,52 @@ def test_carregar_configuracao_aceita_variaveis_e_aliases_langsmith() -> None:
     assert configuracao.chave_de_api_langsmith is not None
     assert configuracao.chave_de_api_langsmith.get_secret_value() == "chave-teste-langsmith"
     assert configuracao.nome_do_projeto_langsmith == "projeto-avaliacao"
+
+
+@pytest.mark.unitario
+def test_aplicar_configuracao_langsmith_propaga_variaveis_quando_ativo() -> None:
+    configuracao = carregar_configuracao_do_sistema(
+        ambiente={
+            "LANGSMITH_TRACING": "true",
+            "LANGSMITH_API_KEY": "chave-teste-langsmith",
+            "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
+            "LANGSMITH_PROJECT": "agente-bulas-interacoes",
+            "LANGSMITH_WORKSPACE_ID": "ws-123",
+        },
+        carregar_arquivo_env=False,
+    )
+    ambiente_alvo: dict[str, str] = {}
+
+    ativo = aplicar_configuracao_langsmith(configuracao, ambiente=ambiente_alvo)
+
+    assert ativo is True
+    assert ambiente_alvo == {
+        "LANGSMITH_TRACING": "true",
+        "LANGSMITH_API_KEY": "chave-teste-langsmith",
+        "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
+        "LANGSMITH_PROJECT": "agente-bulas-interacoes",
+        "LANGSMITH_WORKSPACE_ID": "ws-123",
+    }
+
+
+@pytest.mark.unitario
+def test_aplicar_configuracao_langsmith_ignora_quando_desativado_ou_sem_chave() -> None:
+    config_desativada = carregar_configuracao_do_sistema(
+        ambiente={
+            "LANGSMITH_TRACING": "false",
+            "LANGSMITH_API_KEY": "chave-teste-langsmith",
+        },
+        carregar_arquivo_env=False,
+    )
+    config_sem_chave = carregar_configuracao_do_sistema(
+        ambiente={"LANGSMITH_TRACING": "true"},
+        carregar_arquivo_env=False,
+    )
+    ambiente_alvo: dict[str, str] = {}
+
+    assert aplicar_configuracao_langsmith(config_desativada, ambiente=ambiente_alvo) is False
+    assert aplicar_configuracao_langsmith(config_sem_chave, ambiente=ambiente_alvo) is False
+    assert ambiente_alvo == {}
 
 
 @pytest.mark.unitario

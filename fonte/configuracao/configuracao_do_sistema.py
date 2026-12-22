@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import warnings
 from pathlib import Path
-from typing import Literal, Mapping
+from typing import Literal, Mapping, MutableMapping
 
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -271,3 +271,24 @@ def carregar_configuracao_do_sistema(
             ler_variavel_com_alternativas(mapa_de_ambiente, ("CACHE_LIMITE_MB",), "500")
         ),
     )
+
+
+def aplicar_configuracao_langsmith(
+    configuracao: ConfiguracaoDoSistema,
+    ambiente: MutableMapping[str, str] | None = None,
+) -> bool:
+    """Propaga variaveis de tracing do LangSmith para o ambiente do processo quando ativo."""
+    if (
+        not configuracao.rastreamento_langsmith_ativo
+        or configuracao.chave_de_api_langsmith is None
+    ):
+        return False
+
+    alvo = os.environ if ambiente is None else ambiente
+    alvo["LANGSMITH_TRACING"] = "true"
+    alvo["LANGSMITH_API_KEY"] = configuracao.chave_de_api_langsmith.get_secret_value()
+    alvo["LANGSMITH_ENDPOINT"] = configuracao.endereco_langsmith
+    alvo["LANGSMITH_PROJECT"] = configuracao.nome_do_projeto_langsmith
+    if configuracao.workspace_id_langsmith:
+        alvo["LANGSMITH_WORKSPACE_ID"] = configuracao.workspace_id_langsmith
+    return True
